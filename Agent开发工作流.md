@@ -12,6 +12,8 @@
 
 在项目目录执行 `python3 agent-ensemble.pyz start`，用输出的完整私有链接进入实时控制台。`status` 可找回链接，`stop` 可停止服务。Apple 芯片的 Mac 可直接在「万籁有声.app」选择项目。控制台只显示已登记的证据和会话索引，原始对话留在各客户端。
 
+**自主执行**　在干净的 Git 仓库根目录运行 `python3 /路径/agent-ensemble.pyz run --goal "定位问题并列出复现步骤" --agent codex`，默认只读。控制台可预览命令，在终端执行才会调用模型并可能产生费用。生成候选补丁还需指定 `--write` 与 `--verify "可信的验证命令"`。验证会以本机用户权限运行候选代码。独立复核通过后，由负责人决定是否合入。详见 [预算、隔离与验收](README.md#自主执行)。
+
 使用 Codex 原生插件时，解压插件包，进入 `agent-ensemble-codex`，执行 `python3 install.py install --project "/项目绝对路径"`。在新会话中选择「万籁有声 · Agent Ensemble」。同一 Codex 配置仅绑定一个项目，插件内已含 MCP 服务，无需重复手动注册。见 [安装、换绑和卸载](README.md#codex-原生插件)。
 
 用 Python 3.9 或更高版本运行单文件 `agent-ensemble.pyz`，无需安装依赖或启动网页。在目标项目根目录运行下列命令。若用仓库源码，把 `agent-ensemble.pyz` 换成 `agent_ensemble/cli.py`。组件放在别处时用绝对路径。

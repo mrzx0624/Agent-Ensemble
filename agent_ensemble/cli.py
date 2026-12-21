@@ -33,7 +33,7 @@ def pack(target):
         raise ValueError("请在源码目录打包")
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(SOURCE/"cli.py", "__main__.py")
-        for filename in ("stdio_mcp.py", "adapters.py", "workflow.py", "service.py"):
+        for filename in ("stdio_mcp.py", "adapters.py", "workflow.py", "service.py", "runner.py", "workspace.py"):
             archive.write(SOURCE/filename, filename)
         for filename in (PAGE, SKILL, "Agent开发工作流.md", "LICENSE", "万籁有声.svg",
                          "agent_ensemble/console.html", "agent_ensemble/console.js"):
@@ -67,6 +67,8 @@ def cli():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--project", type=Path, default=Path.cwd(), help="绑定项目目录，默认为当前目录")
     commands = p.add_subparsers(dest="cmd", required=True)
+    import runner
+    runner.options(commands.add_parser("run", help="显式在独立 Git 副本中调度本机 Agent，会调用模型"))
     commands.add_parser("doctor", help="本地路径诊断，不调用模型")
     for name, hint in [("start", "启动或复用项目后台"), ("serve", "前台运行实时控制台")]:
         srv = commands.add_parser(name, help=hint)
@@ -100,6 +102,8 @@ def cli():
     if existing and not project.is_dir():
         p.error("项目目录不存在")
     board = Board(database_path(project))
+    if a.cmd == "run":
+        return runner.run(a, project, board)
     if a.cmd in ("start", "serve", "status", "stop"):
         from service import service
         return service(a, project, board, ENTRY, asset)

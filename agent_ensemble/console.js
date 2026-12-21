@@ -13,6 +13,7 @@ const paths={
   check:'m5 12 4 4L19 6', close:'M6 6l12 12M6 18 18 6', plus:'M5 12h14M12 5v14',
   refresh:'M20 9a8.5 8.5 0 1 0 0 6 M20 4v5h-5', back:'M20 12H4m7-7-7 7 7 7',
   flag:'M5 21V4q4-2 8 0t7 0v10q-4 2-7 0t-8 0',
+  play:'M6 4l13 8-13 8Z',
   reply:'M9 5l-6 6 6 6 M3 11h10c6 0 8 3 8 8',
   note:'M4 5q0-2 2-2h12q2 0 2 2v10q0 2-2 2H9l-5 4Z M8 8h8M8 12h5'
 };
@@ -91,23 +92,32 @@ function welcome(){
 function progress(t){
   const route=[['ready','领取'],['active','执行']];
   if(t.high)route.unshift(['hold','开工核验']);
-  if(t.high||t.level>=2||t.returns)route.push(['review','复核']);
+  if(t.high||t.level>=2||t.returns||t.independent)route.push(['review','复核']);
   if(t.high)route.push(['audit','终验核验']);
   route.push(['accept','验收']);
   const active=t.state==='done'?route.length:route.findIndex(x=>x[0]===(t.state==='stopping'?'active':t.state));
   return '<ol class="steps">'+route.map(([s,title],i)=>`<li class="${i===active?'now':i<active?'past':''}" ${i===active?'aria-current="step"':''}><b>${i<active?icon('check'):i+1}</b>${title}</li>`).join('')+'</ol>';
 }
+function deliveryInfo(t){
+  if(!t.delivery||!t.artifact)return '';
+  return `<div class="delivery">
+    ${button('jump','交付 #'+t.delivery,'link','','data-seq="'+t.delivery+'"')}
+    <code class="grow">${esc(t.artifact)}</code>${iconBtn('copyArtifact','复制产物版本','copy')}</div>`;
+}
 function record(e){
   const shade=['approve','finish','submit'].includes(e.action)?'green':['reject','flag','audit','inspect'].includes(e.action)?'amber':'';
   const ref=esc(e.ref);
+  const latest=e.seq===current.rev&&current.state!=='done';
   return `<div class="record" tabindex="-1" id="record-${e.seq}">
     <span class="avatar ${shade}">${esc(Array.from(e.role)[0])}</span>
     <div class="grow">
       <div class="recordHead"><strong>${esc(e.role)}</strong><span class="muted">${labels[e.action]}</span>
-      <span class="tag">${esc(e.agent)}</span>${time(e.at)}</div>
+      <span class="tag">${esc(e.agent)}</span>${latest?'<span class="latest">最新</span>':''}${time(e.at)}</div>
       <p class="body note">${esc(e.note)}</p>
+      ${e.action==='submit'&&e.artifact?'<div class="ref">产物版本 <code>'+esc(e.artifact)+'</code></div>':''}
       <div class="group small" style="margin-top:6px"><span>#${e.seq}</span>
-       ${e.parent?button('jump','承接 #'+e.parent,'link','','data-seq="'+e.parent+'"'):''}
+       ${e.parent&&e.parent!==e.delivery?button('jump','承接 #'+e.parent,'link','','data-seq="'+e.parent+'"'):''}
+       ${e.delivery&&e.delivery!==e.seq?button('jump','交付 #'+e.delivery,'link','','data-seq="'+e.delivery+'"'):''}
        <button class="link" style="font-size:12px;max-width:100%" title="复制会话 ID · ${ref}" data-ref="${e.seq}"><span class="clip">${ref.length>24?ref.slice(0,10)+'…'+ref.slice(-6):ref}</span>${icon('copy')}</button>
        ${current.state!=='done'?iconBtn('reply','回应这条记录','reply','data-seq="'+e.seq+'"'):''}
       </div>
@@ -117,9 +127,10 @@ function draw(t){
   const children=tasks.filter(x=>x.parent===t.id);
   const parent=tasks.find(x=>x.id===t.parent);
   const open=t.state!=='done';
+  const participants=new Set(t.events.map(e=>[e.agent,e.ref].join('/').toLowerCase())).size;
   const step=(key,style,symbol='')=>button('step',labels[key],style,symbol,'data-step="'+key+'"');
   const mine=actor=>actor?.[0]==='local'&&actor[1]===signer.toLowerCase();
-  const history=t.events.filter(x=>mine([x.agent.toLowerCase(),x.ref.toLowerCase()])).map(x=>x.action);
+  const history=t.events.filter(x=>mine([x.agent.toLowerCase(),x.ref.toLowerCase()])).map(x=>x.contributor?'claim':x.action);
   const author=history.includes('claim'),supervisor=history.includes('inspect')||history.includes('audit');
   const permitted=t.next.filter(k=>{
     if(supervisor&&['claim','approve','reject'].includes(k))return false;
@@ -138,6 +149,7 @@ function draw(t){
     <div class="group">
      ${open&&t.state!=='stopping'&&(!t.high||t.state==='active')?iconBtn('flag',t.high?'暂停执行并重新核验':'升级风险','flag'):''}
      ${open?step('note','btn','note'):''}
+     ${!children.length&&canRun(t)?button('run','自主执行','btn','play'):''}
      ${permitted.reverse().map((k,i)=>step(k,i===permitted.length-1&&k!=='reject'?'primary':k==='reject'?'btn danger':'btn')).join('')}
      ${open&&!permitted.length?button('handoff','复制交接','primary','copy'):''}
     </div></div>`;
@@ -155,11 +167,13 @@ function draw(t){
    <div class="facts"><span class="row">${icon('user')}负责人 ${pretty(t.lead)}</span>
     ${t.owner?'<span class="row">'+icon('user')+'执行者 '+pretty(t.owner)+'</span>':''}
     ${t.scope?'<span class="row">'+icon('folder')+esc(t.scope)+'</span>':''}
-    <span>版本 ${t.rev}</span></div>
+    <span>记录版本 ${t.rev}</span></div>
+   ${deliveryInfo(t)}
    ${progress(t)}
    ${children.length||split?`<section class="subtasks"><div class="between"><h3>子任务 · ${children.length}</h3>${split?button('split','拆分任务','link','plus'):''}</div>
    ${children.map(x=>`<button data-task="${x.id}"><span>#${x.id}　${esc(x.title)}</span>${badge(x.state)}</button>`).join('')}</section>`:''}
-   <div class="between"><div class="row"><h2>交接记录</h2><span class="total">${t.events.length}</span></div>
+   <div class="between"><div class="group"><h2>交接记录</h2><span class="total">${t.events.length}</span>
+   ${participants>1?'<span class="small">'+participants+' 个参与者</span>':''}</div>
    ${button('order',orderNewest?'最新在前':'最早在前','link')}</div>
    <div class="timeline">${(orderNewest?[...t.events].reverse():t.events).map(record).join('')}</div></div>`;
 }
@@ -269,8 +283,66 @@ function help(){
     <h3>Codex 原生插件</h3><p>安装 Agent Ensemble 插件时绑定上面的项目目录。新开会话，选择插件并请它查看当前任务。外部 Agent 需要自己连接相同的项目与任务库。</p>
     <h3>命令行和 DSH</h3><p>在项目目录运行单文件包。下列命令只查询任务或生成配置。</p>
     <div class="helpCode">python3 agent-ensemble.pyz list<br>python3 agent-ensemble.pyz config dsh</div>
+    <h3>自主执行</h3><p>在待领取的普通主任务里点「自主执行」，核对命令后在本机终端运行。高影响任务按人工监督流程推进。</p>
     <h3>交接与复核</h3><p>点任务右上角「复制交接」，把指令发给负责的会话。通过 MCP 提交的进度会实时显示。高影响或累计退回两次会触发独立监督。</p>
     <h3>本机连接</h3><p>控制台链接含临时凭据，请勿转发。这里显示的是本项目登记的证据和会话 ID。新建任务不会自动启动模型。关闭页面后后台继续运行。</p>`);
+}
+function canRun(t){
+  return t?.state==='ready'&&!t.parent&&!t.high;
+}
+function shellQuote(text){
+  if(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/.test(text))throw Error('目录或命令含控制字符，无法安全复制。');
+  return "'"+text.replaceAll("'","'\\''")+"'";
+}
+function runCommand(t,path,options){
+  if(!canRun(t)||!Number.isSafeInteger(t.id))throw Error('任务状态已更新，请重新选择。');
+  const entry=options.entry==='source'?'-B agent_ensemble/cli.py':'agent-ensemble.pyz';
+  const agent=options.agent==='dsh'?'dsh':'codex';
+  let cmd=`python3 ${entry} --project ${shellQuote(path)} run ${t.id} --agent ${agent}`;
+  if(options.mode==='write'){
+    if(agent!=='codex'||!t.level)throw Error('此组合只支持只读分析。');
+    const verify=options.verify.trim();
+    if(!verify||verify.startsWith('-'))throw Error('请填写本机验证命令。');
+    cmd+=' --write --verify '+shellQuote(verify);
+  }
+  return cmd;
+}
+function runDialog(){
+  const t=current,path=project;
+  if(!canRun(t))return;
+  popup('自主执行',`<p>#${t.id} · ${esc(t.title)}</p>
+    <p class="body">${esc(path)}</p>
+    <div class="row">
+      <label class="grow">执行器<select name="agent"><option value="codex">Codex</option><option value="dsh">DSH · 只读</option></select></label>
+      <label class="grow">运行方式<select name="mode"><option value="read">只读分析</option>
+      ${t.level?'<option value="write">生成候选补丁</option>':''}</select></label>
+    </div>
+    <label id="verifyLabel" hidden>本机验证命令<input name="verify" autocomplete="off" maxlength="512" placeholder="例如 python3 -m unittest"></label>
+    <p id="verifyHint" hidden>仅用于可信项目。验证以本机用户权限运行候选代码，失败日志末尾可能发给模型。不要包含凭据。命令不解析管道或重定向。</p>
+    <label>运行入口<select name="entry"><option value="bundle">单文件包所在目录</option><option value="source">万籁有声源码根目录</option></select></label>
+    <label>终端命令<textarea class="helpCode" readonly id="runPreview" rows="4" spellcheck="false"></textarea></label>
+    <p>在 macOS 或 Linux 终端中运行。请核对项目路径，确保它是 Git 仓库根目录，且没有未提交的改动。</p>
+    <p>手动运行时会向模型提供项目上下文，可能产生费用。任务在隔离副本执行，结果保存在项目外。</p>`,'复制命令',async data=>{
+      if(current?.id!==t.id||current.rev!==t.rev||project!==path)throw Error('任务已更新，请关闭窗口并核对最新记录。');
+      await copy(runCommand(t,path,data));
+    });
+  const form=modal.querySelector('form');
+  const {agent,mode,verify}=form.elements;
+  function preview(){
+    mode.disabled=agent.value==='dsh'||!t.level;
+    if(mode.disabled)mode.value='read';
+    const write=mode.value==='write';
+    $('verifyLabel').hidden=$('verifyHint').hidden=verify.disabled=!write;
+    verify.required=write;
+    const send=form.querySelector('[type=submit]');
+    try{
+      $('runPreview').value=runCommand(t,path,Object.fromEntries(new FormData(form)));
+      send.disabled=false;$('error').textContent='';
+    }catch(e){
+      $('runPreview').value='';send.disabled=true;$('error').textContent=e.message;
+    }
+  }
+  form.oninput=preview;preview();
 }
 function create(parent){
   const principal={agent:'Local',ref:signer};
@@ -290,10 +362,17 @@ function step(action,seq){
   const who={agent:'Local',ref:signer};
   const special=action==='claim'&&t.level>0?'<label>独占范围<input autofocus name="scope" maxlength="140" placeholder="例如 orders/filter" required></label>':'';
   const caption=action==='flag'&&t.high?'暂停执行并重新核验':labels[action];
-  popup(caption,`<p>#${t.id} · ${esc(t.title)} · 版本 ${t.rev}</p>
+  const bound=t.delivery&&t.artifact&&['approve','audit','finish'].includes(action);
+  const artifact=action==='submit'?`<label>产物版本${t.requires_artifact?'':'（可选）'}<input name="artifact" maxlength="160" ${t.requires_artifact?'required':''} placeholder="提交号、补丁摘要或报告版本"></label>
+    <p>登记后，复核和验收须核对这个版本。返工后需重新登记。</p>`:'';
+  const confirm=bound?`<div class="delivery"><strong>交付 #${t.delivery}</strong><code class="grow">${esc(t.artifact)}</code></div>
+    <label class="checkbox"><input type="checkbox" required>已核对实际产物与本次交付版本一致</label>`:'';
+  popup(caption,`<p>#${t.id} · ${esc(t.title)} · 记录版本 ${t.rev}</p>
     ${seq?'<h3>回应 #'+seq+'</h3><p class="body">'+esc(t.events[seq-1].note)+'</p>':''}
-    ${special}<label>${action==='note'?'交接内容':'依据与下一步'}<textarea ${special?'':'autofocus'} rows="4" required maxlength="700" name="note" placeholder="${prompts[action]}"></textarea></label>
+    ${special}${artifact}${confirm}<label>${action==='note'?'交接内容':'依据与下一步'}<textarea ${special?'':'autofocus'} rows="4" required maxlength="700" name="note" placeholder="${prompts[action]}"></textarea></label>
     <p>${prompts[action]}<br>本机署名 · ${esc(signer)}</p>`,caption,async data=>{
+      if(data.artifact==='')delete data.artifact;
+      if(bound)Object.assign(data,{delivery:t.delivery,artifact:t.artifact});
       await api('step',{...who,...data,action,id:t.id,rev:t.rev,...(seq?{reply_to:seq}:{})});
       await sync(t.id);toast('已保存 · '+labels[action]);
     });
@@ -325,6 +404,8 @@ document.addEventListener('click',async e=>{
       case 'filter':filter=d.key;index();break;
       case 'clear':filter='all';$('search').value='';index();break;
       case 'create':create();break;
+      case 'run':runDialog();break;
+      case 'copyArtifact':await copy(current.artifact);break;
       case 'split':create(current);break;
       case 'identity':identity();break;
       case 'help':help();break;
@@ -338,7 +419,11 @@ document.addEventListener('click',async e=>{
       case 'order':orderNewest=!orderNewest;draw(current);break;
       case 'export':await download(current);break;
       case 'back':selected=null;requestSeq++;updateSelection();break;
-      case 'handoff':await copy(`请在绑定项目调用 agent_ensemble_list 查询任务 #${current.id}「${current.title}」。核对验收条件和最新 rev，再按分工使用 agent_ensemble_step 交接。只记录真实会话与可见证据，缺少权限请暂停。`);break;
+      case 'handoff':{
+        const bound=current.delivery?'复核、核验或验收通过前，核对本次实际产物，并回传对应的 delivery 与 artifact。':'';
+        await copy(`请在绑定项目调用 agent_ensemble_list 查询任务 #${current.id}。核对验收条件和最新 rev，再按分工使用 agent_ensemble_step 交接。${bound}只记录真实会话与可见证据，标题不符或缺少权限请暂停。供核对的任务标题为 ${JSON.stringify(current.title)}。`);
+        break;
+      }
     }
   }catch(err){toast(err.message)}
 });

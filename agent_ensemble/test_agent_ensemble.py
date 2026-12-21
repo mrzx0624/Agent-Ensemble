@@ -27,14 +27,15 @@ class WorkflowTest(unittest.TestCase):
     def detail(self, task=1):
         return self.board.invoke("agent_ensemble_list", {"id": task})
 
-    def step(self, action, who="writer", task=1, recover=False, **more):
+    def step(self, action, who="writer", task=1, recover=False, contributor=False, independent=False, **more):
         args = dict(id=task, action=action, agent="Local", ref=who, note="测试凭据")
         args.update(more)
         if "rev" not in args:
             args["rev"] = self.detail(task)["rev"]
         if action == "claim":
             args.setdefault("scope", "orders")
-        return self.board.invoke("agent_ensemble_step", args, recover=recover)["state"]
+        return self.board.invoke("agent_ensemble_step", args, recover=recover,
+                                 contributor=contributor, independent=independent)["state"]
 
     def test_simple_and_branch(self):
         self.create(level=0)
@@ -56,12 +57,93 @@ class WorkflowTest(unittest.TestCase):
             results = list(pool.map(attempt, (1, 2)))
         self.assertCountEqual(results, ["active", "busy"])
         task = results.index("active")+1
+        with self.assertRaisesRegex(ValueError, f"#{task}"):
+            self.step("claim", task=3-task, scope="ORDERS")
         with self.assertRaisesRegex(ValueError, "版本"):
             self.step("submit", task=task, rev=1)
         with self.assertRaises(ValueError):
             self.step("release", "lead", task)
         self.step("release", "lead", task, recover=True)
         self.step("claim", task=3-task)
+
+    def test_delivery_checks_and_history(self):
+        self.create(level=2, high=True)
+        self.step("inspect", "watch")
+        self.step("claim")
+        self.step("submit", artifact="build-7")
+        proof = dict(delivery=4, artifact="build-7")
+        for _ in range(9):
+            self.step("note", "peer", reply_to=4)
+        self.assertTrue(proof.items() <= self.detail().items())
+        with self.assertRaisesRegex(ValueError, "作者"):
+            self.step("approve", **proof)
+        for action, who in (("approve", "reviewer"), ("audit", "watch"), ("finish", "lead")):
+            rev = self.detail()["rev"]
+            for bad in ({}, {"artifact": "build-7"}, {"delivery": 4},
+                        dict(proof, artifact="build-6"), dict(proof, delivery=rev)):
+                with self.assertRaises(ValueError):
+                    self.step(action, who, **bad)
+            self.assertEqual(self.detail()["rev"], rev)
+            self.step(action, who, **proof)
+        task = self.board.invoke("agent_ensemble_list", {})["tasks"][0]
+        self.assertEqual(task["state"], "done")
+        self.assertTrue(proof.items() <= task.items())
+        events = self.board.invoke("agent_ensemble_list", {"id": 1, "after": 3})["events"]
+        for e in [events[0], *self.detail()["events"][-3:]]:
+            self.assertTrue(proof.items() <= e.items())
+        self.assertEqual(set(self.board.export(1)[-1]), {"agent", "ref", "parent", "role", "note", "title"})
+
+    def test_delivery_correction(self):
+        self.create(level=2)
+        self.step("claim")
+        self.step("submit", artifact="v1")
+        with self.assertRaises(ValueError):
+            self.step("reject", "reviewer", artifact="v1", delivery=2)
+        self.step("reject", "reviewer")
+        self.assertNotIn("delivery", self.detail())
+        self.assertTrue(self.detail()["requires_artifact"])
+        self.assertEqual(self.detail()["events"][-1]["artifact"], "v1")
+        self.step("claim")
+        with self.assertRaises(ValueError):
+            self.step("submit")
+        self.step("submit", artifact="v2")
+        for seq, version in [(3, "v1"), (3, "v2"), (6, "v1")]:
+            with self.assertRaises(ValueError):
+                self.step("approve", "reviewer", delivery=seq, artifact=version)
+        self.assertEqual(self.step("approve", "reviewer", delivery=6, artifact="v2"), "accept")
+        self.step("flag", "watch")
+        self.assertNotIn("artifact", self.detail())
+
+    def test_optional_delivery(self):
+        self.create()
+        self.step("claim")
+        for options in (dict(artifact=" "), dict(artifact="a"*161), dict(artifact="v1", delivery=3)):
+            with self.assertRaises(ValueError):
+                self.step("submit", **options)
+        with self.assertRaises(ValueError):
+            self.step("note", artifact="v1")
+        self.step("submit")
+        self.assertNotIn("artifact", self.detail())
+        with self.assertRaises(ValueError):
+            self.step("finish", "lead", artifact="v1", delivery=3)
+        self.assertEqual(self.step("finish", "lead"), "done")
+
+    def test_worker_cannot_approve(self):
+        self.create(level=1)
+        with self.assertRaises(ValueError):
+            self.step("note", "worker", contributor=True)
+        self.step("claim")
+        for flags in (dict(contributor=True), dict(independent=True)):
+            with self.assertRaises(ValueError):
+                self.board.invoke("agent_ensemble_step", dict(id=1, rev=2, agent="Local", ref="worker",
+                                                            action="note", note="外部", **flags))
+        self.step("note", "worker", contributor=True)
+        self.assertTrue(self.detail()["events"][-1]["contributor"])
+        self.assertEqual(self.step("submit", artifact="v1", independent=True), "review")
+        self.assertTrue(self.detail()["independent"])
+        with self.assertRaisesRegex(ValueError, "作者"):
+            self.step("approve", "worker", delivery=4, artifact="v1")
+        self.assertEqual(self.step("approve", "reviewer", delivery=4, artifact="v1"), "accept")
 
     def test_two_returns_and_separation(self):
         self.create(level=2)
@@ -103,6 +185,9 @@ class WorkflowTest(unittest.TestCase):
         self.step("inspect", "watch", child)
         with self.assertRaises(ValueError):
             self.step("claim", "watch", child)
+        self.step("claim", "writer", child)
+        with self.assertRaisesRegex(ValueError, "监督"):
+            self.step("note", "watch", child, contributor=True)
         self.assertEqual(self.board.export(1)[2]["parent"], 2)
         self.assertEqual(self.board.export(child)[0]["parent"], 0)
 

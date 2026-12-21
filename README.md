@@ -5,6 +5,7 @@
 <p align="center"><strong>让 Codex、DeepSeek Harness（DSH）和人一起分工，在本机追踪每一次交接与复核。</strong></p>
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
+  <a href="#自主执行">自主执行</a> ·
   <a href="#codex-原生插件">Codex 插件</a> ·
   <a href="#dsh-与其他-agent">DSH</a> ·
   <a href="#macos-客户端">macOS</a> ·
@@ -54,6 +55,44 @@ python3 -B agent_ensemble/cli.py --project "$PROJECT" start
 | `doctor` | 核对项目、数据库路径与客户端可执行文件，不检查登录状态 |
 
 后台仅监听 `127.0.0.1`。关闭页面、退出 Mac 应用或切换项目后，原后台继续运行。CLI 和 MCP 直接读写项目库，停服后仍可交接。若各端记录不一致，先核对本机用户、项目路径和 `AGENT_ENSEMBLE_HOME`。
+
+</details>
+
+## 自主执行
+
+1.2 增加了显式启动的 `run`。从「待领取」的普通顶层任务点「自主执行」可生成命令。也可以在终端直接输入目标。**运行命令会调用你选的模型，可能产生费用。** 只启动 Web、查看任务或复制命令不会调用模型。
+
+在源码根目录执行，将路径换成干净的 Git 仓库根目录。单文件版可用 `agent-ensemble.pyz` 的路径替换 `agent_ensemble/cli.py`。
+
+```sh
+# 从目标开始，规划和执行只读调查
+python3 -B agent_ensemble/cli.py --project "/目标项目绝对路径" run \
+  --goal "查明导出时为什么丢失数量为 0 的条件，给出可复现的证据" --agent codex
+
+# 对已有任务生成候选补丁。请替换实际任务号和可信的验证命令
+python3 -B agent_ensemble/cli.py --project "/目标项目绝对路径" run 5 \
+  --agent codex --write --verify "python3 -m unittest discover -s tests"
+```
+
+规划会话最多拆为四步。独立步骤可并行，后续会话接收依赖步骤的摘要和已合并的临时副本。补丁须通过指定验证和独立只读复核。原项目不会自动合入补丁。结果中的 `path` 指向本机报告或补丁，`base` 是原提交，`artifact` 是该文件的 SHA-256。
+
+| 选择 | 行为 |
+| --- | --- |
+| `--agent codex` 或 `--agent dsh` | 默认只读。写补丁仅支持 Codex，必须同时提供 `--write` 和 `--verify` |
+| `--reviewer dsh` | 可选另一客户端独立复核。DSH 只读，超出 24,000 字节或包含二进制的差异需改用 Codex 或人工复核 |
+| `--level 0` | 简单只读新任务可跳过规划，直接出报告。已有任务沿用原级别 |
+| `--auto-finish` | 仅新建任务可用。授权独立复核通过后验收候选文件，仍不修改原工作区 |
+| `--jobs 2 --max-calls 9 --retries 1 --timeout 240` | 默认并发量、总调用上限、共享重试次数和单次调用或验证超时秒数 |
+| `--max-tokens 20000` | 可选。串行执行，每次返回后检查真实用量。达到阈值或用量未知就不再发起调用，单次调用可能超额 |
+
+<details>
+<summary>使用条件、失败处理和验收边界</summary>
+
+- 需要 macOS 或 Linux、Python 3.9+、Git 2.29+ 和选定的 CLI。本机 Codex 沿用登录，自动执行忽略用户配置。DSH 使用临时配置，需在环境中提供 `DEEPSEEK_API_KEY`。请重建并更新所有客户端，避免旧版本绕过新版校验。
+- 只复制当前提交，拒绝脏工作区、软链接、子模块和受保护的配置（如 `.env`、`.codex`）。依赖需预先可用。临时 Git 副本用于隔离文件改动，**验证命令以本机用户权限运行候选代码**。只在可信项目使用。验证参数不经 shell 解释，失败日志节选可能送给模型，避免包含秘密。
+- 执行会话只能交付计划内文件。补丁大小上限为 5 MiB（含二进制内容）。验证失败或复核退回时，预算内由新会话按反例修正。高影响、范围冲突、重复交付、用量异常或证据缺失时暂停并保留记录。用 `list 任务号` 查看下一步。遇到中断，先确认原写入者已停写再接手。
+- 默认由原负责人验收。在控制台核对文件摘要、验收条件和复验结果。对应交付的 `delivery` 与 `artifact` 必须同时匹配，普通留言不会使交付失效。重新交付后，旧审批不能抵用。系统只能核对人工登记的版本，无法代替实际复验。
+- 对补丁，在目标项目下先确认 `git rev-parse HEAD` 与 `base` 相同，核对摘要并运行 `git apply --check "/候选补丁路径"`。这只检查能否应用。实际合入由负责人决定。
 
 </details>
 

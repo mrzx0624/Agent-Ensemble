@@ -48,6 +48,8 @@ TOOLS = [
          ["id", "rev", "action", "agent", "ref", "note"], **ACTOR, id=integer(), rev=integer(),
          action=dict(type="string", enum=list(ACTIONS)[1:]), note=string(700, "版本、证据和下一步"),
          reply_to=integer(description="note 可指定承接的事件序号"), role=string(24, "note 的角色"),
+         artifact=string(160, "submit 可绑定产物标识，requires_artifact 时必填。approve/audit/finish 须回传核对的标识"),
+         delivery=integer(description="已绑定时，approve/audit/finish 须指明本任务对应的 submit 序号，区别于 rev"),
          scope=string(140, "claim 独占的逻辑范围名，跨任务同名互斥，L0 除外")),
 ]
 
@@ -84,7 +86,7 @@ def validate(name, args):
     return data
 
 
-def event(t, a, action):
+def event(t, a, action, **metadata):
     _, role = ACTIONS[action]
     if t["level"] == 0 and role == "开发者":
         role = "分析师"
@@ -93,7 +95,7 @@ def event(t, a, action):
     require(reply <= rev, "承接序号不存在")
     t["events"].append(dict(seq=rev+1, parent=reply, action=action, role=a.get("role", role),
                             agent=a["agent"], ref=a["ref"], note=a.get("note", t["check"]),
-                            at=datetime.now(timezone.utc).isoformat(timespec="microseconds")))
+                            at=datetime.now(timezone.utc).isoformat(timespec="microseconds"), **metadata))
 
 
 def subtree(db, task_id):
@@ -108,14 +110,45 @@ def save(db, t):
                (t["parent"], t["state"], t["scope"], json.dumps(t, ensure_ascii=False), t["id"]))
 
 
-def change(t, a, db, recover=False):
+def current_delivery(t):
+    # 退回或升级风险立即失效。普通留言会推进 rev，但不改变交付序号。
+    if t["state"] in ("review", "audit", "accept", "done"):
+        last = next((e for e in reversed(t["events"]) if e["action"] == "submit"), None)
+        if last and "artifact" in last:
+            return dict(delivery=last["seq"], artifact=last["artifact"])
+    return {}
+
+
+def delivery_fields(t, a):
+    fields = {k: a[k] for k in ("delivery", "artifact") if k in a}
+    if a["action"] == "submit":
+        require("delivery" not in fields, "交付序号由系统生成")
+        require("artifact" in fields or not t.get("requires_artifact"), "返工交付须填写 artifact")
+        if fields:
+            fields["delivery"] = len(t["events"])+1
+            t["requires_artifact"] = True
+    elif a["action"] in ("approve", "audit", "finish", "reject"):
+        current = current_delivery(t)
+        if a["action"] == "reject" and not fields:
+            return current
+        require(fields == current, "请核对最近一次交付的 delivery 和 artifact")
+    else:
+        require(not fields, "当前操作不能指定交付序号或产物标识")
+    return fields
+
+
+def change(t, a, db, recover=False, *, contributor=False, independent=False):
     state, action = t["state"], a["action"]
     actor = [a["agent"].casefold(), a["ref"].casefold()]
     require(a["rev"] == len(t["events"]), f"版本已变，请先刷新 {TOOL_PREFIX}list")
     require(state != "done" and action in NEXT[state]+["note", "flag"], "当前状态不能执行此操作")
     require(action == "note" or not {"role", "reply_to"}.intersection(a), "仅 note 可设置角色和上游")
     require(action == "claim" or "scope" not in a, "仅 claim 可设置独占范围")
-    if action in ("inspect", "audit", "approve", "reject", "claim"):
+    metadata = delivery_fields(t, a)
+    if contributor:
+        require(state == "active", "仅执行中的任务可登记实际执行者")
+        metadata["contributor"] = True
+    if contributor or action in ("inspect", "audit", "approve", "reject", "claim"):
         family = subtree(db, t["root"])
         if action == "inspect":
             by_id = {m["id"]: m for m in family}
@@ -125,6 +158,8 @@ def change(t, a, db, recover=False):
                 parent = by_id[parent]["parent"]
         if action not in ("inspect", "audit"):
             require(all(actor not in m["supervisors"] for m in family), "监督员不能兼任任务树中的执行或评审")
+    if (contributor or action == "claim") and actor not in t["authors"]:
+        t["authors"].append(actor)
     if action in ("inspect", "audit"):
         require(all(actor not in [m["lead"]]+m["authors"]+m["reviewers"] for m in family),
                 "监督员须独立于任务树中的负责人、作者和评审人")
@@ -135,10 +170,10 @@ def change(t, a, db, recover=False):
         if t["level"]:
             scope = a.get("scope", "").casefold()
             require(scope, "请用 scope 指定独占范围名")
-            require(not db.execute("SELECT 1 FROM tasks WHERE scope=?", (scope,)).fetchone(), "范围已被领取")
+            holder = db.execute("SELECT id FROM tasks WHERE scope=?", (scope,)).fetchone()
+            if holder:
+                raise ValueError(f"范围已被领取，占用任务 #{holder[0]}")
             t["scope"] = scope
-        if actor not in t["authors"]:
-            t["authors"].append(actor)
         t.update(owner=actor, state="active")
     elif action in ("submit", "release"):
         if recover:
@@ -149,7 +184,10 @@ def change(t, a, db, recover=False):
         if action == "submit":
             require(not db.execute("SELECT 1 FROM tasks WHERE parent=? AND state!='done'", (t["id"],)).fetchone(),
                     "请先验收子任务")
-            state = "review" if t["level"] >= 2 or t["high"] or t["returns"] else "accept"
+            if independent:
+                t["independent"] = True
+            review = t["level"] >= 2 or t["high"] or t["returns"] or t.get("independent")
+            state = "review" if review else "accept"
         else:
             state = "hold" if t["high"] else "ready"
         t.update(owner=None, scope=None, state=state)
@@ -175,12 +213,13 @@ def change(t, a, db, recover=False):
     elif action == "finish":
         require(actor == t["lead"], "由原负责人终验")
         t["state"] = "done"
-    event(t, a, action)
+    event(t, a, action, **metadata)
 
 
 def summary(t):
     out = {k: t[k] for k in ("id", "title", "parent", "state", "level", "high", "returns", "scope", "owner")}
-    return dict(out, rev=len(t["events"]), next=NEXT[t["state"]])
+    out.update({k: True for k in ("requires_artifact", "independent") if t.get(k)})
+    return dict(out, rev=len(t["events"]), next=NEXT[t["state"]], **current_delivery(t))
 
 
 def read(db, task_id):
@@ -193,10 +232,12 @@ class Board:
     def __init__(self, path):
         self.path = path
 
-    def invoke(self, name, args, *, recover=False):
+    def invoke(self, name, args, *, recover=False, contributor=False, independent=False):
         a = validate(name, args)
         action = name.removeprefix(TOOL_PREFIX)
         require(not recover or a.get("action") == "release", "恢复操作只接受 release")
+        require(not contributor or a.get("action") == "note", "执行者登记只接受 note")
+        require(not independent or a.get("action") == "submit", "强制独立复核只接受 submit")
         if not self.path.exists():
             if action == "list" and "id" not in a:
                 return {"tasks": []}
@@ -233,7 +274,7 @@ class Board:
                 event(t, a, "create")
             else:
                 t = read(db, a["id"])
-                change(t, a, db, recover)
+                change(t, a, db, recover, contributor=contributor, independent=independent)
             save(db, t)
             return summary(t)
 

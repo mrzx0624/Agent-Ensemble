@@ -12,7 +12,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 HERE = Path(__file__).resolve().parent
 NAME, MARKET = "agent-ensemble", "agent-ensemble-local"
-TITLE, VERSION = "万籁有声 · Agent Ensemble", "1.1.0"
+TITLE, VERSION = "万籁有声 · Agent Ensemble", "1.2.0"
 SELECTOR = NAME + "@" + MARKET
 APP = NAME + ".pyz"
 PLUGIN = Path("plugins") / NAME
@@ -79,6 +79,7 @@ def bind(root, project):
 绑定项目 %s
 先用 agent_ensemble_list 查重，按需传 id 和 after。明确要求建单时使用 agent_ensemble_create。
 通过 agent_ensemble_step 提交当前 rev、真实会话 ID 和证据。版本冲突先重读，禁止冒充独立评审。
+交付时用 artifact 登记实际产物版本。审批、核验、验收前单独复验并回传本次 delivery 与 artifact。控制台生成的 run 命令只供用户决定是否在终端执行，禁止自动递归派工。
 要看实时控制台，请让用户在本机对该项目执行 start 或 status，或用桌面应用选择该目录。含 token 的地址只供本人本地查看，不要读取、转发、写入对话或任务。
 """ % json.dumps(str(project), ensure_ascii=False))
 
