@@ -17,3 +17,6 @@ __pycache__/
 *会话索引*.json
 agent-ensemble.yml
 wanlai.yml
+dist/
+*.service.json
+*.service.lock

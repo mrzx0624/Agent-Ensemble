@@ -1,0 +1,347 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const paths={
+  folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M3 10h18',
+  search:'M17 10a7 7 0 1 0-14 0 7 7 0 0 0 14 0 M15 15l6 6',
+  user:'M16 7a4 4 0 1 0-8 0 4 4 0 0 0 8 0 M4 21v-2a7 5 0 0 1 7-5h2a7 5 0 0 1 7 5v2',
+  help:'M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0 M9 9a3 3 0 1 1 5 2c-1 1-2 1-2 3 M12 17h.01',
+  copy:'M8 10a2 2 0 0 1 2-2h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2Z M5 16q-2 0-2-2V5q0-2 2-2h9q2 0 2 2',
+  download:'M12 3v12m-5-5 5 5 5-5 M4 15v4q0 2 2 2h12q2 0 2-2v-4',
+  branch:'M4 3v12a4 4 0 0 0 4 4h8 M4 9h12 M20 7h-4v4h4Z M20 17h-4v4h4Z',
+  plug:'M9 2v5m6-5v5 M6 7h12v4a6 6 0 0 1-12 0Z M12 17v5',
+  check:'m5 12 4 4L19 6', close:'M6 6l12 12M6 18 18 6', plus:'M5 12h14M12 5v14',
+  refresh:'M20 9a8.5 8.5 0 1 0 0 6 M20 4v5h-5', back:'M20 12H4m7-7-7 7 7 7',
+  flag:'M5 21V4q4-2 8 0t7 0v10q-4 2-7 0t-8 0',
+  reply:'M9 5l-6 6 6 6 M3 11h10c6 0 8 3 8 8',
+  note:'M4 5q0-2 2-2h12q2 0 2 2v10q0 2-2 2H9l-5 4Z M8 8h8M8 12h5'
+};
+function icon(name){return `<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[name]}"/></svg>`}
+document.querySelectorAll('[data-icon]').forEach(x=>x.innerHTML=icon(x.dataset.icon));
+const stages={hold:'待监督',ready:'待领取',active:'执行中',stopping:'待停写',review:'待复核',audit:'待核验',accept:'待验收',done:'已完成'};
+const labels={create:'创建任务',claim:'领取任务',submit:'交付',release:'停写交接',approve:'复核通过',reject:'退回',inspect:'开工核验',audit:'终验核验',finish:'完成验收',flag:'升级风险',note:'补充记录'};
+const prompts={claim:'写明准备处理的内容和第一步验证。',submit:'记录交付版本、验证结果和未决项。',release:'确认已经停止写入，再交接当前进度与未决项。',approve:'用原例独立复验，记录版本和证据。',reject:'写明失败用例、实际结果与期望。',inspect:'核实范围、授权、停止与恢复条件。',audit:'核实非作者复验、回退演练及数据完整性。',finish:'记录集成验收的版本、证据和遗留风险。',flag:'将暂停本任务和未完成的子任务。请写明风险及停止条件。',note:'附上可见证据、结论或下一步。'};
+const levels=['只读取证','局部改动','独立复核','跨模块协作'];
+const checks=['review','audit','accept','hold','stopping'];
+const modal=$('modal');
+let tasks=[],current=null,selected=null,project='',filter='all',loaded=false,requestSeq=0,toastTimer;
+let token=new URLSearchParams(location.hash.slice(1)).get('token'),signer='local';
+try{
+  if(token)sessionStorage.setItem('session',token);
+  else token=sessionStorage.getItem('session');
+  signer=sessionStorage.getItem('signer')||signer;
+}catch{}
+if(location.hash)history.replaceState(null,'','/');
+$('signer').textContent=signer;
+function toast(text){
+  $('message').textContent=text;$('message').hidden=false;clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>$('message').hidden=true,3300);
+}
+function connection(kind,text){$('connection').className='row '+kind;$('status').textContent=text}
+function button(cmd,caption,style='btn',symbol='',extra=''){
+  return `<button type="button" class="${style}" data-do="${cmd}" ${extra}>${symbol?icon(symbol):''}${caption}</button>`;
+}
+const iconBtn=(cmd,label,symbol,extra='')=>button(cmd,'','icon',symbol,`aria-label="${label}" title="${label}" ${extra}`);
+const time=(iso,short=false)=>{
+  const dt=new Date(iso),today=new Date().toDateString()===dt.toDateString();
+  const pad=v=>String(v).padStart(2,'0');
+  const day=pad(dt.getMonth()+1)+'/'+pad(dt.getDate()),clock=pad(dt.getHours())+':'+pad(dt.getMinutes());
+  return `<time title="${esc(dt.toLocaleString())}" datetime="${esc(iso)}">${today?clock:short?day:day+' '+clock}</time>`;
+};
+function badge(s){
+  const color=s==='done'?'done':s==='active'?'activeState':['hold','stopping'].includes(s)?'blocked':checks.includes(s)?'warning':'';
+  return `<span class="state ${color}"><i class="dot"></i>${stages[s]}</span>`;
+}
+const pretty=([agent,ref])=>esc(({__proto__:null,local:'本机',codex:'Codex',dsh:'DSH'})[agent]||agent)+' · '+esc(ref);
+function headers(){return {Authorization:'Bearer '+token}}
+async function api(name,data){
+  const opts={headers:headers(),cache:'no-store',credentials:'omit'};
+  if(data){opts.method='POST';opts.body=JSON.stringify(data);opts.headers['Content-Type']='application/json'}
+  const resp=await fetch('/api/'+name,opts);
+  const body=await resp.json();
+  if(!resp.ok)throw Object.assign(new Error(body.error||'无法读取任务'),{status:resp.status});
+  return body;
+}
+function index(){
+  $('total').textContent=tasks.length;
+  const tabs=[['all','全部',()=>true],['live','在办',t=>t.state!=='done'],['review','待检查',t=>checks.includes(t.state)],['done','完成',t=>t.state==='done']];
+  $('tabs').innerHTML=tabs.map(([id,title])=>button('filter',title,filter===id?'current':'','','data-key="'+id+'" aria-pressed="'+(filter===id)+'"')).join('');
+  const needle=$('search').value.trim().toLowerCase();
+  const shown=tasks.filter(t=>tabs.find(x=>x[0]===filter)[2](t)&&('#'+t.id+' '+t.title+' '+(t.scope||'')).toLowerCase().includes(needle));
+  $('taskList').innerHTML=shown.map(t=>`<button class="task ${t.id===selected?'active':''} ${t.parent?'child':''}" data-task="${t.id}" aria-current="${t.id===selected}">
+    <span class="between"><span class="row small">#${t.id} · L${t.level} ${t.high?'<span class="blocked">高影响</span>':''}</span>${time(t.updated,true)}</span>
+    <strong>${esc(t.title)}</strong><span class="between">${badge(t.state)}<small class="clip">${esc(t.role)} · ${esc(t.actor)}</small></span>
+  </button>`).join('')||`<div class="none"><p>${tasks.length?'没有符合条件的任务':'项目暂无任务'}</p>${tasks.length?button('clear','查看全部','link'):button('create','创建第一项任务','link','plus')}</div>`;
+}
+function welcome(){
+  $('actions').hidden=true;
+  $('content').innerHTML=`<div class="blank">
+   <svg class="illustration" viewBox="0 0 340 128" aria-hidden="true">
+    <path d="M26 65h78c36 0 30-38 66-38h65M26 65h78c36 0 30 38 66 38h65M245 27c42 0 28 38 64 38m-64 38c42 0 28-38 64-38" fill="none" stroke="#c4b7dc" stroke-width="1.5" stroke-dasharray="4 4"/>
+    <path d="M28 65h280" stroke="#d7d0e6"/><circle cx="170" cy="65" r="46" fill="#f8f6fc" stroke="#ece6f6"/>
+    <circle cx="170" cy="65" r="33" fill="white" stroke="#d9d0eb"/>
+    <image href="/icon.svg" x="149" y="44" width="42" height="42"/>
+    <g fill="#f5f0fe" stroke="#ad9dca"><circle cx="43" cy="65" r="9"/><circle cx="238" cy="27" r="6"/><circle cx="238" cy="103" r="6"/></g>
+    <g fill="#846da9"><circle cx="43" cy="65" r="3"/><circle cx="104" cy="65" r="3"/><circle cx="296" cy="65" r="5"/></g>
+   </svg>
+   <h1>开始第一项协作</h1>
+   <p>写下目标和验收条件，交给 Agent 领取。<br>执行记录、交接与复核会在这里实时更新。</p>
+   <div class="group">${button('create','新建任务','primary','plus')}${button('help','接入 Agent','btn','plug')}</div></div>`;
+}
+function progress(t){
+  const route=[['ready','领取'],['active','执行']];
+  if(t.high)route.unshift(['hold','开工核验']);
+  if(t.high||t.level>=2||t.returns)route.push(['review','复核']);
+  if(t.high)route.push(['audit','终验核验']);
+  route.push(['accept','验收']);
+  const active=t.state==='done'?route.length:route.findIndex(x=>x[0]===(t.state==='stopping'?'active':t.state));
+  return '<ol class="steps">'+route.map(([s,title],i)=>`<li class="${i===active?'now':i<active?'past':''}" ${i===active?'aria-current="step"':''}><b>${i<active?icon('check'):i+1}</b>${title}</li>`).join('')+'</ol>';
+}
+function record(e){
+  const shade=['approve','finish','submit'].includes(e.action)?'green':['reject','flag','audit','inspect'].includes(e.action)?'amber':'';
+  const ref=esc(e.ref);
+  return `<div class="record" tabindex="-1" id="record-${e.seq}">
+    <span class="avatar ${shade}">${esc(Array.from(e.role)[0])}</span>
+    <div class="grow">
+      <div class="recordHead"><strong>${esc(e.role)}</strong><span class="muted">${labels[e.action]}</span>
+      <span class="tag">${esc(e.agent)}</span>${time(e.at)}</div>
+      <p class="body note">${esc(e.note)}</p>
+      <div class="group small" style="margin-top:6px"><span>#${e.seq}</span>
+       ${e.parent?button('jump','承接 #'+e.parent,'link','','data-seq="'+e.parent+'"'):''}
+       <button class="link" style="font-size:12px;max-width:100%" title="复制会话 ID · ${ref}" data-ref="${e.seq}"><span class="clip">${ref.length>24?ref.slice(0,10)+'…'+ref.slice(-6):ref}</span>${icon('copy')}</button>
+       ${current.state!=='done'?iconBtn('reply','回应这条记录','reply','data-seq="'+e.seq+'"'):''}
+      </div>
+    </div></div>`;
+}
+function draw(t){
+  const children=tasks.filter(x=>x.parent===t.id);
+  const parent=tasks.find(x=>x.id===t.parent);
+  const open=t.state!=='done';
+  const step=(key,style,symbol='')=>button('step',labels[key],style,symbol,'data-step="'+key+'"');
+  const mine=actor=>actor?.[0]==='local'&&actor[1]===signer.toLowerCase();
+  const history=t.events.filter(x=>mine([x.agent.toLowerCase(),x.ref.toLowerCase()])).map(x=>x.action);
+  const author=history.includes('claim'),supervisor=history.includes('inspect')||history.includes('audit');
+  const permitted=t.next.filter(k=>{
+    if(supervisor&&['claim','approve','reject'].includes(k))return false;
+    if(k==='submit'&&children.some(x=>x.state!=='done'))return false;
+    if(['submit','release'].includes(k))return mine(t.owner);
+    if(k==='finish')return mine(t.lead);
+    if(['inspect','audit'].includes(k))return !mine(t.lead)&&!author&&!history.includes('approve')&&!history.includes('reject');
+    if(k==='approve')return !author;
+    if(k==='reject')return !author||mine(t.lead);
+    return true;
+  });
+  const footer=$('actions');
+  footer.hidden=false;
+  footer.innerHTML=`<div class="between">
+    <div class="small">${open?'当前署名 '+esc(signer):'已验收 · 记录只读'}</div>
+    <div class="group">
+     ${open&&t.state!=='stopping'&&(!t.high||t.state==='active')?iconBtn('flag',t.high?'暂停执行并重新核验':'升级风险','flag'):''}
+     ${open?step('note','btn','note'):''}
+     ${permitted.reverse().map((k,i)=>step(k,i===permitted.length-1&&k!=='reject'?'primary':k==='reject'?'btn danger':'btn')).join('')}
+     ${open&&!permitted.length?button('handoff','复制交接','primary','copy'):''}
+    </div></div>`;
+  const detail=$('content');
+  const split=t.state==='active'&&(mine(t.lead)||mine(t.owner));
+  detail.innerHTML=`<div class="details">
+   ${button('back','任务列表','link','back','id="mobileBack"')}
+   <div class="between">
+    <div class="overline">${parent?button('parent','上游 #'+parent.id,'link','branch'):''}#${t.id}
+    <span class="tag">L${t.level} · ${levels[t.level]}</span>${badge(t.state)}
+    ${t.high?'<span class="tag blocked">高影响</span>':''}${t.returns?'<span class="tag warning">退回 '+t.returns+' 次</span>':''}</div>
+    <div class="row">${iconBtn('handoff','复制交接','copy')+iconBtn('export','导出会话索引','download')}</div>
+   </div>
+   <h1 class="title">${esc(t.title)}</h1><p class="body">${esc(t.check)}</p>
+   <div class="facts"><span class="row">${icon('user')}负责人 ${pretty(t.lead)}</span>
+    ${t.owner?'<span class="row">'+icon('user')+'执行者 '+pretty(t.owner)+'</span>':''}
+    ${t.scope?'<span class="row">'+icon('folder')+esc(t.scope)+'</span>':''}
+    <span>版本 ${t.rev}</span></div>
+   ${progress(t)}
+   ${children.length||split?`<section class="subtasks"><div class="between"><h3>子任务 · ${children.length}</h3>${split?button('split','拆分任务','link','plus'):''}</div>
+   ${children.map(x=>`<button data-task="${x.id}"><span>#${x.id}　${esc(x.title)}</span>${badge(x.state)}</button>`).join('')}</section>`:''}
+   <div class="between"><div class="row"><h2>交接记录</h2><span class="total">${t.events.length}</span></div>
+   ${button('order',orderNewest?'最新在前':'最早在前','link')}</div>
+   <div class="timeline">${(orderNewest?[...t.events].reverse():t.events).map(record).join('')}</div></div>`;
+}
+let orderNewest=true,stream=null,retry,connected=false;
+const compact=()=>matchMedia('(max-width:720px)').matches;
+function updateSelection(){
+  $('main').classList.toggle('selected',!!selected);
+  index();
+}
+async function sync(focus,seq){
+  if(focus)selected=focus;
+  if(current&&current.id!==selected){
+    current=null;$('actions').hidden=true;
+    $('content').innerHTML='<div class="blank"><p>正在读取任务…</p></div>';
+  }
+  const req=++requestSeq;
+  try{
+    const s=await api('state');
+    if(req!==requestSeq)return;
+    project=s.project;tasks=s.tasks;loaded=true;
+    const base=project.split(/[/\\]/).filter(Boolean).pop()||project;
+    $('projectName').textContent=base;$('project').title=project;
+    $('mobileProject').textContent=project;$('new').disabled=false;
+    if(!tasks.some(t=>t.id===selected))selected=null;
+    if(!selected&&!compact()&&tasks.length)selected=tasks[0].id;
+    updateSelection();
+    if(!selected){current=null;welcome();return}
+    const t=await api('tasks/'+selected);
+    if(req!==requestSeq)return;
+    if(t.id!==selected)return;
+    const different=current?.id!==t.id;
+    current=t;draw(t);
+    if(different)$('content').scrollTop=0;
+    if(seq)jump(seq);
+  }catch(e){
+    if(req!==requestSeq)return;
+    if(e.status===401)return locked();
+    if(!loaded||!current)$('content').innerHTML='<div class="blank"><p>读取失败，请确认本机后台仍在运行。</p>'+button('refresh','重新读取')+'</div>';
+    toast(e.status?e.message:'暂时无法连接，请检查本机服务');
+  }
+}
+function locked(){
+  clearTimeout(retry);stream?.abort();
+  connected=false;loaded=false;tasks=[];current=null;selected=null;
+  $('main').classList.remove('selected');$('search').disabled=true;
+  connection('lost','需要链接');$('new').disabled=true;
+  $('content').innerHTML='<div class="blank"><h1>请从本机打开控制台</h1><p>使用 Mac 客户端重新连接，或在项目中运行以下命令，用返回的完整私有链接打开。</p><code class="helpCode">python3 agent-ensemble.pyz status</code></div>';
+  $('taskList').innerHTML='<p class="none">请用 Mac 客户端重新连接，或在项目中运行 status 后打开完整私有链接。</p>';
+  $('actions').hidden=true;$('tabs').innerHTML='';
+}
+async function connect(){
+  clearTimeout(retry);stream?.abort();
+  if(!token)return locked();
+  if(!loaded||!connected)sync();
+  const controller=new AbortController();
+  stream=controller;
+  connection('','连接中');
+  try{
+    const resp=await fetch('/api/events',{signal:controller.signal,headers:headers(),cache:'no-store',credentials:'omit'});
+    if(resp.status===401)return locked();
+    if(!resp.ok||!resp.body)throw Error('实时连接中断');
+    const reader=resp.body.getReader(), decoder=new TextDecoder();
+    let pending='';
+    connection('live','实时同步');connected=true;
+    while(!controller.signal.aborted){
+      const part=await reader.read();
+      if(part.done)break;
+      pending+=decoder.decode(part.value,{stream:true});
+      const blocks=pending.split('\n\n');pending=blocks.pop();
+      if(blocks.some(x=>x.startsWith('data:'))||!loaded)await sync();
+    }
+  }catch(e){if(controller.signal.aborted)return}
+  if(!controller.signal.aborted){
+    connected=false;connection('lost','重连中');
+    retry=setTimeout(connect,2500);
+  }
+}
+function popup(title,fields,ok,submit){
+  modal.innerHTML=`<form><div class="between"><h2 id="modalTitle">${title}</h2>${iconBtn('cancel','关闭','close')}</div>
+    ${fields}<div id="error" role="alert"></div>${ok?`<div class="foot">${button('cancel','取消')}<button class="primary" type="submit">${ok}</button></div>`:''}</form>`;
+  const form=modal.querySelector('form');
+  form.onsubmit=async ev=>{
+    ev.preventDefault();
+    if(!submit)return;
+    const send=form.querySelector('[type=submit]');
+    if(send.disabled)return;
+    send.disabled=true;
+    try{await submit(Object.fromEntries(new FormData(form)));if(modal.contains(form))modal.close()}
+    catch(e){
+      if(modal.contains(form)){
+        $('error').textContent=e.status===409?'其他会话已更新任务。请先保留草稿，关闭后依据新进度重试。':e instanceof TypeError?'服务连接失败，请检查后重试。':e.message;
+        if(e.status===409)sync();
+      }
+    }finally{send.disabled=false}
+  };
+  if(!modal.open)modal.showModal();
+}
+function identity(){
+  popup('本机署名',`<p>你在本页提交的操作记为 Local。使用你自己的固定署名，独立复核请交给实际参与的另一会话。</p>
+    <label>署名<input required autofocus name="ref" maxlength="48" pattern="[A-Za-z0-9_.@~+\\-]+" value="${esc(signer)}"></label><p>支持英文字母、数字、连字符与下划线。</p>`,'保存',async a=>{
+      signer=a.ref.trim();try{sessionStorage.setItem('signer',signer)}catch{}
+      $('signer').textContent=signer;if(current)draw(current);
+    });
+}
+function help(){
+  popup('项目与接入',`<p class="body">${esc(project)}</p>
+    <h3>Codex 原生插件</h3><p>安装 Agent Ensemble 插件时绑定上面的项目目录。新开会话，选择插件并请它查看当前任务。外部 Agent 需要自己连接相同的项目与任务库。</p>
+    <h3>命令行和 DSH</h3><p>在项目目录运行单文件包。下列命令只查询任务或生成配置。</p>
+    <div class="helpCode">python3 agent-ensemble.pyz list<br>python3 agent-ensemble.pyz config dsh</div>
+    <h3>交接与复核</h3><p>点任务右上角「复制交接」，把指令发给负责的会话。通过 MCP 提交的进度会实时显示。高影响或累计退回两次会触发独立监督。</p>
+    <h3>本机连接</h3><p>控制台链接含临时凭据，请勿转发。这里显示的是本项目登记的证据和会话 ID。新建任务不会自动启动模型。关闭页面后后台继续运行。</p>`);
+}
+function create(parent){
+  const principal={agent:'Local',ref:signer};
+  popup(parent?'拆分任务':'新建任务',`<p>${parent?'上游 #'+parent.id+' · '+esc(parent.title):'负责人 · '+esc(signer)}</p>
+    <label>任务名称<input autofocus name="title" required maxlength="56" placeholder="例如，统一列表和导出的筛选条件"></label>
+    <label>验收条件<textarea name="check" rows="3" maxlength="700" required placeholder="期望行为、验证方法和不可改变的边界"></textarea></label>
+    <label>任务级别<select name="level">${levels.map((name,i)=>`<option value="${i}" ${i===1?'selected':''}>L${i} · ${name}</option>`).join('')}</select></label>
+    <label class="checkbox"><input type="checkbox" name="high" ${parent?.high?'checked disabled':''}>高影响，开工和验收前需要独立监督</label>`,
+    '创建任务',async a=>{
+      const result=await api('create',{...a,...principal,level:Number(a.level),high:!!a.high||!!parent?.high,...(parent?{parent:parent.id}:{})});
+      $('search').value='';filter='all';await sync(result.id);toast('已创建任务 #'+result.id);
+    });
+}
+function step(action,seq){
+  const t=current;
+  if(!t)return;
+  const who={agent:'Local',ref:signer};
+  const special=action==='claim'&&t.level>0?'<label>独占范围<input autofocus name="scope" maxlength="140" placeholder="例如 orders/filter" required></label>':'';
+  const caption=action==='flag'&&t.high?'暂停执行并重新核验':labels[action];
+  popup(caption,`<p>#${t.id} · ${esc(t.title)} · 版本 ${t.rev}</p>
+    ${seq?'<h3>回应 #'+seq+'</h3><p class="body">'+esc(t.events[seq-1].note)+'</p>':''}
+    ${special}<label>${action==='note'?'交接内容':'依据与下一步'}<textarea ${special?'':'autofocus'} rows="4" required maxlength="700" name="note" placeholder="${prompts[action]}"></textarea></label>
+    <p>${prompts[action]}<br>本机署名 · ${esc(signer)}</p>`,caption,async data=>{
+      await api('step',{...who,...data,action,id:t.id,rev:t.rev,...(seq?{reply_to:seq}:{})});
+      await sync(t.id);toast('已保存 · '+labels[action]);
+    });
+}
+async function copy(text){
+  try{await navigator.clipboard.writeText(text);toast('已复制')}
+  catch{popup('复制内容',`<textarea readonly rows="6">${esc(text)}</textarea>`);modal.querySelector('textarea').select()}
+}
+async function download(t){
+  const entries=await api('export/'+t.id);
+  const a=document.createElement('a');a.download='万籁有声-会话索引-'+t.id+'.json';
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(entries,null,2)],{type:'application/json'}));
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+}
+function jump(seq){
+  const target=$('record-'+seq);
+  target?.scrollIntoView({block:'center'});target?.focus({preventScroll:true});
+}
+$('search').oninput=index;
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button');
+  if(!b||b.disabled)return;
+  const d=b.dataset;
+  try{
+    if(d.task)return sync(Number(d.task));
+    if(d.ref)return copy(current.events[Number(d.ref)-1].ref);
+    switch(d.do){
+      case 'cancel':modal.close();break;
+      case 'filter':filter=d.key;index();break;
+      case 'clear':filter='all';$('search').value='';index();break;
+      case 'create':create();break;
+      case 'split':create(current);break;
+      case 'identity':identity();break;
+      case 'help':help();break;
+      case 'refresh':await sync();break;
+      case 'reconnect':connect();break;
+      case 'step':step(d.step);break;
+      case 'flag':step('flag');break;
+      case 'reply':step('note',Number(d.seq));break;
+      case 'jump':jump(Number(d.seq));break;
+      case 'parent':await sync(current.parent,current.upstream);break;
+      case 'order':orderNewest=!orderNewest;draw(current);break;
+      case 'export':await download(current);break;
+      case 'back':selected=null;requestSeq++;updateSelection();break;
+      case 'handoff':await copy(`请在绑定项目调用 agent_ensemble_list 查询任务 #${current.id}「${current.title}」。核对验收条件和最新 rev，再按分工使用 agent_ensemble_step 交接。只记录真实会话与可见证据，缺少权限请暂停。`);break;
+    }
+  }catch(err){toast(err.message)}
+});
+matchMedia('(max-width:720px)').addEventListener('change',()=>{if(loaded)sync()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&token)connected?sync():connect()});
+connect();

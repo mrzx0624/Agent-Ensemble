@@ -33,9 +33,10 @@ def pack(target):
         raise ValueError("请在源码目录打包")
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(SOURCE/"cli.py", "__main__.py")
-        for filename in ("stdio_mcp.py", "adapters.py", "workflow.py"):
+        for filename in ("stdio_mcp.py", "adapters.py", "workflow.py", "service.py"):
             archive.write(SOURCE/filename, filename)
-        for filename in (PAGE, SKILL, "Agent开发工作流.md", "LICENSE"):
+        for filename in (PAGE, SKILL, "Agent开发工作流.md", "LICENSE", "万籁有声.svg",
+                         "agent_ensemble/console.html", "agent_ensemble/console.js"):
             archive.write(SOURCE.parent/filename, filename)
 
 
@@ -67,6 +68,11 @@ def cli():
     p.add_argument("--project", type=Path, default=Path.cwd(), help="绑定项目目录，默认为当前目录")
     commands = p.add_subparsers(dest="cmd", required=True)
     commands.add_parser("doctor", help="本地路径诊断，不调用模型")
+    for name, hint in [("start", "启动或复用项目后台"), ("serve", "前台运行实时控制台")]:
+        srv = commands.add_parser(name, help=hint)
+        srv.add_argument("--port", type=int, default=0, help="本机端口，默认自动选择")
+    commands.add_parser("status", help="查看后台状态及私有控制台链接")
+    commands.add_parser("stop", help="停止本项目后台").add_argument("--instance", help="只停止指定实例")
     commands.add_parser("mcp", help="启动 stdio MCP 服务")
     commands.add_parser("skill", help="输出内置协作技能")
     commands.add_parser("ui", help="输出离线工作台 HTML")
@@ -88,10 +94,15 @@ def cli():
     cmd.add_argument("client", choices=["codex", "dsh"])
     cmd.add_argument("--timeout", type=int, default=180)
     a = p.parse_args()
-    project = a.project.expanduser().resolve(strict=True)
-    if not project.is_dir():
+    # 目录被改名或移走后，仍能用原绝对路径找回并停止后台。
+    existing = a.cmd not in ("status", "stop")
+    project = a.project.expanduser().resolve(strict=existing)
+    if existing and not project.is_dir():
         p.error("项目目录不存在")
     board = Board(database_path(project))
+    if a.cmd in ("start", "serve", "status", "stop"):
+        from service import service
+        return service(a, project, board, ENTRY, asset)
     if a.cmd == "mcp":
         return serve(TOOLS, board.invoke)
     if a.cmd == "config":

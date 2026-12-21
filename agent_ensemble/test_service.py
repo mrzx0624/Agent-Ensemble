@@ -1,0 +1,122 @@
+"""隔离两个临时项目，验证真实进程、HTTP 控制台和终端共享任务。"""
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+
+class ServiceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", 0))
+            except PermissionError as exc:
+                raise unittest.SkipTest("当前环境不允许本机回环监听") from exc
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.env = dict(os.environ, HOME=str(self.root), AGENT_ENSEMBLE_HOME=str(self.root / "state"))
+        self.first = self.start(self.root)
+        self.url = urlsplit(self.first["url"])
+        self.token = parse_qs(self.url.fragment)["token"][0]
+
+    def cli(self, *args, project=None):
+        command = [sys.executable, "-B", Path(__file__).with_name("cli.py"), "--project", project or self.root]
+        return json.loads(subprocess.check_output(command + list(args), env=self.env, timeout=15,
+                                                  stderr=subprocess.PIPE))
+
+    def start(self, project):
+        result = self.cli("start", project=project)
+        self.addCleanup(self.cli, "stop", "--instance", result["instance"], project=project)
+        self.assertTrue(result["running"] and result["started"])
+        self.assertEqual(urlsplit(result["url"]).hostname, "127.0.0.1")
+        return result
+
+    def request(self, path, data=None, status=200, **headers):
+        conn = http.client.HTTPConnection("127.0.0.1", self.url.port, timeout=3)
+        self.addCleanup(conn.close)
+        headers.setdefault("Authorization", "Bearer " + self.token)
+        if data is None:
+            conn.request("GET", path, headers=headers)
+        else:
+            headers["Content-Type"] = "application/json"
+            conn.request("POST", path, json.dumps(data), headers)
+        response = conn.getresponse()
+        self.addCleanup(response.close)
+        self.assertEqual(response.status, status)
+        return response
+
+    def test_access(self):
+        page = self.request("/", Authorization="").read()
+        self.assertIn(b"Agent Ensemble", page)
+        self.assertNotIn(self.token.encode(), page)
+        self.request("/api/state", status=401, Authorization="")
+        self.request("/api/state?token="+self.token, status=401, Authorization="")
+        self.request("/api/events", status=401, Authorization="Bearer bad")
+        self.request("/api/state", status=403, Host="example.invalid")
+        self.request("/api/create", {}, status=403, Origin="https://example.invalid")
+        self.request("/api/stop", {}, status=401)  # 控制台凭据无停服权限
+
+    def test_lifecycle(self):
+        self.assertFalse(self.cli("start")["started"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.cli("stop", "--instance", "stale")
+        instance = self.first["instance"]
+        self.assertEqual(self.cli("status")["instance"], instance)
+        self.assertFalse(self.cli("stop", "--instance", instance)["running"])
+        self.assertFalse(self.cli("status")["running"])
+
+    def test_moved_project(self):
+        old = self.root / "before"
+        old.mkdir()
+        instance = self.start(old)["instance"]
+        old.rename(self.root / "after")
+        self.assertEqual(self.cli("status", project=old)["instance"], instance)
+        self.assertFalse(self.cli("stop", "--instance", instance, project=old)["running"])
+        self.assertFalse(old.exists())
+
+    def test_review_and_export(self):
+        lead = dict(agent="Local", ref="lead")
+        json.load(self.request("/api/create", dict(lead, title="复核流程", check="保留零值", level=2)))
+        def step(action, actor, rev, status=200, **data):
+            record = dict(agent="Local", ref=actor, action=action, note="演练", id=1, rev=rev, **data)
+            return json.load(self.request("/api/step", record, status=status))
+        step("claim", "writer", 1, scope="rules")
+        self.assertEqual(step("submit", "writer", 2)["state"], "review")
+        step("approve", "writer", 3, status=400)
+        step("approve", "reviewer", 3)
+        self.assertEqual(step("finish", "lead", 4)["state"], "done")
+        self.assertEqual(json.load(self.request("/api/export/1")), self.cli("export", "1"))
+
+    def test_shared_tasks(self):
+        create = dict(agent="Local", ref="lead", title="筛选", check="保留零值")
+        self.assertEqual(json.load(self.request("/api/create", create))["rev"], 1)
+        self.assertEqual(self.cli("list", "1")["title"], create["title"])
+        other = self.root / "另一个项目"
+        other.mkdir()
+        self.assertEqual(self.cli("list", project=other)["tasks"], [])
+        token = parse_qs(urlsplit(self.start(other)["url"]).fragment)["token"][0]
+        self.request("/api/state", status=401, Authorization="Bearer "+token)
+
+        events = self.request("/api/events")
+        self.assertEqual(events.headers.get_content_type(), "text/event-stream")
+        versions = (line for line in events if line.startswith(b"data:"))
+        before = next(versions)
+        claim = dict(id=1, rev=1, action="claim", agent="Local", ref="writer", scope="orders", note="领取")
+        self.cli("step", json.dumps(claim))
+        self.assertNotEqual(next(versions), before)
+        self.request("/api/step", claim, status=409)
+        self.assertEqual(json.load(self.request("/api/state"))["tasks"][0]["rev"], 2)
+        submit = dict(id=1, rev=2, action="submit", agent="Local", ref="writer", note="已验证")
+        self.assertEqual(json.load(self.request("/api/step", submit))["state"], "accept")
+        self.assertEqual(json.load(self.request("/api/tasks/1"))["events"][-1]["note"], submit["note"])
+        self.assertEqual(self.cli("list", "1")["rev"], 3)

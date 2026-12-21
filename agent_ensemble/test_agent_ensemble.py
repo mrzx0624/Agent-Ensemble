@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from zipfile import ZipFile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
@@ -125,6 +126,27 @@ class WorkflowTest(unittest.TestCase):
             self.assertNotEqual(database_path(self.root / "other"), previous)
             with patch.dict("os.environ", WANLAI_HOME="old", AGENT_ENSEMBLE_HOME="current"):
                 self.assertEqual(database_path(self.root), Path("current") / target.name)
+
+    def test_plugin_bundle(self):
+        archive = self.root / "plugin.zip"
+        script = Path(__file__).resolve().parents[1] / "tools/codex_plugin.py"
+        subprocess.check_output([sys.executable, "-B", script, "build", archive], cwd=self.root)
+        with ZipFile(archive) as bundle:
+            self.assertIsNone(bundle.testzip())
+            bundle.extractall(self.root)
+        market = self.root / "agent-ensemble-codex"
+        catalog = json.loads((market / ".agents/plugins/marketplace.json").read_bytes())
+        plugin = market / catalog["plugins"][0]["source"]["path"]
+        meta = json.loads((plugin / ".codex-plugin/plugin.json").read_bytes())
+        self.assertEqual(meta["name"], catalog["plugins"][0]["name"])
+        self.assertTrue((market / "install.py").is_file())
+        self.assertTrue((plugin / meta["interface"]["logo"]).is_file())
+        self.assertFalse((plugin / meta["mcpServers"]).exists())  # 绑定路径只在安装时生成
+        skill = plugin / meta["skills"] / "team-handoff/SKILL.md"
+        self.assertIn("name: team-handoff\n", skill.read_text(encoding="utf-8"))
+        with ZipFile(plugin / "agent-ensemble.pyz") as app:
+            for name in ("service.py", "agent_ensemble/console.html", "agent_ensemble/console.js"):
+                self.assertTrue(app.read(name))
 
     def test_bundle(self):
         package = self.root / "agent-ensemble.pyz"
