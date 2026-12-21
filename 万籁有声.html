@@ -509,11 +509,11 @@ const roleIcon=i=>`<span class="roleIcon" style="--wash:${members[i].c};color:${
 const routes=['只读调研','局部修改','故障排查','跨模块协作'];
 const demos=[
  {title:'调研前端图表库的选型',level:0,goal:'对比包体、可访问性和维护成本。只读，不改项目。'},
- {title:'修正空列表提示文案',level:1,goal:'仅调整空列表文案，保留加载和错误状态。'},
- {title:'修复 CSV 导出丢失零值',level:2,goal:'预览和下载均应保留 0 和 False，仅将 None 视为空值，保留 CSV 引号。'},
- {title:'统一列表与导出的筛选条件',level:3,a:'列表',b:'导出',mode:'parallel',goal:'数量等于 0 且按创建时间倒序时，列表与导出结果顺序应一致。'}
+ {title:'修正空日志提示',level:1,goal:'仅在加载成功且没有记录时显示「暂无日志」，保留加载和错误提示。'},
+ {title:'保留退出码 0',level:2,goal:'进程未结束时显示「运行中」，结束后如实显示退出码 0 或 1。'},
+ {title:'修复重连后的重复日志',level:3,a:'日志流',b:'时间线',mode:'parallel',goal:'已收到 #41、#42，重连后重放 #42、#43。三条日志按序各显示一次，即使 #42 和 #43 内容相同也要保留两条。'}
 ];
-const code='starport-demo-v1',pad=n=>String(n).padStart(2,'0');
+const code='agent-ensemble-demo-v2',previousCode='starport-demo-v1',pad=n=>String(n).padStart(2,'0');
 const modes={parallel:'A、B 并行',serial:'A 完成后再做 B',shared:'合并为一处修改'};
 const pair=t=>t.level===3&&t.mode!=='shared';
 const scope=(i,t=task)=>i===4?t.b||'入口 B':t.a||'入口 A';
@@ -532,21 +532,22 @@ const adapt=[
 ];
 function build(t){
  const s=(i,name,note,gate,partner)=>({i,name,note,gate,partner});
- const csv=t.demo&&t.level===2,filter=t.demo&&t.level===3;
+ const exitCode=t.demo&&t.level===2,replay=t.demo&&t.level===3;
  const open=s(0,'明确目标',t.goal||'确定可观察结果、必须保留的行为和最小验证范围。');
- const audit=s(3,t.risk?'独立复核与回退':'独立复核', (csv?'独立回读含 0、False、空值和逗号的 CSV，核对预览。':filter?'清空零值筛选后立刻导出，核对是否仍套用旧条件。':'从原需求另构反例，核对边界与兼容性。')+(t.risk?' 验证部分失败和恢复路径。':''),'audit');
+ const audit=s(3,t.risk?'独立复核与回退':'独立复核', (exitCode?'分别运行以 0 和 1 退出的命令，对照终端结果，再检查运行中的状态。':replay?'连续断线两次，重放同一段日志。核对事件编号、显示顺序和条数。':'从原需求另构反例，核对边界与兼容性。')+(t.risk?' 验证部分失败和恢复路径。':''),'audit');
  const end=s(0,'集成验收','在同一版本上跑完整用户路径和必跑检查，核对差异并区分旧失败。','finish');
  const path=[open];
  if(t.level===0)path.push(s(1,'查证资料','只读核对一手资料、版本与实际约束，找一个能推翻结论的例子。'));
  if(t.level===1)path.push(s(0,'直接修改',t.demo?'只改空态提示文案，保留加载中和失败分支。':'单人做最小修改，复用已有测试，对照相邻状态。'));
- if(t.level===2)path.push(s(1,'定位根因',csv?'对照 0、False 和 None，追踪首次变成空串的位置。将复现步骤直接交给开发者。':'构造最小复现，排除一种解释，将版本和证据直接交给开发者。'),
-  s(2,'实施修改',csv?'只改共享转换逻辑，显式判断 None。验证预览和下载，交给评审人复验。':'在分配范围内修复，原例先失败再通过，验证相邻行为。'));
+ if(t.level===2)path.push(s(1,'定位根因',exitCode?'对比运行中、退出码 0 和退出码 1，定位哪一步把 0 当成了未结束。':'构造最小复现，排除一种解释，将版本和证据直接交给开发者。'),
+  s(2,'实施修改',exitCode?'仅在退出码缺失时显示「运行中」。补测正常退出、异常退出和未结束三种状态。':'在分配范围内修复，原例先失败再通过，验证相邻行为。'));
  if(t.level===3){
-  const a=scope(2,t),b=scope(4,t);
-  path[0]=s(0,'约定接口',filter?'分析师核对甲、乙、丙数量为 0、1、0。筛选 0 应按时间倒序得到甲、丙。':'与分析师核对样例、兼容性、写入范围和依赖。'+(t.goal||''),null,1);
-  path.push(pair(t)?s(2,t.mode==='parallel'?'并行实现':'按依赖实现',t.mode==='parallel'?`A 负责${a}，B 负责${b}。各自测试通过后，交换输入和结果。`:`A 验证${a}，B 先只读。收到通过的样例后，B 再改${b}。`,null,4):
+  const a=scope(2,t),b=scope(4,t),parallel=t.mode==='parallel';
+  const split=replay?'A 让日志流在重连时保留原编号，B 让时间线按编号去重。自测后交换样例。':`A 负责${a}，B 负责${b}。各自测试通过后，交换输入和结果。`;
+  path[0]=s(0,'约定接口',replay?'与分析师确认重放时沿用原编号。时间线按编号去重，保留内容相同但编号不同的日志。':'与分析师核对样例、兼容性、写入范围和依赖。'+(t.goal||''),null,1);
+  path.push(pair(t)?s(2,parallel?'并行实现':'按依赖实现',parallel?split:`A 验证${a}，B 先只读。收到通过的样例后，B 再改${b}。`,null,4):
     s(2,'单人修复共享逻辑','两条路径共用同一根因。只改一处，分别在两个入口自测。'),
-   pair(t)?s(2,'交叉互测',filter?'A 回读 B 的 CSV，B 反查 A 的零值和空筛选。各自对照预期，差异直返作者。':'A 用自己的输入验 B，B 用边界输入验 A。只读互测，各自对照约定。','cross',4):
+   pair(t)?s(2,'交叉互测',replay?'A 检查时间线是否重复显示 #42，B 核对日志流是否保留了同内容的 #43。':'A 用自己的输入验 B，B 用边界输入验 A。只读互测，各自对照约定。','cross',4):
     s(1,'跨入口复验','分析师以只读方式核对两个入口，对照原定预期，防止两边一起错。','cross'));
  }
  if(needsAudit(t))path.push(audit);
@@ -582,7 +583,15 @@ function restore(t){
 }
 const snapshot=null;
 let task=create(demos[3],true,1),records=[],page='desk',wide=false,timer=0,speed=1,toastId;
-if(!snapshot)try{const data=JSON.parse(localStorage.getItem(code));if(data&&Array.isArray(data.records)&&data.task?.level>=0&&data.task.level<4){records=data.records.map(restore);task=restore(data.task)}}catch{}
+if(!snapshot)try{
+ // Keep previous runs intact. A different built-in example cannot inherit old evidence.
+ const data=JSON.parse(localStorage.getItem(code)??localStorage.getItem(previousCode));
+ if(data&&Array.isArray(data.records)&&data.task?.level>=0&&data.task.level<4){
+  const compatible=t=>!t.demo||t.title===demos[t.level]?.title;
+  records=data.records.filter(compatible).map(restore);
+  if(compatible(data.task))task=restore(data.task);
+ }
+}catch{}
 function save(){
  task.time=Date.now();
  records=[task,...records.filter(t=>t.id!==task.id)].slice(0,30);
@@ -642,7 +651,7 @@ function channels(){
  const last=build(t).length-1,review=last-1;
  if(t.level!==1&&writer!==0)add(0,1,t.level===3?'定样例':'查证','给出目标、禁区和版本。只查能改变下一步的证据。',t.level===3?0:1,t.level===0&&!needsAudit(t));
  if(t.level>=2){
-  add(1,writer,'复现',t.demo?t.level===2?'对照 0、False 和 None，定位转为空串的第一步。':'核对数量 0 和空筛选的请求差异。把样例直接交给开发者。':'直交版本、入口、最小复现和已排除项。',work(t));
+  add(1,writer,'复现',t.demo?t.level===2?'进程退出码为 0，界面仍显示「运行中」。把复现命令和终端结果交给开发者。':'记录重连前后的事件编号，找出 #42 首次重复的位置。把日志片段交给开发者。':'直交版本、入口、最小复现和已排除项。',work(t));
   if(two){
    const coding=t.at===1&&!t.issue;
    add(2,4,coding?(t.mode==='parallel'?'交换样例':'交付样例'):'互测',build(t)[coding?1:2].note,coding?1:2,!coding||t.mode==='parallel');
@@ -664,8 +673,8 @@ function channels(){
 }
 function exchange(e){
  if(task.demo&&task.level===3&&e.label!=='退回'){
-  if(e.both||e.label==='交付样例')return '用同一批订单互验。按创建时间从新到旧，甲、乙、丙的数量分别为 0、1、0。筛选 0 应得到甲、丙，清空后应恢复甲、乙、丙。';
-  if(e.label==='送审')return '先独立设计边界用例，再核对列表和 CSV。例如，清空筛选后立刻导出，仍应包含甲、乙、丙。';
+  if(e.label==='送审'||e.label==='复核')return '独立模拟连续两次重连，确认 #42 只显示一次，内容相同的 #43 也被保留。';
+  if(e.both||e.label==='交付样例')return task.goal;
  }
  return e.what;
 }
@@ -793,7 +802,7 @@ function panel(){
    </div>`}</div>`:''}
   </div>`;
  }).join('')}</div>
- ${done?`<div class="finish">${task.risk?'已完成回退演练。真实切换仍需授权。':'演练完成。可复制任务指令交给开发工具 执行。'}</div>`:''}`;
+ ${done?`<div class="finish">${task.risk?'已完成回退演练。真实切换仍需授权。':'演练完成。可复制指令交给开发工具执行。'}</div>`:''}`;
  $('control').innerHTML=`<div class="playrow">
   <button class="textBtn" data-act="play" id="play" title="${timer?'暂停演练':'自动演练'}">${ic(timer?'pause':'play')}${timer?'暂停演练':'自动演练'}</button>
   <button class="speed" title="切换播放速度" aria-label="切换播放速度，当前 ${speed} 倍" data-act="speed">${speed}×</button>
@@ -878,12 +887,12 @@ function run(){
  timer=setInterval(()=>go(task.at+1),5000/speed);panel();
 }
 function tests(key){
- const t=task,f=t.demo&&t.level===3,csv=t.demo&&t.level===2;
+ const t=task,replay=t.demo&&t.level===3,exitCode=t.demo&&t.level===2;
  if(key==='fix')return [t.level?'已在旧版本复现，最小修复后原例和相邻用例均通过':'已重新核对来源和反例，修正结论或说明局限'];
  if(key==='cross')return [
-  (pair(t)?'A 验 B':'入口 B')+' · '+(f?'回读 CSV，筛选 0 得到甲、丙，顺序一致':'按约定输入独立核对输出和顺序'),
-  (pair(t)?'B 验 A':'入口 A')+' · '+(f?'列表区分空筛选和零值，清空后恢复甲、乙、丙':'从边界输入反查调用方处理')];
- if(key==='audit')return ['非作者从原需求另选反例，已独立验证'+(f?'清空后立即导出仍有甲、乙、丙':csv?'预览和回读保留 0、False 和引号':'边界行为'),
+  (pair(t)?'A 验 B':'入口 B')+' · '+(replay?'时间线依次显示 #41、#42、#43，各出现一次':'按约定输入独立核对输出和顺序'),
+  (pair(t)?'B 验 A':'入口 A')+' · '+(replay?'日志流重放 #42 时编号不变，内容相同的 #43 也已送达':'从边界输入反查调用方处理')];
+ if(key==='audit')return ['非作者已独立复验，'+(replay?'连续重连两次后，三条日志仍按序各出现一次':exitCode?'退出码 0、退出码 1 和运行中三种状态显示正确':'边界行为符合原需求'),
    ...(t.risk?['已演练部分失败、停止条件和恢复原状，已核对数据完整性，未执行真实切换']:[])];
  return t.level===0?['结论有来源，已说明适用版本、局限和不确定项']:t.level===1?['目标和相邻状态通过，已核对最终差异']:['同一版本的用户路径及必跑检查均通过','已核对最终差异、旧失败和未覆盖项，无未解阻断'];
 }
@@ -926,7 +935,7 @@ function verify(){
 }
 function reject(){
  const t=task,key=current().gate;
- const example=t.demo?['候选库版本与引用文档不一致','加载失败时也显示了空列表文案','CSV 回读时 False 变成了空串',key==='cross'?'筛选 0 预期甲丙，CSV 却包含乙':'清空后立即导出预期甲乙丙，实际仍为甲丙'][t.level]:'';
+ const example=t.demo?['候选库版本与引用文档不一致','加载失败时显示了「暂无日志」，应显示错误提示','进程已正常结束，应显示退出码 0，实际仍显示「运行中」',key==='cross'?'重连后 #42 应只出现一次，时间线却显示了两次':'#43 与 #42 内容相同但编号不同，应保留两条，实际只剩 #42'][t.level]:'';
  popup('退回处理',`<form id="failure">${pair(t)?`<label>负责处理<select name="to"><option value="4">${actor(4)} · ${esc(scope(4))}</option><option value="2">${actor(2)} · ${esc(scope(2))}</option></select></label>`:''}
  <label>反例、预期与实际<textarea name="reason" required maxlength="140" rows="3">${example}</textarea></label>
  <p>本次演练会清除旧版通过标记。处理后须按原例复验，缺席时由另一非作者接替。</p>
@@ -1089,12 +1098,12 @@ function checkDialog(g){
 }
 function newTask(){
  popup('新建演练任务',`<form id="taskform">
- <label>任务名称<input name="title" autofocus placeholder="例如，修复分页重复加载" maxlength="55" required pattern=".*[^ ].*"></label>
+ <label>任务名称<input name="title" autofocus placeholder="例如，修复重连后的重复日志" maxlength="55" required pattern=".*[^ ].*"></label>
  <label>工作模式<select name="level">${routes.map((s,i)=>`<option value="${i}" ${i===2?'selected':''}>L${i}　${s}</option>`).join('')}</select></label>
- <div id="parts" hidden><label>实现顺序<select name="mode">${modeOptions("serial")}</select></label><label>范围 A<input name="a" maxlength="32" placeholder="例如，列表"></label><label>范围 B<input name="b" maxlength="32" placeholder="例如，导出"></label></div>
- <label>验收条件<textarea maxlength="128" rows="3" name="goal" placeholder="希望看到的结果、不能破坏的行为或限制"></textarea></label>
+ <div id="parts" hidden><label>实现顺序<select name="mode">${modeOptions("serial")}</select></label><label>范围 A<input name="a" maxlength="32" placeholder="例如，日志流"></label><label>范围 B<input name="b" maxlength="32" placeholder="例如，时间线"></label></div>
+ <label>验收条件<textarea maxlength="128" rows="3" name="goal" placeholder="例如，重连后每个编号只出现一次，同内容的不同日志都保留"></textarea></label>
  <label class="check"><input type="checkbox" name="risk">高影响任务，加入独立监督、复核与回退演练</label>
- <p class="small">按所选模式生成演练步骤。可复制指令到所选工具 开始实际工作。</p>
+ <p class="small">按所选模式生成演练步骤。可复制指令到开发工具中开始实际工作。</p>
  <button class="primary block" type="submit">开始演练 ${ic('right')}</button></form>`);
  $('taskform').elements.level.onchange=e=>$('parts').hidden=e.target.value!=='3';
  $('taskform').onsubmit=e=>{
@@ -1148,7 +1157,7 @@ function command(i,client='Codex'){
  return [invoke+t.title,client!=='Codex'&&portable,t.goal&&'验收　'+t.goal,instructions[t.level],
   t.level===3&&`A ${scope(2)}，B ${scope(4)}。${modes[t.mode]}，仅在前置满足且资源独立时并行。`,
   m&&`你是${actor(i)}，负责${duties(i)||'待命'}。${pair(t)&&kind(i)===2?'只写 '+scope(i)+'，互测时只读。':''}${m.limit}${m.take}`,
-  t.demo&&t.level===3&&'共同样例　按时间从新到旧，甲乙丙数量为 0、1、0。筛选 0 得甲丙，清空后恢复甲乙丙。',t.level===0&&'全程只读。',t.risk&&'另需非作者独立复核和回退演练，检查恢复完整性。未授权不执行不可逆操作。',
+  t.level===0&&'全程只读。',t.risk&&'另需非作者独立复核和回退演练，检查恢复完整性。未授权不执行不可逆操作。',
   watched(t)&&'同任务累计退回 '+t.returns+' 次。独立监督员须在执行前及终验前另行核验，独立于负责人、作者和评审人。缺证暂停，演练不作真实依据。',
   t.selfReview&&'本轮存在自验风险，原例另交非作者独立复验。',
   '如已接入 Agent Ensemble MCP，先用 agent_ensemble_list 查重，按最新 rev 交接。',
@@ -1207,7 +1216,14 @@ function validated(rows){
   if(agent==='Codex')ref=ref.replace(/^codex:\/\/threads\/([a-f0-9-]+)\/?$/i,'$1');
   if(!Number.isInteger(parent)||parent<0||parent>i)throw Error('第 '+(i+1)+' 条只能指向更早的交接');
   if(!originalLink(agent,ref)&&(agent==='Codex'||!/^[-A-Za-z0-9_.@+~]{1,180}$/.test(ref)))throw Error('第 '+(i+1)+' 条请填写有效的会话 ID 或 HTTPS 链接');
-  return {role,agent,ref,title,note,parent};
+  const entry={role,agent,ref,title,note,parent};
+  if(x.sources!==undefined){
+   const ids=x.sources;
+   if(!Array.isArray(ids)||!ids.length||ids.length>4||ids.some(n=>!Number.isInteger(n)||n<1||n>i)||
+      ids[ids.length-1]!==parent||new Set(ids).size!==ids.length)throw Error('第 '+(i+1)+' 条的上游编号无效');
+   if(ids.length>1)entry.sources=ids;
+  }
+  return entry;
  });
 }
 if(snapshot)book=validated(snapshot);
@@ -1222,14 +1238,15 @@ function persist(rows){
 function showChain(t=null,who=''){
  modal.close();historyTask=t;filter=who;pageTo('chain');
 }
+const sourcesOf=x=>x.sources||(x.parent?[x.parent]:[]);
 function drawEntry(x,i,rows){
  const no=i+1,title=esc(x.title),parent=rows[x.parent-1];
  const jump=(n,caption)=>`<button class="via" data-jump="${n}">${caption} #${pad(n)} ${esc(rows[n-1].role)}</button>`;
- const links=rows.flatMap((e,k)=>e.parent===no?[jump(k+1,'后续')]:[]);
+ const links=rows.flatMap((e,k)=>sourcesOf(e).includes(no)?[jump(k+1,'后续')]:[]);
  const url=originalLink(x.agent,x.ref);
  return `<article class="entry" id="event${no}" tabindex="-1">
  <div class="meta"><span class="ordinal">#${pad(no)}</span><b>${esc(x.role)}</b><span class="level">${esc(x.agent)}</span>
- ${parent?jump(x.parent,'承接'):'<span class="muted">起点</span>'}</div>
+ ${parent?sourcesOf(x).map(n=>jump(n,'承接')).join(''):'<span class="muted">起点</span>'}</div>
  <h3>${title}</h3><p>${esc(x.note)}</p>
  <div class="meta">${url?`<a class="via" href="${esc(url)}" ${url.startsWith('http')?'target="_blank" rel="noopener noreferrer"':''}>打开原会话 ↗</a>`:x.agent==='DSH'?'<a class="via" href="dsh://open">打开 DSH ↗</a>':''}
  <button class="via" data-ref="${i}" title="${esc(x.ref)}">${ic('copy')}复制${x.ref.startsWith('http')?'链接':'ID'}</button>
@@ -1263,7 +1280,8 @@ function renderChain(){
 function register(parent,edit=0){
  const x=book[edit-1]||{agent:client,role:parent?'':filter||'负责人',ref:'',title:'',note:'',parent};
  popup(edit?'编辑交接':parent?'接续会话':'登记会话',`<form id="register">
- <label>上游<select name="parent"><option value="0">无上游，作为起点</option>${book.slice(0,edit?edit-1:book.length).map((r,i)=>`<option value="${i+1}" ${x.parent===i+1?'selected':''}>#${pad(i+1)} ${esc(r.role+' · '+r.title)}</option>`).join('')}</select></label>
+ ${x.sources?`<label>上游编号（用逗号分隔）<input name="sources" value="${x.sources.join(', ')}" required></label>`:
+ `<label>上游<select name="parent"><option value="0">无上游，作为起点</option>${book.slice(0,edit?edit-1:book.length).map((r,i)=>`<option value="${i+1}" ${x.parent===i+1?'selected':''}>#${pad(i+1)} ${esc(r.role+' · '+r.title)}</option>`).join('')}</select></label>`}
  <div class="row"><label style="flex:1">角色<input name="role" required maxlength="24" placeholder="例如，评审人" value="${esc(x.role)}"></label>
  <label style="flex:1">工具<input name="agent" list="clients" required maxlength="24" value="${esc(x.agent)}"><datalist id="clients"><option>Codex</option><option>DSH</option><option>通用</option></datalist></label></div>
  <label>会话 ID 或链接<input required name="ref" maxlength="600" value="${esc(x.ref)}" placeholder="本机 ID 或 HTTPS 会话地址"></label>
@@ -1272,7 +1290,10 @@ function register(parent,edit=0){
  <p class="small">相同工具及会话 ID 可再次登记。勿粘贴密钥、带凭据的链接或敏感日志。</p>
  <p id="indexError" role="alert"></p><button class="primary block">保存记录</button></form>`);
  $('register').onsubmit=e=>{
-  e.preventDefault();const y=Object.fromEntries(new FormData(e.target));y.parent=Number(y.parent);
+  e.preventDefault();const y=Object.fromEntries(new FormData(e.target));
+  if(y.sources){
+   y.sources=y.sources.split(/[,，]/).map(Number);y.parent=y.sources[y.sources.length-1];
+  }else y.parent=Number(y.parent);
   const rows=book.slice();rows[edit?edit-1:rows.length]=y;persist(rows);
   if(!modal.open)jumpTo(edit||rows.length);
  };
@@ -1307,7 +1328,12 @@ function transfer(importing){
 function mergeBook(base,incoming){
  const rows=base.slice(),ids=[0],known=new Map(rows.map((x,i)=>[JSON.stringify(x),i+1]));
  for(const x of incoming){
-  const item={...x,parent:ids[x.parent]},key=JSON.stringify(item);
+  const item={...x,parent:ids[x.parent]};
+  if(x.sources){
+   const mapped=[...new Set(x.sources.map(n=>ids[n]).reverse())].reverse();
+   if(mapped.length>1)item.sources=mapped;else delete item.sources;
+  }
+  const key=JSON.stringify(item);
   if(!known.has(key))known.set(key,rows.push(item));
   ids.push(known.get(key));
  }
@@ -1378,8 +1404,8 @@ function click(e){
  case 'handover':handover();break;
  case 'take':rewind();task.switches[task.at]='take';refresh('原作者停写，负责人核对差异后接手',[2,0]);say('写入权已交给负责人');break;
  case 'retry':improve(d.i===undefined?undefined:Number(d.i));break;
- case 'clear':popup('清空演练记录','<p>删除本地保存的演练记录和自建任务，恢复初始示例。</p><button class="block outline" data-act="erase">确认清空</button>');break;
- case 'erase':try{localStorage.removeItem(code)}catch{}records=[];task=create(demos[3],true,1);modal.close();pageTo('log');break;
+ case 'clear':popup('清空演练记录','<p>删除本地保存的演练记录和自建演练任务（含旧版），恢复初始示例。会话索引不受影响。</p><button class="block outline" data-act="erase">确认清空</button>');break;
+ case 'erase':try{localStorage.removeItem(previousCode);localStorage.removeItem(code)}catch{}records=[];task=create(demos[3],true,1);modal.close();pageTo('log');break;
  }
  if(!modal.open&&page==='desk')$('desk').querySelector('button[data-act="'+a+'"]:not(:disabled)')?.focus({preventScroll:true});
 }

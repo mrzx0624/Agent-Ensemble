@@ -95,6 +95,25 @@ class WorkspaceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             w.merge([(b, None)])
 
+    def test_parallel_forks_keep_only_independent_scopes(self):
+        w = Workspace(self.repo, self.area)
+        other, reader = w.fork(scope=["tool"]), w.fork(scope=[])
+        stale = [w.fork(), w.fork(scope=["code"]), w.fork(scope=["CODE/nested"])]
+        a = w.fork(scope=["code"])
+        (a / "code").write_text("changed")
+        w.merge([(a, ["code"])])
+        for path, allowed in zip(stale, (["tool"], ["code"], ["CODE/nested"])):
+            with self.assertRaisesRegex(ValueError, "过期"):
+                w.merge([(path, allowed)])
+        with self.assertRaisesRegex(ValueError, "范围"):
+            w.merge([(other, ["code", "tool"])])
+        (other / "tool").write_text("new")
+        w.merge([(other, ["tool"])])
+        w.merge([(reader, [])])
+        self.assertEqual((w.base / "code").read_text(), "changed")
+        self.assertEqual((w.base / "tool").read_text(), "new")
+        self.git("apply", "--check", "-", data=w.patch())
+
     def test_untrusted_fork(self):
         w = Workspace(self.repo, self.area)
         for path in (".git/config", ".codex/config.toml", "child/.git/config", ".mcp.json"):

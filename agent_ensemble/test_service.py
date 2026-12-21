@@ -86,7 +86,7 @@ class ServiceTest(unittest.TestCase):
 
     def test_review_and_export(self):
         lead = dict(agent="Local", ref="lead")
-        json.load(self.request("/api/create", dict(lead, title="复核流程", check="保留零值", level=2)))
+        json.load(self.request("/api/create", dict(lead, title="复核流程", check="显示退出码 0", level=2)))
         def step(action, actor, rev, status=200, **data):
             record = dict(agent="Local", ref=actor, action=action, note="演练", id=1, rev=rev, **data)
             return json.load(self.request("/api/step", record, status=status))
@@ -103,7 +103,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(json.load(self.request("/api/export/1")), self.cli("export", "1"))
 
     def test_shared_tasks(self):
-        create = dict(agent="Local", ref="lead", title="筛选", check="保留零值")
+        create = dict(agent="Local", ref="lead", title="进程状态", check="显示退出码 0")
         self.assertEqual(json.load(self.request("/api/create", create))["rev"], 1)
         self.assertEqual(self.cli("list", "1")["title"], create["title"])
         other = self.root / "另一个项目"
@@ -116,7 +116,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(events.headers.get_content_type(), "text/event-stream")
         versions = (line for line in events if line.startswith(b"data:"))
         before = next(versions)
-        claim = dict(id=1, rev=1, action="claim", agent="Local", ref="writer", scope="orders", note="领取")
+        claim = dict(id=1, rev=1, action="claim", agent="Local", ref="writer", scope="runtime", note="领取")
         self.cli("step", json.dumps(claim))
         self.assertNotEqual(next(versions), before)
         self.request("/api/step", claim, status=409)

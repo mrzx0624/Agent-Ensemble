@@ -10,7 +10,7 @@ SERVER_ID = "agent-ensemble"
 TOOL_PREFIX = SERVER_ID.replace("-", "_") + "_"
 
 ACTIONS = {
-    "create": ("建单", "负责人"), "claim": ("领取", "开发者"),
+    "create": ("创建任务", "负责人"), "claim": ("领取", "开发者"),
     "release": ("停写交接", "开发者"), "submit": ("交付", "开发者"),
     "approve": ("复核通过", "评审人"), "reject": ("退回", "评审人"),
     "inspect": ("开工核验", "监督员"), "audit": ("终验核验", "监督员"),
@@ -39,15 +39,17 @@ ACTOR = dict(agent=string(24, "Codex、DSH 或其他客户端名"),
 TOOLS = [
     tool("list", "每次列 20 个任务，after 为上一页末尾 ID。传 id 查详情和最近 8 条交接，after 改为交接序号。", [],
          id=integer(), after=integer(0)),
-    tool("create", "负责人建单。L0 研究、L1 局部、L2 独立复核、L3 跨模块。高影响用 high。",
+    tool("create", "负责人创建任务。L0 研究、L1 局部、L2 独立复核、L3 跨模块。高影响用 high。",
          ["title", "check", "agent", "ref"], **ACTOR,
          title=string(56), check=string(700, "范围、成功条件、禁区"), level=integer(0, maximum=3),
          high=dict(type="boolean"), parent=integer(description="实施中父任务 ID，子任务独立验收")),
-    tool("step", "按最新 rev 推进。claim 领工，release 停写，submit 交付，approve 非作者复验，reject 退回，"
+    tool("step", "按最新 rev 推进。claim 领取任务，release 停写，submit 交付，approve 非作者复验，reject 退回，"
          "inspect/audit 独立监督，finish 负责人终验，note 直接交接，flag 升级风险。仅登记可见依据。",
          ["id", "rev", "action", "agent", "ref", "note"], **ACTOR, id=integer(), rev=integer(),
          action=dict(type="string", enum=list(ACTIONS)[1:]), note=string(700, "版本、证据和下一步"),
          reply_to=integer(description="note 可指定承接的事件序号"), role=string(24, "note 的角色"),
+         sources=dict(type="array", items=integer(), minItems=1, maxItems=4, uniqueItems=True,
+                      description="note 承接的本任务事件序号，与 reply_to 二选一"),
          artifact=string(160, "submit 可绑定产物标识，requires_artifact 时必填。approve/audit/finish 须回传核对的标识"),
          delivery=integer(description="已绑定时，approve/audit/finish 须指明本任务对应的 submit 序号，区别于 rev"),
          scope=string(140, "claim 独占的逻辑范围名，跨任务同名互斥，L0 除外")),
@@ -72,6 +74,10 @@ def validate(name, args):
             ok = type(value) is int and s["minimum"] <= value <= s.get("maximum", 2**63-1)
         elif s["type"] == "boolean":
             ok = type(value) is bool
+        elif s["type"] == "array":
+            ok = (isinstance(value, list) and s["minItems"] <= len(value) <= s["maxItems"]
+                  and all(type(n) is int and 1 <= n <= 2**63-1 for n in value)
+                  and len(set(value)) == len(value))
         else:
             ok = (isinstance(value, str) and value.strip() and "\0" not in value and
                   (value in s["enum"] if "enum" in s else len(value.encode("utf-16-le")) <= 2*s["maxLength"]))
@@ -91,7 +97,14 @@ def event(t, a, action, **metadata):
     if t["level"] == 0 and role == "开发者":
         role = "分析师"
     rev = len(t["events"])
-    reply = a.get("reply_to", rev)
+    if "sources" in a:
+        require("reply_to" not in a, "请在 sources 与 reply_to 中选择一项")
+        require(max(a["sources"]) <= rev, "承接序号不存在")
+        if len(a["sources"]) > 1:
+            metadata["sources"] = a["sources"]
+        reply = a["sources"][-1]
+    else:
+        reply = a.get("reply_to", rev)
     require(reply <= rev, "承接序号不存在")
     t["events"].append(dict(seq=rev+1, parent=reply, action=action, role=a.get("role", role),
                             agent=a["agent"], ref=a["ref"], note=a.get("note", t["check"]),
@@ -142,7 +155,7 @@ def change(t, a, db, recover=False, *, contributor=False, independent=False):
     actor = [a["agent"].casefold(), a["ref"].casefold()]
     require(a["rev"] == len(t["events"]), f"版本已变，请先刷新 {TOOL_PREFIX}list")
     require(state != "done" and action in NEXT[state]+["note", "flag"], "当前状态不能执行此操作")
-    require(action == "note" or not {"role", "reply_to"}.intersection(a), "仅 note 可设置角色和上游")
+    require(action == "note" or not {"role", "reply_to", "sources"}.intersection(a), "仅 note 可设置角色和上游")
     require(action == "claim" or "scope" not in a, "仅 claim 可设置独占范围")
     metadata = delivery_fields(t, a)
     if contributor:
@@ -295,6 +308,8 @@ class Board:
             item = {key: e[key] for key in ("agent", "ref", "parent", "role", "note")}
             if e["parent"]:
                 item["parent"] = ids[t["id"], e["parent"]]
+                if "sources" in e:
+                    item["sources"] = [ids[t["id"], n] for n in e["sources"]]
             elif t["id"] != task_id:
                 item["parent"] = ids[t["parent"], t["upstream"]]
             ids[t["id"], e["seq"]] = len(rows)+1

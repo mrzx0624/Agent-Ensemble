@@ -14,11 +14,11 @@
   <a href="LICENSE">MIT</a>
 </p>
 
-**列表只有 2 笔订单，为什么导出的 CSV 有 5 笔？** 在这个例子里，导出逻辑把数字 0 当成了空条件。一个会话补齐回归用例，另一个修复导出。双方直接交换测试数据，再请没参与实现的会话独立复验。
+**重连后，同一行日志出现了两次。** 分析师复现重放顺序，开发者修复时间线，测试工程师补充边界用例。三个会话共享同一组事件编号，评审人再用新会话独立验证候选版本。
 
-![实时控制台中，订单筛选修复正在等待独立复核。左侧是并行任务，右侧是验收条件、当前阶段和可追溯的交接记录。](docs/console.jpg)
+![实时控制台中，重连日志修复正在等待独立复核。左侧显示并行任务，右侧显示验收条件、交付版本和会话记录。](docs/console.jpg)
 
-<p align="center"><sub>Web 实时控制台 · 模拟订单与本机署名。点击「上游」回到父任务，点击「承接」查看一条回复的来源。</sub></p>
+<p align="center"><sub>Web 实时控制台 · 本地演示。点击会话数查看各角色的记录，点击「承接」追溯每一条上游证据。</sub></p>
 
 ## 快速开始
 
@@ -35,11 +35,11 @@ python3 -B agent_ensemble/cli.py --project "$PROJECT" start
 
 单人体验可直接运行[终端演示](#验证与数据)。多会话协作分三步。
 
-1. **建单**　点「新建任务」，选 L2。验收条件可以写成「数量为 0 时只导出 A01、A03，清空后导出全部 5 笔」。
-2. **交接**　点「复制交接」，把内容发给已接入同一项目的会话。执行者领取独占范围（如 `orders/csv`），完成后点「交付」或通过 MCP 提交版本与验证结果。手动操作时，在左下角设置署名。
-3. **复核**　让非作者在独立会话中用同一输入复验。通过后由建单人验收，失败则退回并附上反例。
+1. **新建任务**　输入「修复重连后的重复日志」，选 L2。验收条件可写成「先收到 #41、#42，再重放 #42、#43。最终按顺序各显示一次」。输入标题时可查看本项目的相似任务，避免重复启动。
+2. **交接**　点「复制交接」，把内容发给已接入同一项目的会话。执行者领取独占范围（如 `logs/timeline`），完成后点「交付」或通过 MCP 提交版本与验证结果。在「补充记录」里填入多个上游记录编号，可以同时引用实现与测试证据。
+3. **复核**　非作者用独立会话复验，再让 #42 和 #43 显示相同文本，检查是否误删。通过后由负责人验收，失败则退回并附上反例。
 
-建单不会自动启动模型。Web 和 Mac 展示已登记的任务、会话 ID 与证据，完整对话保留在各自客户端。只想看看分工变化，可以在本地打开 [离线演练](万籁有声.html)，演练数据与真实任务隔离。
+创建任务不会自动启动模型。Web 和 Mac 展示已登记的任务、会话 ID 与证据。原始对话能否回看取决于客户端和会话保留设置。只想看看分工变化，可以在本地打开 [离线演练](万籁有声.html)，演练数据与真实任务隔离。
 
 <details>
 <summary>管理后台、切换项目与排查连接</summary>
@@ -67,14 +67,14 @@ python3 -B agent_ensemble/cli.py --project "$PROJECT" start
 ```sh
 # 从目标开始，规划和执行只读调查
 python3 -B agent_ensemble/cli.py --project "/目标项目绝对路径" run \
-  --goal "查明导出时为什么丢失数量为 0 的条件，给出可复现的证据" --agent codex
+  --goal "定位重连后日志重复的原因，给出可复现的事件序列" --agent codex
 
 # 对已有任务生成候选补丁。请替换实际任务号和可信的验证命令
 python3 -B agent_ensemble/cli.py --project "/目标项目绝对路径" run 5 \
   --agent codex --write --verify "python3 -m unittest discover -s tests"
 ```
 
-规划会话最多拆为四步。独立步骤可并行，后续会话接收依赖步骤的摘要和已合并的临时副本。补丁须通过指定验证和独立只读复核。原项目不会自动合入补丁。结果中的 `path` 指向本机报告或补丁，`base` 是原提交，`artifact` 是该文件的 SHA-256。
+规划会话最多拆为四步。只要有空位，前置步骤完成就会启动就绪的后续会话，无需等待无关任务。每步使用新会话，接收依赖步骤的摘要和已合并的临时副本。调度前会为必需的复核预留调用次数。补丁须通过指定验证和独立只读复核，原项目不会自动合入补丁。结果中的 `path` 指向本机报告或补丁，`base` 是原提交，`artifact` 是该文件的 SHA-256。
 
 | 选择 | 行为 |
 | --- | --- |
@@ -145,7 +145,7 @@ python3 -B agent_ensemble/cli.py --project "/目标项目绝对路径" config ds
 | `config generic` | 在其他 stdio MCP 客户端中合并 `mcpServers.agent-ensemble`，保留已有服务 |
 | `config codex` | 核对并运行输出的注册命令，与原生插件二选一 |
 
-接入后用 `agent_ensemble_list` 查重，`agent_ensemble_create` 建单，`agent_ensemble_step` 按最新 `rev` 推进。`rev` 是任务记录版本，代码版本需另行登记。旧版本写入会被拒绝。
+接入后用 `agent_ensemble_list` 查重，`agent_ensemble_create` 创建任务，`agent_ensemble_step` 按最新 `rev` 推进。`rev` 是任务记录版本，代码版本需另行登记。旧版本写入会被拒绝。
 
 ## macOS 客户端
 
@@ -170,11 +170,11 @@ bash macos/build.sh dist
   AGENT_ENSEMBLE_HOME="$(mktemp -d)"
   export AGENT_ENSEMBLE_HOME
   agent_ensemble() { python3 -B agent_ensemble/cli.py "$@"; }
-  agent_ensemble create '{"agent":"Local","ref":"lead","title":"修复导出筛选","level":2,"check":"零值只返回 A01、A03，清空返回 5 笔"}'
-  agent_ensemble step '{"id":1,"rev":1,"agent":"Local","ref":"author","action":"claim","scope":"orders/csv","note":"只改 CSV 参数处理"}'
-  agent_ensemble step '{"id":1,"rev":2,"agent":"Local","ref":"author","action":"submit","note":"v2 已自测，待复验"}'
-  agent_ensemble step '{"id":1,"rev":3,"agent":"Local","ref":"reviewer","action":"approve","note":"独立复验 v2，零值 2 笔，清空 5 笔"}'
-  agent_ensemble step '{"id":1,"rev":4,"agent":"Local","ref":"lead","action":"finish","note":"列表与 CSV 一致"}'
+  agent_ensemble create '{"agent":"Local","ref":"lead","title":"修复重连后的重复日志","level":2,"check":"先接收 #41、#42，再重放 #42、#43，按编号各显示一次"}'
+  agent_ensemble step '{"id":1,"rev":1,"agent":"Local","ref":"author","action":"claim","scope":"logs/timeline","note":"只改时间线合并逻辑"}'
+  agent_ensemble step '{"id":1,"rev":2,"agent":"Local","ref":"author","action":"submit","artifact":"timeline-v2","note":"重连后编号依次为 #41、#42、#43"}'
+  agent_ensemble step '{"id":1,"rev":3,"agent":"Local","ref":"reviewer","action":"approve","delivery":3,"artifact":"timeline-v2","note":"同文不同编号的两条日志都保留，重放的 #42 仅显示一次"}'
+  agent_ensemble step '{"id":1,"rev":4,"agent":"Local","ref":"lead","action":"finish","delivery":3,"artifact":"timeline-v2","note":"重连前后记录完整，顺序正确"}'
   agent_ensemble list 1
   agent_ensemble report 1 > "$AGENT_ENSEMBLE_HOME/交接快照.html"
   echo "演示结果位于 $AGENT_ENSEMBLE_HOME"
@@ -186,7 +186,7 @@ bash macos/build.sh dist
 </details>
 
 <details>
-<summary>运行测试与构建单文件包、插件包</summary>
+<summary>运行测试，构建 CLI 与插件包</summary>
 
 ```sh
 python3 -B -m unittest discover -s agent_ensemble -v
@@ -199,6 +199,6 @@ python3 -B tools/codex_plugin.py build dist/agent-ensemble-codex.zip
 
 </details>
 
-- 按项目路径分库存入 `~/.local/state/agent-ensemble/`，也可指定 `AGENT_ENSEMBLE_HOME`。已有旧库会沿用。会话署名由参与者提供，`scope` 按名称判重，文件写权限由客户端控制。
+- 每个项目的数据库单独存放在 `~/.local/state/agent-ensemble/`，也可通过 `AGENT_ENSEMBLE_HOME` 指定位置。已有旧库会沿用。会话署名由参与者提供，`scope` 按名称判重，文件写权限由客户端控制。
 - `report` 生成只读快照，`export` 导出会话索引。两者都含会话标识和摘要，分享前请检查。
 - 本地服务与三个 MCP 工具只管理记录。显式使用 `ask codex` 或 `ask dsh` 会向相应模型提供上下文，可能产生费用。

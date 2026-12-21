@@ -82,7 +82,7 @@ def cli():
     commands.add_parser("pack", help="从源码打包").add_argument("path", type=Path)
     commands.add_parser("config", help="输出客户端配置，不改设置").add_argument(
         "client", choices=["codex", "dsh", "generic"])
-    for name, hint in [("create", "建单"), ("step", "推进任务")]:
+    for name, hint in [("create", "创建任务"), ("step", "推进任务")]:
         commands.add_parser(name, help=hint+"，JSON 参数或 - 从 stdin 读").add_argument("data")
     recovery = commands.add_parser("recover", help="执行者失联时，负责人凭终止和收权证据解除占用")
     recovery.add_argument("data", help="同 step，action 为 release，note 填证据")

@@ -65,7 +65,7 @@ async function api(name,data){
 }
 function index(){
   $('total').textContent=tasks.length;
-  const tabs=[['all','全部',()=>true],['live','在办',t=>t.state!=='done'],['review','待检查',t=>checks.includes(t.state)],['done','完成',t=>t.state==='done']];
+  const tabs=[['all','全部',()=>true],['live','未完成',t=>t.state!=='done'],['review','待检查',t=>checks.includes(t.state)],['done','已完成',t=>t.state==='done']];
   $('tabs').innerHTML=tabs.map(([id,title])=>button('filter',title,filter===id?'current':'','','data-key="'+id+'" aria-pressed="'+(filter===id)+'"')).join('');
   const needle=$('search').value.trim().toLowerCase();
   const shown=tasks.filter(t=>tabs.find(x=>x[0]===filter)[2](t)&&('#'+t.id+' '+t.title+' '+(t.scope||'')).toLowerCase().includes(needle));
@@ -116,18 +116,37 @@ function record(e){
       <p class="body note">${esc(e.note)}</p>
       ${e.action==='submit'&&e.artifact?'<div class="ref">产物版本 <code>'+esc(e.artifact)+'</code></div>':''}
       <div class="group small" style="margin-top:6px"><span>#${e.seq}</span>
-       ${e.parent&&e.parent!==e.delivery?button('jump','承接 #'+e.parent,'link','','data-seq="'+e.parent+'"'):''}
+       ${(e.sources||[e.parent]).filter(n=>n&&n!==e.delivery).map(n=>button('jump','承接 #'+n,'link','','data-seq="'+n+'" title="'+esc(current.events[n-1]?.role)+'"')).join('')}
        ${e.delivery&&e.delivery!==e.seq?button('jump','交付 #'+e.delivery,'link','','data-seq="'+e.delivery+'"'):''}
        <button class="link" style="font-size:12px;max-width:100%" title="复制会话 ID · ${ref}" data-ref="${e.seq}"><span class="clip">${ref.length>24?ref.slice(0,10)+'…'+ref.slice(-6):ref}</span>${icon('copy')}</button>
        ${current.state!=='done'?iconBtn('reply','回应这条记录','reply','data-seq="'+e.seq+'"'):''}
       </div>
     </div></div>`;
 }
+function sessions(t){
+  const groups=new Map();
+  for(const e of t.events){
+    const key=[e.agent,e.ref].join('/').toLowerCase();
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(e);
+  }
+  return [...groups.values()];
+}
+function showSessions(t){
+  popup('参与会话',`<p>#${t.id} · ${esc(t.title)}。选择一条记录回到交接时间线。这里只展示已登记的内容。</p>
+    ${sessions(t).map(events=>{
+      const first=events[0];
+      return `<section class="session"><div class="between"><strong>${esc([...new Set(events.map(e=>e.role))].join(' / '))}</strong>
+        <span class="tag">${esc(first.agent)}</span></div>
+        <code>${esc(first.ref)}</code>
+        ${events.map(e=>button('locate',`<b>#${e.seq}</b><span class="clip">${esc(e.note)}</span>`,'link','','data-task-id="'+t.id+'" data-seq="'+e.seq+'"')).join('')}</section>`;
+    }).join('')}`);
+}
 function draw(t){
   const children=tasks.filter(x=>x.parent===t.id);
   const parent=tasks.find(x=>x.id===t.parent);
   const open=t.state!=='done';
-  const participants=new Set(t.events.map(e=>[e.agent,e.ref].join('/').toLowerCase())).size;
+  const participants=sessions(t).length;
   const step=(key,style,symbol='')=>button('step',labels[key],style,symbol,'data-step="'+key+'"');
   const mine=actor=>actor?.[0]==='local'&&actor[1]===signer.toLowerCase();
   const history=t.events.filter(x=>mine([x.agent.toLowerCase(),x.ref.toLowerCase()])).map(x=>x.contributor?'claim':x.action);
@@ -173,7 +192,7 @@ function draw(t){
    ${children.length||split?`<section class="subtasks"><div class="between"><h3>子任务 · ${children.length}</h3>${split?button('split','拆分任务','link','plus'):''}</div>
    ${children.map(x=>`<button data-task="${x.id}"><span>#${x.id}　${esc(x.title)}</span>${badge(x.state)}</button>`).join('')}</section>`:''}
    <div class="between"><div class="group"><h2>交接记录</h2><span class="total">${t.events.length}</span>
-   ${participants>1?'<span class="small">'+participants+' 个参与者</span>':''}</div>
+   ${button('sessions',participants+' 个会话','link','user')}</div>
    ${button('order',orderNewest?'最新在前':'最早在前','link')}</div>
    <div class="timeline">${(orderNewest?[...t.events].reverse():t.events).map(record).join('')}</div></div>`;
 }
@@ -305,6 +324,13 @@ function runCommand(t,path,options){
     if(!verify||verify.startsWith('-'))throw Error('请填写本机验证命令。');
     cmd+=' --write --verify '+shellQuote(verify);
   }
+  if(options.reviewer==='codex'||options.reviewer==='dsh')cmd+=' --reviewer '+options.reviewer;
+  for(const [key,flag,max] of [['calls','max-calls',32],['tokens','max-tokens',Number.MAX_SAFE_INTEGER]]){
+    const value=options[key];
+    if(!value)continue;
+    if(!/^\d+$/.test(value)||Number(value)<1||Number(value)>max)throw Error(key==='calls'?'调用上限应为 1 至 32 的整数。':'Token 阈值应为正整数。');
+    cmd+=' --'+flag+' '+Number(value);
+  }
   return cmd;
 }
 function runDialog(){
@@ -320,6 +346,12 @@ function runDialog(){
     <label id="verifyLabel" hidden>本机验证命令<input name="verify" autocomplete="off" maxlength="512" placeholder="例如 python3 -m unittest"></label>
     <p id="verifyHint" hidden>仅用于可信项目。验证以本机用户权限运行候选代码，失败日志末尾可能发给模型。不要包含凭据。命令不解析管道或重定向。</p>
     <label>运行入口<select name="entry"><option value="bundle">单文件包所在目录</option><option value="source">万籁有声源码根目录</option></select></label>
+    <details><summary>独立复核与调用预算</summary>
+      <label>复核方式<select name="reviewer"><option value="">按任务要求，另开同类会话</option><option value="codex">指定 Codex 复核</option><option value="dsh">指定 DSH 复核</option></select></label>
+      <div class="row"><label class="grow">调用上限<input name="calls" inputmode="numeric" placeholder="默认 9 次"></label>
+      <label class="grow">Token 阈值<input name="tokens" inputmode="numeric" placeholder="可选"></label></div>
+      <p>设置 Token 阈值后按顺序执行，每次返回后核对用量。单次调用可能超额。</p>
+    </details>
     <label>终端命令<textarea class="helpCode" readonly id="runPreview" rows="4" spellcheck="false"></textarea></label>
     <p>在 macOS 或 Linux 终端中运行。请核对项目路径，确保它是 Git 仓库根目录，且没有未提交的改动。</p>
     <p>手动运行时会向模型提供项目上下文，可能产生费用。任务在隔离副本执行，结果保存在项目外。</p>`,'复制命令',async data=>{
@@ -344,23 +376,43 @@ function runDialog(){
   }
   form.oninput=preview;preview();
 }
+function similarTitles(title){
+  const clean=s=>s.normalize('NFKC').toLowerCase().replace(/\s+/g,'');
+  const q=clean(title);
+  if(q.length<2)return [];
+  const pairs=s=>new Set(Array.from(s.slice(1),(_,i)=>s.slice(i,i+2)));
+  const words=pairs(q);
+  return tasks.map(t=>{
+    const text=clean(t.title),other=pairs(text);
+    const common=[...words].filter(x=>other.has(x)).length;
+    const score=text===q?1:2*common/(words.size+other.size);
+    return {t,score};
+  }).filter(x=>x.score>=.6).sort((a,b)=>b.score-a.score).slice(0,3).map(x=>x.t);
+}
 function create(parent){
   const principal={agent:'Local',ref:signer};
   popup(parent?'拆分任务':'新建任务',`<p>${parent?'上游 #'+parent.id+' · '+esc(parent.title):'负责人 · '+esc(signer)}</p>
-    <label>任务名称<input autofocus name="title" required maxlength="56" placeholder="例如，统一列表和导出的筛选条件"></label>
-    <label>验收条件<textarea name="check" rows="3" maxlength="700" required placeholder="期望行为、验证方法和不可改变的边界"></textarea></label>
+    <label>任务名称<input autofocus name="title" required maxlength="56" placeholder="例如，修复重连后的重复日志"></label>
+    <div id="similar" aria-live="polite" hidden></div>
+    <label>验收条件<textarea name="check" rows="3" maxlength="700" required placeholder="例如，重连后同一编号只显示一次。内容相同、编号不同的日志都要保留。"></textarea></label>
     <label>任务级别<select name="level">${levels.map((name,i)=>`<option value="${i}" ${i===1?'selected':''}>L${i} · ${name}</option>`).join('')}</select></label>
     <label class="checkbox"><input type="checkbox" name="high" ${parent?.high?'checked disabled':''}>高影响，开工和验收前需要独立监督</label>`,
     '创建任务',async a=>{
       const result=await api('create',{...a,...principal,level:Number(a.level),high:!!a.high||!!parent?.high,...(parent?{parent:parent.id}:{})});
       $('search').value='';filter='all';await sync(result.id);toast('已创建任务 #'+result.id);
     });
+  modal.querySelector('[name="title"]').oninput=e=>{
+    const matches=similarTitles(e.target.value);
+    $('similar').hidden=!matches.length;
+    $('similar').innerHTML='<p>相似任务 · 可打开已有记录，或继续创建</p>'+matches.map(t=>
+      button('existing',`<span class="clip">#${t.id}　${esc(t.title)}</span>${badge(t.state)}`,'link','','data-id="'+t.id+'"')).join('');
+  };
 }
 function step(action,seq){
   const t=current;
   if(!t)return;
   const who={agent:'Local',ref:signer};
-  const special=action==='claim'&&t.level>0?'<label>独占范围<input autofocus name="scope" maxlength="140" placeholder="例如 orders/filter" required></label>':'';
+  const special=action==='claim'&&t.level>0?'<label>独占范围<input autofocus name="scope" maxlength="140" placeholder="例如 logs/stream" required></label>':'';
   const caption=action==='flag'&&t.high?'暂停执行并重新核验':labels[action];
   const bound=t.delivery&&t.artifact&&['approve','audit','finish'].includes(action);
   const artifact=action==='submit'?`<label>产物版本${t.requires_artifact?'':'（可选）'}<input name="artifact" maxlength="160" ${t.requires_artifact?'required':''} placeholder="提交号、补丁摘要或报告版本"></label>
@@ -370,7 +422,17 @@ function step(action,seq){
   popup(caption,`<p>#${t.id} · ${esc(t.title)} · 记录版本 ${t.rev}</p>
     ${seq?'<h3>回应 #'+seq+'</h3><p class="body">'+esc(t.events[seq-1].note)+'</p>':''}
     ${special}${artifact}${confirm}<label>${action==='note'?'交接内容':'依据与下一步'}<textarea ${special?'':'autofocus'} rows="4" required maxlength="700" name="note" placeholder="${prompts[action]}"></textarea></label>
+    ${action==='note'&&!seq?'<label>上游记录编号（可选）<input name="sources" placeholder="例如 2, 3 · 最多 4 条"></label>':''}
     <p>${prompts[action]}<br>本机署名 · ${esc(signer)}</p>`,caption,async data=>{
+      if(data.sources!==undefined){
+        const nums=data.sources.trim();
+        if(!nums)delete data.sources;
+        else{
+          data.sources=nums.split(/[,，\s]+/).map(x=>Number(x.replace(/^#/,'')));
+          if(data.sources.length>4||new Set(data.sources).size!==data.sources.length||
+             data.sources.some(n=>!Number.isInteger(n)||n<1||n>t.rev))throw Error('请填写 1 至 4 个不同的已有记录编号。');
+        }
+      }
       if(data.artifact==='')delete data.artifact;
       if(bound)Object.assign(data,{delivery:t.delivery,artifact:t.artifact});
       await api('step',{...who,...data,action,id:t.id,rev:t.rev,...(seq?{reply_to:seq}:{})});
@@ -404,6 +466,7 @@ document.addEventListener('click',async e=>{
       case 'filter':filter=d.key;index();break;
       case 'clear':filter='all';$('search').value='';index();break;
       case 'create':create();break;
+      case 'existing':modal.close();$('search').value='';filter='all';await sync(Number(d.id));break;
       case 'run':runDialog();break;
       case 'copyArtifact':await copy(current.artifact);break;
       case 'split':create(current);break;
@@ -415,6 +478,8 @@ document.addEventListener('click',async e=>{
       case 'flag':step('flag');break;
       case 'reply':step('note',Number(d.seq));break;
       case 'jump':jump(Number(d.seq));break;
+      case 'sessions':showSessions(current);break;
+      case 'locate':modal.close();await sync(Number(d.taskId),Number(d.seq));break;
       case 'parent':await sync(current.parent,current.upstream);break;
       case 'order':orderNewest=!orderNewest;draw(current);break;
       case 'export':await download(current);break;

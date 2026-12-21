@@ -67,7 +67,7 @@ input,select,textarea{min-width:0;display:block;width:100%;padding:9px 11px;bord
 input:focus,select:focus,textarea:focus{border-color:#9f8acd;box-shadow:0 0 0 3px #a085d420}
 ::placeholder{color:#848395}
 textarea{resize:vertical;min-height:86px}
-.tabs{gap:17px;border-bottom:1px solid var(--line);margin-bottom:6px}
+.tabs{gap:clamp(10px,1.3vw,17px);border-bottom:1px solid var(--line);margin-bottom:6px}
 .tabs button{padding:5px 0 11px;color:var(--sub);font-size:13px;position:relative;gap:4px}
 .tabs .current{color:var(--accent);font-weight:625}
 .tabs .current:after{content:"";position:absolute;height:2px;left:0;right:0;bottom:-1px;background:var(--accent)}
@@ -150,6 +150,14 @@ dialog::backdrop{background:#27233840;backdrop-filter:blur(2px)}
 dialog h2{font-size:18px}
 dialog h3{margin:18px 0 5px}
 dialog p{font-size:13px;overflow-wrap:anywhere}
+dialog details,#similar{border-radius:9px;padding:10px 12px;background:var(--bg);margin-top:12px;font-size:13px}
+dialog summary{color:var(--accent);cursor:pointer;font-weight:550}
+dialog details p{margin-top:8px}
+.session{border-top:1px solid var(--line);margin-top:15px;padding-top:14px;overflow-wrap:anywhere}
+.session code{font-size:12px;color:var(--sub)}
+.session button,#similar button{display:flex;justify-content:flex-start;max-width:100%;padding:7px 0;gap:10px}
+#similar button{width:100%;justify-content:space-between}
+.session button:hover,#similar button:hover{text-decoration:underline}
 label{font-weight:550;display:block;font-size:13px;margin-top:14px}
 label :is(input,select,textarea){font-size:14px;font-weight:400;margin-top:6px}
 .checkbox{display:flex;align-items:center;gap:6px;font-weight:500}
@@ -169,7 +177,7 @@ dialog p+p,#verifyHint{margin-top:6px}
  #content{padding:16px 18px 25px}#actions{padding:13px 15px}#actions .group{width:100%;justify-content:flex-end}
  main.selected aside,main:not(.selected) article{display:none}aside{border:0}#mobileBack{display:inline-flex;margin-bottom:12px}
  .title{font-size:21px}.steps{padding:12px 4px;gap:0}.steps li{font-size:11px}.recordHead time{margin-left:0}
- .sidebarHead{padding-top:16px}.tabs{gap:26px}.task{margin:2px 0}.sideFoot{padding:14px 19px}.tag{font-size:11px}
+ .sidebarHead{padding-top:16px}.tabs{gap:clamp(12px,5vw,26px)}.task{margin:2px 0}.sideFoot{padding:14px 19px}.tag{font-size:11px}
  .mobileProject{display:block!important;font-size:12px;color:var(--sub);margin:0 0 9px}.facts{gap:7px 12px}.avatar{width:27px;height:27px}.record{gap:9px}.record:not(:last-child):before{left:13px}
 }
 @media(max-width:440px){#help{display:none}#connection{font-size:11px}header{gap:6px}.brand{gap:5px}#new{font-size:12px;padding:0 8px}#actions .btn,#actions .primary{padding:0 9px}.overline{gap:7px}}

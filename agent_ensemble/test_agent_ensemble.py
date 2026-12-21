@@ -22,7 +22,7 @@ class WorkflowTest(unittest.TestCase):
 
     def create(self, **kwargs):
         return self.board.invoke("agent_ensemble_create", dict(
-            agent="Local", ref="lead", title="统一筛选", check="数量 0 和空筛选", **kwargs))["id"]
+            agent="Local", ref="lead", title="保留退出码 0", check="区分退出码 0、1 和未结束", **kwargs))["id"]
 
     def detail(self, task=1):
         return self.board.invoke("agent_ensemble_list", {"id": task})
@@ -33,7 +33,7 @@ class WorkflowTest(unittest.TestCase):
         if "rev" not in args:
             args["rev"] = self.detail(task)["rev"]
         if action == "claim":
-            args.setdefault("scope", "orders")
+            args.setdefault("scope", "runtime")
         return self.board.invoke("agent_ensemble_step", args, recover=recover,
                                  contributor=contributor, independent=independent)["state"]
 
@@ -44,6 +44,28 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.step("submit", "lead"), "accept")
         self.assertEqual(self.step("finish", "lead"), "done")
         self.assertEqual([e["parent"] for e in self.board.export(1)], [0, 1, 1, 3, 4])
+
+    def test_multiple_sources(self):
+        self.create()
+        self.step("claim")
+        child = self.create(parent=1)
+        self.step("note", "analyst", task=child)
+        self.step("note", "peer")
+        self.step("note", "tester", task=child, reply_to=1)
+        for bad in ([], [0], [3, 4], [1, 1], [True, 2], [1, 2, 3, 4, 5], "1", [{}]):
+            with self.assertRaises(ValueError):
+                self.step("note", task=child, sources=bad)
+        with self.assertRaises(ValueError):
+            self.step("note", task=child, reply_to=1, sources=[1, 2])
+        with self.assertRaises(ValueError):
+            self.step("claim", task=child, sources=[1, 2], scope="stream")
+        self.step("note", task=child, sources=[2, 3])
+        event = self.detail(child)["events"][-1]
+        self.assertEqual((event["parent"], event["sources"]), (3, [2, 3]))
+        rows = self.board.export(1)
+        self.assertEqual([rows[i-1]["ref"] for i in rows[-1]["sources"]], ["analyst", "tester"])
+        self.assertEqual(rows[-1]["parent"], rows[-1]["sources"][-1])
+        self.assertEqual(self.board.export(child)[-1]["sources"], [2, 3])
 
     def test_version_and_scope(self):
         self.create()
@@ -58,7 +80,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertCountEqual(results, ["active", "busy"])
         task = results.index("active")+1
         with self.assertRaisesRegex(ValueError, f"#{task}"):
-            self.step("claim", task=3-task, scope="ORDERS")
+            self.step("claim", task=3-task, scope="RUNTIME")
         with self.assertRaisesRegex(ValueError, "版本"):
             self.step("submit", task=task, rev=1)
         with self.assertRaises(ValueError):

@@ -103,9 +103,43 @@ class RunTest(unittest.TestCase):
         self.assertEqual("sha256:"+hashlib.sha256(Path(r["path"]).read_bytes()).hexdigest(), r["artifact"])
         self.git("apply", "--check", r["path"])
         events = self.info()["events"]
+        steps = {int(e["note"][3]): e for e in events if e.get("contributor")}
+        self.assertEqual(steps[3]["sources"], [steps[1]["seq"], steps[2]["seq"]])
         self.assertEqual(events[-1]["delivery"], r["delivery"])
         self.assertEqual(events[-2]["agent"], "DSH")
         self.assertEqual(len({str(c.args[1]) for c in self.call.call_args_list}), 5)
+
+    def test_dependent_can_start_before_unrelated_writer_finishes(self):
+        started, downstream = threading.Event(), threading.Event()
+
+        def worker(agent, path, prompt, timeout, **flags):
+            if "只读规划" in prompt:
+                return plan(step("慢任务", ["other"]), step("前置修改", ["sample"]),
+                            step("后续修改", ["extra"], [2]))
+            if "独立只读复核" in prompt:
+                self.assertEqual((path / "other").read_text(), "slow")
+                self.assertEqual((path / "extra").read_text(), "fast")
+                return review(prompt)
+            if "慢任务" in prompt:
+                started.set()
+                self.assertTrue(downstream.wait(5), "无关任务阻挡了已就绪的会话")
+                self.assertEqual((path / "sample").read_text(), "old")
+                (path / "other").write_text("slow")
+            elif "前置修改" in prompt:
+                self.assertTrue(started.wait(5))
+                (path / "sample").write_text("fixed")
+                return answer("前置证据")
+            else:
+                self.assertIn("前置证据", prompt)
+                self.assertEqual((path / "sample").read_text(), "fixed")
+                (path / "extra").write_text("fast")
+                downstream.set()
+            return answer("完成")
+
+        self.call.side_effect = worker
+        result = self.start(*self.edit, "--max-calls", "5")
+        self.assertEqual((result["calls"], result["state"]), (5, "accept"))
+        self.git("apply", "--check", result["path"])
 
     def test_retry_and_reject(self):
         attempts = []
@@ -151,6 +185,21 @@ class RunTest(unittest.TestCase):
             self.start(*self.edit)
         self.assertEqual(self.info()["state"], "hold")
         self.assertEqual(self.call.call_count, 1)
+
+    def test_supervision_cancels_live_review(self):
+        def worker(agent, path, prompt, timeout, **flags):
+            if "独立只读复核" not in prompt:
+                return answer("已分析")
+            self.board.invoke("agent_ensemble_step", dict(id=1, rev=self.info()["rev"], action="flag",
+                              agent="Local", ref="observer", note="暂停复核，核对风险"))
+            self.assertTrue(flags["cancel"].wait(2.5), "复核失效后仍在等待客户端")
+            raise ValueError("复核已取消")
+        self.call.side_effect = worker
+        with self.assertRaisesRegex(ValueError, "取消|停止"):
+            self.start("--level", "2", "--auto-finish")
+        self.assertEqual(self.call.call_count, 2)
+        self.assertEqual(self.info()["state"], "hold")
+        self.assertEqual(self.info()["events"][-1]["action"], "flag")
 
     def test_budgets(self):
         self.call.side_effect = [answer("a", 21), answer("b", None), answer("c", 20)]
@@ -208,7 +257,20 @@ class RunTest(unittest.TestCase):
         result = self.start("--level", "0")
         self.assertEqual(result["calls"], 2)
         self.assertNotEqual(self.call.call_args_list[0].args[1], self.call.call_args_list[1].args[1])
-        self.call.side_effect = [answer("一次分析")]
         with self.assertRaisesRegex(ValueError, "调用上限"):
             self.start("--level", "2", "--max-calls", "1")
-        self.assertEqual(self.info(2)["state"], "review")
+        self.assertEqual(self.call.call_count, 2)
+        self.assertEqual(self.info(2)["state"], "ready")
+
+    def test_write_requires_planning_and_review_budget(self):
+        with self.assertRaisesRegex(ValueError, "调用上限"):
+            self.start(*self.edit, "--max-calls", "2")
+        self.call.assert_not_called()
+        self.assertEqual(self.board.invoke("agent_ensemble_list", {}), {"tasks": []})
+
+    def test_retry_reserves_unstarted_steps_and_review(self):
+        self.call.side_effect = [plan(step("前置"), step("后续", after=[1])), ValueError("超时")]
+        with self.assertRaisesRegex(ValueError, "调用上限"):
+            self.start("--max-calls", "4")
+        self.assertEqual(self.call.call_count, 2)
+        self.assertEqual(self.info()["state"], "ready")

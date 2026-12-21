@@ -126,7 +126,7 @@ class Run:
         self.sessions = set()
         self.calls = self.tokens = self.unknown = 0
         self.left = args.retries
-        self.task = self.path = self.artifact = None
+        self.task = self.path = self.artifact = self.reviewing = None
         self.started = time.monotonic()
 
     def request(self, name, **data):
@@ -200,6 +200,8 @@ class Run:
         level = self.task["level"] if self.task else a.level
         planner = None
         if a.write or level is None or level == 3:
+            minimum = 2 + int(bool(a.write or a.reviewer or a.auto_finish or level == 3))
+            require(a.max_calls >= minimum, f"调用上限过低，包含规划在内至少需要 {minimum} 次调用")
             folder = self.ws.fork()
             planner, reply = self.call(a.agent, folder, PLAN+"\n模式："+("写补丁" if a.write else "只读")+"\n"+self.goal)
             self.ws.merge([(folder, [])])
@@ -233,57 +235,53 @@ class Run:
 
     def work(self, steps):
         todo = dict(enumerate(steps, 1))
-        output, events = {}, {}
-        while todo:
-            self.guard()
-            width = 1 if self.a.max_tokens else self.a.jobs
-            ready = [i for i, step in todo.items() if set(step["after"]) <= output.keys()][:width]
-            require(ready, "任务依赖没有就绪项")
-            require(self.calls+len(ready) <= self.a.max_calls, "调用额度不足以完成本批次")
-            batch = self.note("调度员", "本批 "+str(len(ready))+" 个会话 · "+" / ".join(
-                f"{i} {short(todo[i]['goal'],80)}" for i in ready))
-            paths = {i: self.ws.fork() for i in ready}
-
-            def execute(i):
-                step = todo[i]
-                upstream = {str(j): short(output[j], 900) for j in step["after"]}
-                mode = "仅修改下列文件，不要提交："+json.dumps(step["files"], ensure_ascii=False) if step["files"] else "只读分析，不改文件"
-                prompt = f"总体要求：{self.goal}\n只负责本步：{step['goal']}\n{mode}\n上游证据：{json.dumps(upstream, ensure_ascii=False)}\n"
-                return self.call(self.a.agent, paths[i], prompt+"请实际执行，简述可核查的结果和遗留风险。", bool(step["files"]))
-
-            # 同批的输入互相隔离。只重试失败项，合并前先收齐所有成功结果。
-            pending = ready
-            answers = {}
-            while pending:
-                failed = []
-                with futures.ThreadPoolExecutor(max_workers=len(pending)) as pool:
-                    jobs = {pool.submit(execute, i): i for i in pending}
-                    try:
-                        for future in futures.as_completed(jobs):
-                            i = jobs[future]
-                            try:
-                                answers[i] = future.result()
-                            except AgentFailure as exc:
-                                self.retry(str(exc))
-                                failed.append(i)
-                    except BaseException:
-                        self.stop.set()
-                        raise
-                pending = failed
-                for i in failed:
-                    shutil.rmtree(paths[i])
-                    paths[i] = self.ws.fork()
-            self.guard()
-            self.ws.merge([(paths[i], todo[i]["files"]) for i in ready])
-            for i in ready:
-                shutil.rmtree(paths[i])
-                step = todo.pop(i)
-                actor, text = answers[i]
-                refs = [events[j] for j in step["after"]]
-                source = "，依据 "+"/".join(f"#{j}" for j in refs) if refs else ""
-                events[i] = self.note("开发者" if step["files"] else "分析师", f"步骤 {i}{source} · {text}",
-                                      actor, contributor=True, reply_to=refs[-1] if refs else batch)
-                output[i] = text
+        output, events, running = {}, {}, {}
+        width = 1 if self.a.max_tokens else self.a.jobs
+        # 已提交给线程池的会话可能尚未计入 self.calls，先为每步和复核各保留一次。
+        spare = self.a.max_calls - self.calls - len(steps) - self.reserve
+        self.guard()
+        with futures.ThreadPoolExecutor(max_workers=width) as pool:
+            try:
+                while todo or running:
+                    ready = [i for i, s in todo.items() if set(s["after"]) <= output.keys()][:width-len(running)]
+                    if ready:
+                        batch = self.note("调度员", "启动会话 · "+" / ".join(
+                            f"{i} {short(todo[i]['goal'],80)}" for i in ready))
+                    for i in ready:
+                        step = todo.pop(i)
+                        files = step["files"]
+                        path = self.ws.fork(scope=files)
+                        upstream = {str(j): short(output[j], 900) for j in step["after"]}
+                        mode = "仅修改下列文件，不要提交："+json.dumps(files, ensure_ascii=False) if files else "只读分析，不改文件"
+                        prompt = (f"总体要求：{self.goal}\n只负责本步：{step['goal']}\n{mode}\n"
+                                  f"上游证据：{json.dumps(upstream, ensure_ascii=False)}\n请实际执行，简述可核查的结果和遗留风险。")
+                        job = pool.submit(self.call, self.a.agent, path, prompt, bool(files))
+                        running[job] = i, step, path, batch
+                    require(running, "任务依赖没有就绪项")
+                    done = futures.wait(running, return_when=futures.FIRST_COMPLETED).done
+                    self.guard()
+                    for job in sorted(done, key=lambda j: running[j][0]):
+                        i, step, path, batch = running.pop(job)
+                        try:
+                            actor, text = job.result()
+                        except AgentFailure as exc:
+                            require(spare > 0, "调用上限不足以重试并完成剩余步骤与复核")
+                            self.retry(str(exc))
+                            spare -= 1
+                            shutil.rmtree(path)
+                            todo[i] = step
+                            continue
+                        self.ws.merge([(path, step["files"])])
+                        shutil.rmtree(path)
+                        refs = [events[j] for j in step["after"]]
+                        events[i] = self.note("开发者" if step["files"] else "分析师", f"步骤 {i} · {text}",
+                                              actor, contributor=True, **(dict(sources=refs) if refs else dict(reply_to=batch)))
+                        output[i] = text
+            except BaseException:
+                self.stop.set()
+                for job in running:
+                    job.cancel()
+                raise
         return "\n\n".join(output[i] for i in sorted(output))
 
     def review(self, artifact, content):
@@ -303,12 +301,15 @@ class Run:
         while True:
             self.guard()
             path = self.ws.fork()
+            self.reviewing = self.task
             try:
                 actor, reply = self.call(self.a.reviewer or self.a.agent, path, prompt)
             except AgentFailure as exc:
                 shutil.rmtree(path)
                 self.retry(str(exc))
                 continue
+            finally:
+                self.reviewing = None
             self.ws.merge([(path, [])])
             shutil.rmtree(path)
             data = parse(reply)
@@ -332,7 +333,12 @@ class Run:
     def process(self):
         steps = self.prepare()
         allowed = [name for step in steps for name in step["files"]]
+        independent = bool(self.a.write or self.a.reviewer or self.a.auto_finish)
         while True:
+            self.reserve = int(bool(independent or self.task["level"] >= 2 or self.task["returns"]
+                                    or self.task.get("independent")))
+            require(self.calls + len(steps) + self.reserve <= self.a.max_calls,
+                    f"调用上限不足，还需 {len(steps)} 次执行和 {self.reserve} 次复核")
             result = self.work(steps)
             self.guard()
             content = self.ws.patch() if self.a.write else (result+"\n").encode()
@@ -353,7 +359,6 @@ class Run:
             self.guard()
             artifact = self.publish(content)
             self.artifact = artifact
-            independent = bool(self.a.write or self.a.reviewer or self.a.auto_finish)
             self.step("submit", f"基线 {self.ws.head} · {self.usage()}\n{self.path}\n{short(result,210)}",
                       artifact=artifact, independent=independent)
             binding = dict(artifact=artifact, delivery=self.task["delivery"])
@@ -394,12 +399,18 @@ class Run:
 
     def watch(self):
         while not self.stop.wait(.7):
-            if self.task and self.task.get("owner") == ["local", self.actor["ref"]]:
-                try:
-                    if self.refresh()["state"] == "stopping":
+            review = self.reviewing
+            try:
+                if review is not None:
+                    # 交付后执行者已释放。复核期间按当前交付检查是否仍有必要继续。
+                    live = self.refresh()
+                    if self.reviewing is review and any(live.get(k) != review.get(k)
+                                                        for k in ("state", "delivery", "artifact")):
                         self.stop.set()
-                except (OSError, ValueError, sqlite3.Error):
+                elif self.task and self.task.get("owner") == ["local", self.actor["ref"]] and self.refresh()["state"] == "stopping":
                     self.stop.set()
+            except (OSError, ValueError, sqlite3.Error):
+                self.stop.set()
 
 
 def run(args, project, board):

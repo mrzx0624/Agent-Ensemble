@@ -107,7 +107,7 @@ class Workspace:
         _git(self.base, "update-ref", "HEAD", self.head)
         _git(self.base, "read-tree", "--reset", "-u", "HEAD")
         self._files = _scan(self.base)
-        self._copies = set()
+        self._copies = {}
         self._patch = b""
 
     @_guard
@@ -130,11 +130,16 @@ class Workspace:
             raise ValueError("集成副本在合并之外被修改")
 
     @_guard
-    def fork(self) -> Path:
+    def fork(self, *, scope=None) -> Path:
         self._check_base()
+        if scope is not None:
+            scope = tuple(scope)
+            for name in scope:
+                _name(name)
         path = Path(tempfile.mkdtemp(dir=self.root, prefix="session-"))
         shutil.copytree(self.base, path, dirs_exist_ok=True)
-        self._copies.add(path)
+        # 文件指纹只在合入后整体替换。并发副本共用创建时的快照，防止回写其他步骤的旧文件。
+        self._copies[path] = self._files, scope
         return path
 
     @_guard
@@ -142,24 +147,29 @@ class Workspace:
         self._check_base()
         changes = {}
         keys = set()
+        consumed = set()
         for path, allowed in items:
             if path not in self._copies:
                 raise ValueError("执行副本未知或基线已过期")
+            original, scope = self._copies[path]
+            consumed.add(path)
             if allowed is not None:
                 if not isinstance(allowed, (list, tuple)):
                     raise ValueError("请提供文件路径列表")
                 for name in allowed:
                     _name(name)
+            if scope is not None and (allowed is None or tuple(allowed) != scope):
+                raise ValueError("不能更换并发副本的写入范围")
             files = _scan(path)
-            added = files.keys() - self._files.keys()
+            added = files.keys() - original.keys()
             for name in added:
                 _name(name)
             ignored = set()
             if added:
                 names = ("\0".join(added) + "\0").encode()
                 ignored = set(_git(self.base, "check-ignore", "-z", "--stdin", data=names).decode().split("\0"))
-            for name in (files.keys() | self._files.keys()) - ignored:
-                if files.get(name) == self._files.get(name) or (name == ".git/index" and name in files):
+            for name in (files.keys() | original.keys()) - ignored:
+                if files.get(name) == original.get(name) or (name == ".git/index" and name in files):
                     continue
                 key = _name(name)
                 if key in keys:
@@ -169,6 +179,8 @@ class Workspace:
                 keys.add(key)
                 changes[name] = (path, files.get(name))
         if not changes:
+            for path in consumed:
+                del self._copies[path]
             return
         if any(str(parent) in keys for key in keys for parent in Path(key).parents):
             raise ValueError("文件与目录的修改范围重叠")
@@ -196,7 +208,14 @@ class Workspace:
                 raise
             self._files = merged
             self._patch = patch
-            self._copies.clear()
+            # 仅保留事先声明了范围、且与本次改动没有交集的并发副本。
+            def unaffected(scope):
+                return scope is not None and all(
+                    a != b and not a.startswith(b + "/") and not b.startswith(a + "/")
+                    for a in map(_name, scope) for b in keys)
+
+            self._copies = {p: pair for p, pair in self._copies.items()
+                            if p not in consumed and unaffected(pair[1])}
 
     @_guard
     def patch(self) -> bytes:
