@@ -34,7 +34,8 @@ def pack(target, *, mcp_only=False):
     modules = ["workflow.py", "progress.py"]
     assets = [SKILL, "LICENSE"]
     if not mcp_only:
-        modules += ["stdio_mcp.py", "adapters.py", "service.py", "runner.py", "workspace.py", "practice.py"]
+        modules += ["stdio_mcp.py", "adapters.py", "service.py", "runner.py", "workspace.py", "practice.py",
+                    "benchmark.py", "updates.py"]
         assets += [PAGE, "Agent开发工作流.md", "万籁有声.svg", "agent_ensemble/console.html", "agent_ensemble/console.js"]
     files.update((name, SOURCE/name) for name in modules)
     files.update((name, SOURCE.parent/name) for name in assets)
@@ -68,6 +69,13 @@ def cli():
     runner.options(commands.add_parser("run", help="显式在独立 Git 副本中调度本机 Agent，会调用模型"))
     commands.add_parser("doctor", help="检查项目基线与客户端环境，不登录或调用模型")
     commands.add_parser("insights", help="本项目按分工统计的验收、用量、方法试用与回退记录")
+    commands.add_parser("benchmark", help="按同类已验收任务比较质量与用量，不调用模型").add_argument(
+        "--window", type=int, default=5, help="每组的任务数，默认 5")
+    archive = commands.add_parser("archive", help="列出归档，或按顶层任务编号归档已验收任务树")
+    archive.add_argument("id", nargs="?", type=int)
+    archive.add_argument("--restore", action="store_true", help="按顶层任务编号恢复整组任务")
+    import updates
+    updates.options(commands.add_parser("update", help="单文件包离线增量更新"))
     for name, hint in [("start", "启动或复用项目后台"), ("serve", "前台运行实时控制台")]:
         srv = commands.add_parser(name, help=hint)
         srv.add_argument("--port", type=int, default=0, help="本机端口，默认自动选择")
@@ -97,6 +105,8 @@ def cli():
     cmd.add_argument("client", choices=["codex", "dsh"])
     cmd.add_argument("--timeout", type=int, default=180)
     a = p.parse_args()
+    if a.cmd == "update":
+        return updates.run(a)
     # 目录被改名或移走后，仍能用原绝对路径找回并停止后台。
     existing = a.cmd not in ("status", "stop")
     project = a.project.expanduser().resolve(strict=existing)
@@ -106,6 +116,11 @@ def cli():
     if a.cmd == "mcp" and a.state_dir is not None:
         store = a.state_dir.expanduser().resolve()/store.name
     board = Board(store)
+    if a.cmd == "archive":
+        return board.archive(a.id, restore=a.restore)
+    if a.cmd == "benchmark":
+        from benchmark import compare
+        return compare(board, a.window)
     if a.cmd == "run":
         return runner.run(a, project, board)
     if a.cmd == "insights":

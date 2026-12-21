@@ -24,6 +24,17 @@ binary="$contents/MacOS/AgentEnsemble"
 cache="${TMPDIR:-/tmp}/agent-ensemble-swift-modules"
 mkdir -p "$resources" "$contents/MacOS"
 python3 -B agent_ensemble/cli.py pack "$resources/agent-ensemble.pyz"
+# Keep only the installer inputs. It rebuilds the personal market after confirmation.
+python3 -B tools/codex_plugin.py build --mcp-only "$work/plugin.zip" >/dev/null
+ditto -x -k "$work/plugin.zip" "$work/unpacked"
+plugin="plugins/agent-ensemble"
+mkdir -p "$resources/Codex/$plugin/assets"
+(
+  cd "$work/unpacked/agent-ensemble-codex"
+  cp install.py "$resources/Codex/"
+  cp "$plugin/agent-ensemble.pyz" "$plugin/LICENSE" "$resources/Codex/$plugin/"
+  cp "$plugin/assets/icon.svg" "$resources/Codex/$plugin/assets/"
+)
 cp LICENSE "$resources/"
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -35,8 +46,8 @@ cat > "$contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>AgentEnsemble</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.6.0</string>
-  <key>CFBundleVersion</key><string>1.6.0</string>
+  <key>CFBundleShortVersionString</key><string>2.2.0</string>
+  <key>CFBundleVersion</key><string>2.2.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSRequiresNativeExecution</key><true/>
   <key>NSHighResolutionCapable</key><true/>

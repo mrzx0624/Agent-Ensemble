@@ -63,6 +63,8 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(page.count(f'id="mark-{name}"'.encode()), 1)
         self.assertNotIn(self.token.encode(), page)
         self.request("/api/state", status=401, Authorization="")
+        for name in ("archive", "benchmark"):
+            self.request("/api/"+name, status=401, Authorization="")
         self.request("/api/insights", status=401, Authorization="")
         stats = json.load(self.request("/api/insights"))
         self.assertEqual(stats["tasks"], 0)
@@ -99,6 +101,24 @@ class ServiceTest(unittest.TestCase):
         self.assertNotIn(str(self.root), json.dumps(result))
         self.assertNotIn("private-fixture-value", json.dumps(cli))
         self.assertFalse(Path(cli["store"]).exists())
+
+    def test_attention_archive_and_evidence(self):
+        who = dict(agent="Local", ref="lead")
+        self.cli("create", json.dumps(dict(who, title="验证归档", check="保留记录", level=1)))
+        def listing():
+            return json.load(self.request("/api/state"))["tasks"]
+        self.assertEqual(listing()[0]["attention"], "claim")
+        self.request("/api/archive", {"id":1, "restore":False}, status=400)
+        for rev, action in enumerate(("claim", "submit", "finish"), 1):
+            extra = {"scope":"demo"} if action=="claim" else {}
+            self.request("/api/step", dict(who, id=1, rev=rev, action=action, note="模拟", **extra))
+        self.assertNotIn("attention", listing()[0])
+        self.request("/api/archive", {"id":1, "restore":False})
+        self.assertEqual(listing(), [])
+        self.assertEqual(json.load(self.request("/api/archive"))[0]["id"], 1)
+        self.request("/api/archive", {"id":1, "restore":True})
+        self.assertEqual(listing()[0]["rev"], 4)
+        self.assertEqual(json.load(self.request("/api/benchmark"))["groups"], [])
 
     def test_moved_project(self):
         old = self.root / "before"

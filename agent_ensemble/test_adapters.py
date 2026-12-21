@@ -104,7 +104,7 @@ class AdapterTest(unittest.TestCase):
         self.addCleanup(mock.stop)
 
     def test_modes_sessions_and_usage(self):
-        self.assertEqual(adapters.METERED, {"codex"})
+        self.assertEqual(adapters.METERED, {"codex", "external"})
         with patch.dict(os.environ, CODEX_THREAD_ID="parent", DSH_HOME="inherited"):
             edit = adapters.run_agent("codex", self.path, "edit", 5, write=True)
             review = adapters.run_agent("codex", self.path, "复核", 5)
@@ -179,6 +179,27 @@ class AdapterTest(unittest.TestCase):
         (self.path / ".env").touch()
         with self.assertRaisesRegex(ValueError, "隔离 DSH"):
             adapters.run_agent("dsh", self.path, "review", 5)
+
+    def test_external_protocol_is_strict(self):
+        reply = dict(protocol=adapters.PROTOCOL, session="sample-1", text="报告", tokens=0)
+        self.assertEqual(adapters._external_answer(json.dumps(reply).encode())["agent"], "External")
+        for bad in (dict(protocol="unknown"), dict(session=""), dict(session="a b"),
+                    dict(tokens=True), dict(tokens=None), dict(tokens=-1), dict(tokens=2**63),
+                    dict(text=""), dict(text="\0"), dict(agent="Local")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                adapters._external_answer(json.dumps({**reply, **bad}).encode())
+        valid = json.dumps(reply).encode()
+        for payload in (valid + b"\n" + valid, b'{"tokens":1,' + valid[1:]):
+            with self.assertRaises(ValueError):
+                adapters._external_answer(payload)
+
+    def test_external_permissions(self):
+        with self.assertRaisesRegex(ValueError, "写入"):
+            adapters.run_agent("external", self.path, "demo", 2, write=True)
+        with self.assertRaisesRegex(ValueError, "项目外"):
+            adapters.run_agent("external", self.path, "demo", 2, executor=self.path.resolve()/"fake")
+        with patch.dict(os.environ, AGENT_ENSEMBLE_ASK_ACTIVE="1"), self.assertRaisesRegex(ValueError, "再次"):
+            adapters.run_agent("external", self.path, "demo", 2, executor=Path(sys.executable))
 
     def test_cancel_and_timeout(self):
         import fcntl

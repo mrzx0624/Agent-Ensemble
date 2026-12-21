@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """万籁有声 · Agent Ensemble。本地 Codex 插件打包器与安装器，只有 install / uninstall 会修改本机。"""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED
 
 HERE = Path(__file__).resolve().parent
 NAME, MARKET = "agent-ensemble", "agent-ensemble-local"
-TITLE, VERSION = "万籁有声 · Agent Ensemble", "1.6.0"
+TITLE, VERSION = "万籁有声 · Agent Ensemble", "2.2.0"
 SELECTOR = NAME + "@" + MARKET
 APP = NAME + ".pyz"
 PLUGIN = Path("plugins") / NAME
@@ -119,16 +120,37 @@ codex plugin list --marketplace {MARKET}
     print(f"已生成 {target}。解压后进入 agent-ensemble-codex，运行 python3 install.py install --project /目标项目")
 
 
+def binding(market):
+    """只读本机市场的绑定文件。指纹用于在安装前校验用户确认的版本。"""
+    if market.is_symlink() or (market.exists() and (not (market / CATALOG).is_file() or
+            json.loads((market / CATALOG).read_text(encoding="utf-8")) != MARKETPLACE)):
+        raise SystemExit("同名目录并非本安装器维护，请先核对本地市场。")
+    config = market / PLUGIN / ".mcp.json"
+    if not market.exists():
+        return dict(project=None, stamp="empty")
+    if config.is_symlink() or not config.is_file():
+        raise SystemExit("本地市场缺少有效的绑定信息，请先检查安装目录。")
+    data = config.read_bytes()
+    params = json.loads(data)["mcpServers"][NAME]["args"]
+    if not (isinstance(params, list) and len(params) >= 3 and params[-3] == "--project" and params[-1] == "mcp"
+            and isinstance(params[-2], str) and Path(params[-2]).is_absolute()):
+        raise SystemExit("无法核对当前绑定，请先检查市场配置。")
+    return dict(project=params[-2], stamp=hashlib.sha256(data).hexdigest())
+
+
 def manage(args):
     executable = args.codex or shutil.which("codex") or shutil.which(
         "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
-    if not executable:
-        raise SystemExit("未找到 Codex CLI，请用 --codex 指定可执行文件。")
     home = Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser().resolve()
     market = home / MARKET
+    if args.action == "inspect":
+        print(json.dumps(dict(home=str(home), available=bool(executable), **binding(market))))
+        return
+    if not executable:
+        raise SystemExit("未找到 Codex CLI，请用 --codex 指定可执行文件。")
 
     def codex(*parts):
-        return subprocess.check_output([executable, "plugin", *parts, "--json"], text=True)
+        return subprocess.check_output([executable, "plugin", *parts, "--json"], text=True, timeout=45)
 
     listing = json.loads(codex("marketplace", "list"))
     entries = listing if isinstance(listing, list) else listing["marketplaces"]
@@ -145,7 +167,7 @@ def manage(args):
         print("已解除插件和市场注册。保留本地市场副本和项目数据。")
         return
 
-    present = subprocess.run([executable, "mcp", "get", NAME, "--json"], stdout=subprocess.PIPE,
+    present = subprocess.run([executable, "mcp", "get", NAME, "--json"], stdout=subprocess.PIPE, timeout=15,
                              stderr=subprocess.DEVNULL)
     if present.returncode == 0:
         cwd = json.loads(present.stdout)["transport"].get("cwd")
@@ -155,16 +177,21 @@ def manage(args):
     project = args.project.expanduser().resolve(strict=True)
     if not project.is_dir():
         raise SystemExit("请选择项目目录。")
-    config = market / PLUGIN / ".mcp.json"
-    if config.is_file() and not args.replace_project:
-        binding = json.loads(config.read_text(encoding="utf-8"))["mcpServers"][NAME]["args"][-2]
-        if Path(binding) != project:
-            raise SystemExit(f"已绑定 {binding}。要切换到其他项目，请加 --replace-project。")
+    if args.expect_binding and project != args.project:
+        raise SystemExit("项目目录已变化，请重新检查后确认。")
+    current = binding(market)
+    if args.expect_binding and current["stamp"] != args.expect_binding:
+        raise SystemExit("项目绑定已更新，请重新检查后确认。")
+    prior = current["project"]
+    if prior and Path(prior) != project and not args.replace_project:
+        raise SystemExit(f"已绑定 {prior}。要切换到其他项目，请加 --replace-project。")
     home.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=home) as tmp:
         stage, previous = Path(tmp) / "new", Path(tmp) / "previous"
         mcp_only = assemble(stage, getattr(args, "mcp_only", False))
         bind(stage, project)
+        if binding(market) != current:
+            raise SystemExit("项目绑定已更新，请重新检查后确认。")
         if market.exists():
             # 优先保留手动加入的文件，避免升级误覆盖用户数据。
             for item in market.rglob("*"):
@@ -195,9 +222,12 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     bundle = actions.add_parser("build", help="打包为 ZIP，不修改 Codex")
     bundle.add_argument("target", type=Path)
+    inspect = actions.add_parser("inspect", help="只读查看本机市场上次绑定的项目，不启动 Codex")
+    inspect.add_argument("--codex", help="Codex CLI 路径")
     install = actions.add_parser("install", help="安装或升级到当前 Codex 用户配置")
     install.add_argument("--project", required=True, type=Path, help="唯一绑定项目")
     install.add_argument("--replace-project", action="store_true", help="允许替换已有绑定")
+    install.add_argument("--expect-binding", help=argparse.SUPPRESS)
     if Path(__file__).name != "install.py":
         for command in (bundle, install):
             command.add_argument("--mcp-only", action="store_true", help="仅包含协作技能和 MCP 工具，省去控制台和自主执行")
@@ -213,5 +243,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, BadZipFile, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, KeyError, BadZipFile, subprocess.SubprocessError) as exc:
         sys.exit(f"{TITLE} · {exc}")

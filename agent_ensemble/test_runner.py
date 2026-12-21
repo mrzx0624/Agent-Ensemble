@@ -16,6 +16,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 import runner
+from benchmark import compare
 from workflow import Board
 
 
@@ -72,6 +73,80 @@ class RunTest(unittest.TestCase):
 
     def info(self, task=1):
         return self.board.invoke("agent_ensemble_list", dict(id=task))
+
+    def test_benchmark_excludes_unreconciled_restarts(self):
+        def worker(agent, path, prompt, timeout, **kw):
+            return review(prompt) if "独立只读复核" in prompt else answer("报告", tokens=cost)
+
+        cost = 50
+        self.call.side_effect = worker
+        self.start("--level", "2", "--auto-finish")
+        self.call.side_effect = [ValueError("断连")]
+        with self.assertRaisesRegex(ValueError, "断连"):
+            self.start("--level", "2", "--retries", "0")
+        cost = 10
+        self.call.side_effect = worker
+        self.start("2")
+        t = self.info(2)
+        self.board.invoke("agent_ensemble_step", dict(id=2, rev=t["rev"], action="finish",
+                          agent="Local", ref="local", note="复验通过", artifact=t["artifact"], delivery=t["delivery"]))
+        group, = compare(self.board, 1)["groups"]
+        self.assertEqual(group["status"], "insufficient")
+        self.assertEqual(group["recent"]["ids"], [1])
+        self.assertEqual(group["recent"]["tokens_per_task"], 60)
+
+    def test_external_uses_isolated_metered_sessions(self):
+        self.mock.stop()
+        program = self.project.parent/"外部执行器"
+        program.write_text("#!"+sys.executable+"""\n
+import json, os, re, sys
+from pathlib import Path
+request = json.load(sys.stdin)
+assert request['mode'] == 'read-only' and request['protocol'] == 'agent-ensemble/1'
+assert not any(k.endswith('_KEY') for k in os.environ)
+assert os.environ['HOME'] == os.environ['TMPDIR'] and os.environ['AGENT_ENSEMBLE_ASK_ACTIVE']=='1'
+assert Path('sample').read_text()=='old' and Path.cwd().name != '演示'
+role, prompt = request['role'], request['prompt']
+assert role in ('分析','评审') and prompt.count('复核原文')==1
+if role=='分析':
+    text='sample 文件第一行是 old'
+else:
+    text=json.dumps(dict(decision='pass',artifact=re.search('sha256:[0-9a-f]{64}',prompt)[0],
+        checks=[dict(id=1,method="读取 sample 第一行",expected='old',observed='old',passed=True)],gaps=[]))
+print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='评审' else 'read',
+                      text=text, tokens=9)))
+""", encoding="utf-8")
+        program.chmod(0o700)
+        args = ("--agent", "external", "--executor", str(program), "--level", "2",
+                "--check", "复核原文", "--max-tokens", "20")
+        with patch.dict(os.environ, OPENAI_API_KEY="fixture", DEEPSEEK_API_KEY="fixture"):
+            result = self.start(*args)
+        self.assertEqual((result["state"], result["calls"], result["tokens"]), ("accept", 2, 18))
+        actors = [e["ref"] for e in self.info()["events"] if e["agent"] == "External"]
+        self.assertEqual(actors, ["read", "review"])
+        code = program.read_text()
+        program.write_text(code.replace("'review' if role=='评审' else ", ""))
+        with self.assertRaisesRegex(ValueError, "重复使用"):
+            self.start(*args)
+        program.write_text(code.replace("text='sample", "Path('sample').write_text('edit'); text='sample"))
+        with self.assertRaisesRegex(ValueError, "范围"):
+            self.start(*args)
+        self.assertEqual((self.project/"sample").read_text(), "old")
+
+    def test_external_requires_per_run_authorization(self):
+        for args in (("--agent", "external"), ("--reviewer", "external", "--executor", "relative"),
+                     ("--executor", sys.executable), ("--agent", "external", "--executor", sys.executable,
+                                                      "--allow-fallback", "codex")):
+            with self.assertRaises(ValueError):
+                self.start(*args)
+        self.call.assert_not_called()
+        self.assertEqual(self.board.invoke("agent_ensemble_list", {}), {"tasks": []})
+
+    def test_upstream_dedup_preserves_ids_and_distinct_tails(self):
+        shared = "证据"*470
+        context = runner.upstream_context({1: shared, 2: shared, 3: shared+"区别"}, [1, 2, 3])
+        self.assertEqual(json.loads(context.split("：", 1)[1]), {"1,2":shared[:900], "3":shared[:900]})
+        self.assertEqual(runner.upstream_context({}, []), "")
 
     def test_single(self):
         self.call.return_value = answer("报告")
@@ -407,6 +482,10 @@ class RunTest(unittest.TestCase):
         result = self.start(*self.edit)
         self.assertEqual((result["state"], result["returns"]), ("accept", 1))
         self.assertIn("extra", Path(result["path"]).read_text())
+        self.board.invoke("agent_ensemble_step", dict(id=1, rev=result["rev"], action="finish",
+                          agent="Local", ref="local", note="复验通过", artifact=result["artifact"], delivery=result["delivery"]))
+        sample = compare(self.board, 1)["groups"][0]["recent"]
+        self.assertEqual((sample["first_pass"], sample["tokens_per_task"]), (0, result["tokens"]))
 
     def test_review_cannot_substitute_a_different_version(self):
         self.call.side_effect = [answer("分析"), answer('{"decision":"pass","artifact":"旧版","evidence":"已验证"}')]

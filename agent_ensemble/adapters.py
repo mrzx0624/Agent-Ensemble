@@ -2,13 +2,17 @@
 
 import json
 import os
+import re
 import selectors
 import shutil
 import signal
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from typing import Callable
 
 
 _BUNDLED = {
@@ -21,9 +25,7 @@ _ARGS = {
     "dsh": ("headless", "--permission-mode", "read-only", "--approval-policy", "never", "--json", "-"),
 }
 
-# DSH 的 workspace-write 预设还允许写入额外临时目录。
-WRITABLE = frozenset({"codex"})
-METERED = frozenset({"codex"})
+PROTOCOL = "agent-ensemble/1"
 _MAX_OUTPUT = 8 * 1024 * 1024
 _DSH_DISABLED = (
     "tool-agent-team", "tool-subagent", "tool-subagent-fork", "tool-subagent-control",
@@ -84,15 +86,34 @@ def _answer(agent, output, *, metered=False):
     return result
 
 
-def _executable(agent, project, prompt, timeout):
-    if agent not in ("codex", "dsh") or not isinstance(prompt, str) or not prompt.strip():
-        raise ValueError("请指定 codex 或 dsh 并提供非空咨询内容")
+def external_program(path, project):
+    """只使用用户在本次运行显式指定的路径，不扫描项目或搜索 PATH。"""
+    if not path or not Path(path).is_absolute():
+        raise ValueError("请用 --executor 指定可信程序的绝对路径")
+    try:
+        root = project.resolve()
+        exe = Path(path).resolve(strict=True)
+        if (not exe.is_file() or not os.access(exe, os.X_OK)
+                or Path(path).is_relative_to(root) or exe.is_relative_to(root)):
+            raise ValueError("外部执行器须是项目外的可执行文件")
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("无法读取指定的外部执行器") from exc
+    return exe
+
+
+def _executable(agent, project, prompt, timeout, executor=None):
+    if agent not in ENGINES or not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("请指定受支持的客户端并提供非空咨询内容")
     if not isinstance(project, Path) or not project.is_dir():
         raise ValueError("请指定有效的咨询项目目录")
     if type(timeout) is not int or timeout <= 0:
         raise ValueError("咨询超时秒数必须为正整数")
     if os.environ.get("AGENT_ENSEMBLE_ASK_ACTIVE") or os.environ.get("WANLAI_ASK_ACTIVE"):
         raise ValueError("咨询进程不能再次发起咨询")
+    if agent == "external":
+        return external_program(executor, project)
+    if executor is not None:
+        raise ValueError("仅 external 可指定执行器路径")
     exe = doctor()[agent]
     if not exe:
         raise ValueError(f"未找到 {agent} 可执行文件")
@@ -128,7 +149,7 @@ def ask(agent: str, project: Path, prompt: str, timeout: int) -> dict:
         raise ValueError(f"{agent} 未返回有效的完整答复") from None
 
 
-def _isolated(agent, project, write, tmp):
+def _native_request(agent, project, write, tmp, prompt, role):
     """不接续现有会话，不携带父进程的项目、插件或工具设置。"""
     mode = "workspace-write" if write else "read-only"
     keep = {"PATH", "HOME", "USER", "LANG", "LC_ALL", "SHELL", "TERM", "TMPDIR",
@@ -160,7 +181,52 @@ def _isolated(agent, project, write, tmp):
     env.update(AGENT_ENSEMBLE_ASK_ACTIVE="1", WANLAI_ASK_ACTIVE="1", GIT_OPTIONAL_LOCKS="0")
     if agent == "dsh":
         env.update(HOME=tmp, DSH_HOME=tmp, DSH_PERMISSION_MODE="read-only")
-    return args, env
+    return args, env, prompt.encode("utf-8")
+
+
+def _external_request(project, write, tmp, prompt, role):
+    # 绝不继承账号、代理、密钥、PATH、项目配置或用户的语言运行时启动项。
+    env = dict(HOME=tmp, TMPDIR=tmp, PATH=os.defpath, LANG="C", PYTHONUTF8="1",
+               GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               AGENT_ENSEMBLE_ASK_ACTIVE="1", WANLAI_ASK_ACTIVE="1")
+    data = dict(protocol=PROTOCOL, mode="read-only", role=role, prompt=prompt)
+    return [], env, (json.dumps(data, ensure_ascii=False, separators=(",", ":"))+"\n").encode()
+
+
+def _external_answer(output):
+    def unique(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError
+        return fields
+
+    data = json.loads(output.decode("utf-8"), object_pairs_hook=unique)
+    if (type(data) is not dict or data.keys() != {"protocol", "session", "text", "tokens"}
+            or data["protocol"] != PROTOCOL or not isinstance(data["session"], str)
+            or not re.fullmatch(r"[-A-Za-z0-9_.@+~]{1,180}", data["session"])
+            or not isinstance(data["text"], str) or not data["text"].strip().encode()
+            or "\0" in data["text"] or type(data["tokens"]) is not int
+            or not 0 <= data["tokens"] < 2**53):
+        raise ValueError
+    return dict(agent="External", ref=data["session"], text=data["text"], tokens=data["tokens"])
+
+
+@dataclass(frozen=True)
+class Engine:
+    prepare: Callable  # 独立副本、写权限、临时目录、提示、角色 → 参数、环境、stdin
+    decode: Callable   # stdout → agent、ref、text、tokens
+    writable: bool = False
+    metered: bool = False
+
+
+ENGINES = {
+    "codex": Engine(partial(_native_request, "codex"), partial(_answer, "codex", metered=True),
+                    writable=True, metered=True),
+    "dsh": Engine(partial(_native_request, "dsh"), partial(_answer, "dsh", metered=True)),
+    "external": Engine(_external_request, _external_answer, metered=True),
+}
+WRITABLE = frozenset(k for k, engine in ENGINES.items() if engine.writable)
+METERED = frozenset(k for k, engine in ENGINES.items() if engine.metered)
 
 
 class _Progress:
@@ -277,7 +343,7 @@ def _exchange(proc, data, timeout, cancel, progress=None):
 
 
 def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=False, cancel=None,
-              on_alert=None, stall_seconds=90) -> dict:
+              on_alert=None, stall_seconds=90, executor=None, role="分析") -> dict:
     """在独立工作区运行新会话。提醒回调应及时返回，静默阈值设为 0 时只查重复操作。"""
     if os.name != "posix":
         raise ValueError("自动运行需要 POSIX 进程组支持")
@@ -289,16 +355,17 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
         raise ValueError("静默阈值应为非负秒数")
     if cancel is not None and cancel.is_set():
         raise ValueError("会话已取消")
-    exe = _executable(agent, project, prompt, timeout)
+    exe = _executable(agent, project, prompt, timeout, executor)
+    engine = ENGINES[agent]
     try:
         with tempfile.TemporaryDirectory(prefix="ensemble-cli-") as tmp:
-            args, env = _isolated(agent, project, write, tmp)
+            args, env, data = engine.prepare(project, write, tmp, prompt, role)
             with subprocess.Popen([exe, *args], cwd=project, env=env, start_new_session=True,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL) as proc:
                 try:
                     monitor = _Progress(on_alert, stall_seconds) if on_alert is not None else None
-                    output = _exchange(proc, prompt.encode("utf-8"), timeout, cancel, monitor)
+                    output = _exchange(proc, data, timeout, cancel, monitor)
                 finally:
                     # 即便 CLI 先退出，同一进程组的后台工具也不得继续写入。
                     try:
@@ -310,6 +377,6 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
     if proc.returncode:
         raise ValueError(f"{agent} 会话失败，退出码 {proc.returncode}")
     try:
-        return _answer(agent, output, metered=True)
+        return engine.decode(output)
     except (ValueError, KeyError, TypeError, RecursionError):
         raise ValueError(f"{agent} 未返回有效的完整答复") from None

@@ -28,8 +28,9 @@ def options(cmd):
     cmd.add_argument("--goal", help="从目标新建任务，与 ID 二选一")
     cmd.add_argument("--check", help="新任务的验收条件")
     cmd.add_argument("--level", type=int, choices=range(4), help=LEVEL_HELP+"。省略则由规划会话判断")
-    cmd.add_argument("--agent", choices=["codex", "dsh"], required=True, help="本机客户端，会调用模型")
-    cmd.add_argument("--reviewer", choices=["codex", "dsh"], help="独立复核客户端，默认使用同类新会话")
+    cmd.add_argument("--agent", choices=tuple(adapters.ENGINES), required=True, help="本机执行器，可能调用模型")
+    cmd.add_argument("--reviewer", choices=tuple(adapters.ENGINES), help="独立复核客户端，默认使用同类新会话")
+    cmd.add_argument("--executor", type=Path, help="external 专用，须为项目外可信的绝对路径。仅在副本只读运行，以本机用户权限启动")
     cmd.add_argument("--allow-fallback", choices=["codex", "dsh"], help="另授权此客户端参与只读步骤和未指定客户端的复核")
     cmd.add_argument("--resume", action="store_true", help="按 ID 复用已完成的步骤，预算累计，写模式须重填原验证命令")
     cmd.add_argument("--stall-seconds", type=int, default=90, help="无进展提醒秒数，0 仅检测重复操作")
@@ -45,6 +46,17 @@ def options(cmd):
 
 def short(text, limit=650):
     return str(text).replace("\0", "").encode("utf-16-le", "replace")[:limit*2].decode("utf-16-le", "ignore").strip()
+
+
+def upstream_context(output, after):
+    """只对完全相同的结果去重。保留各自的上游步骤编号，原始记录仍独立存档。"""
+    if not after:
+        return ""
+    sources = {}
+    for index in after:
+        sources.setdefault(output[index], []).append(str(index))
+    entries = {",".join(ids): short(text, 900) for text, ids in sources.items()}
+    return "上游证据："+json.dumps(entries, ensure_ascii=False, separators=(",", ":"))+"\n"
 
 
 def parse(text):
@@ -206,7 +218,8 @@ class Run:
                     sessions=list(self.sessions), stats=self.stats)
 
     def checkpoint(self, steps):
-        state = dict(head=self.ws.head, goal=self.goal, criteria=self.criteria, steps=steps, runner=self.claim_ref,
+        state = dict(head=self.ws.head, goal=self.goal, review_context=self.review_context,
+                     criteria=self.criteria, steps=steps, runner=self.claim_ref,
                      allowed=self.allowed, correction=self.correction, title=self.task["title"],
                      output=self.output, events=self.events, verify=command_id(self.a.argv),
                      calls=self.a.max_calls, tokens=self.a.max_tokens, independent=self.independent,
@@ -231,6 +244,7 @@ class Run:
                      correction=self.correction)
         require(data["allowed"] == [name for s in steps for name in s["files"]], "断点超出原写入范围")
         self.goal, self.criteria = data["goal"], data["criteria"]
+        self.review_context = data.get("review_context", self.goal)
         self.independent |= data["independent"]
         self.output = {int(k): v for k, v in data["output"].items()}
         self.events = {int(k): v for k, v in data["events"].items()}
@@ -322,11 +336,14 @@ class Run:
         key = None
         try:
             result = adapters.run_agent(agent, path, RULES+"\n"+prompt, self.a.timeout, write=write, cancel=self.stop,
+                                        executor=self.a.executor if agent == "external" else None, role=role,
                                         on_alert=lambda text: self.alerts.put(f"{role} · {agent} · {text}"),
                                         stall_seconds=self.a.stall_seconds)
             used = result.get("tokens")
             key = (result["agent"].casefold(), result["ref"].casefold())
         except ValueError as exc:
+            if agent == "external":
+                raise ValueError(f"外部执行器的用量或结果无法确认，停止重试。{exc}") from exc
             if self.a.max_tokens:
                 raise ValueError("调用失败且用量未知，停止重试") from exc
             raise AgentFailure(str(exc)) from exc
@@ -361,6 +378,7 @@ class Run:
 
     def prepare(self):
         a = self.a
+        handoff = ""
         if a.id is not None:
             self.task = self.request("list", id=a.id)
             t = self.task
@@ -369,13 +387,15 @@ class Run:
             require(t["state"] == "ready" and not t["parent"] and not t["high"], "仅支持待领取的普通顶层任务")
             require(not t["children"], "已有子任务，请先在原流程完成交接")
             require(not a.write or t["level"] > 0, "只读调研不允许写入")
-            self.goal = t["title"]+"\n验收条件："+t["check"]
+            goal, criteria = t["title"], t["check"]
             if t["returns"]:
-                self.goal += "\n最近交接："+short(t["events"][-1]["note"], 300)
+                handoff = "\n最近交接："+short(t["events"][-1]["note"], 300)
             self.claim()
         else:
-            self.goal = a.goal + ("\n验收条件："+a.check if a.check else "")
-        criteria = t["check"] if a.id is not None else a.check or a.goal
+            goal, criteria = a.goal, a.check or a.goal
+        # 评审会话已接收完整编号列表，另保留非重复的总体要求和交接。
+        self.goal = goal + ("\n验收条件："+criteria if criteria != goal else "") + handoff
+        self.review_context = (goal if criteria != goal else "") + handoff
         self.criteria = [s.strip() for s in criteria.splitlines() if s.strip()]
         level = self.task["level"] if self.task else a.level
         planner = None
@@ -436,10 +456,10 @@ class Run:
                         step = todo.pop(i)
                         files = step["files"]
                         path = self.ws.fork(scope=files)
-                        upstream = {str(j): short(output[j], 900) for j in step["after"]}
+                        upstream = upstream_context(output, step["after"])
                         mode = "仅修改下列文件，不要提交："+json.dumps(files, ensure_ascii=False) if files else "只读分析，不改文件"
                         prompt = (f"总体要求：{self.goal}\n只负责本步：{step['goal']}\n{mode}\n"
-                                  f"上游证据：{json.dumps(upstream, ensure_ascii=False)}\n请实际执行，简述可核查的结果和遗留风险。")
+                                  f"{upstream}请实际执行，简述可核查的结果和遗留风险。")
                         role = "开发" if files else "分析"
                         agent = self.choose(role, exclude=previous.get(i))
                         previous[i] = agent
@@ -476,8 +496,10 @@ class Run:
     def review(self, artifact, content):
         small = not self.a.write or len(content) <= 24000 and b"GIT binary patch" not in content
         reviewer = self.choose("评审", small=small)
-        prompt = ("独立只读复核。未实际核实、缺证或超出范围都应 reject。不能只凭实现会话的结论作判断。\n"
-                  f"验收要求：{self.goal}\n交付标识：{artifact}\n")
+        prompt = "独立只读复核。未实际核实、缺证或超出范围都应 reject。不能只凭实现会话的结论作判断。\n"
+        if self.review_context:
+            prompt += f"总体要求：{self.review_context}\n"
+        prompt += f"交付标识：{artifact}\n"
         if self.a.write:
             if reviewer == "dsh":
                 require(len(content) <= 24000 and b"GIT binary patch" not in content,
@@ -488,7 +510,7 @@ class Run:
         else:
             require(len(content) <= 64000, "分析报告过长，请分段人工复核")
             prompt += "独立对照仓库核实这份交付报告：\n"+content.decode()
-        prompt += "\n按以下编号逐项核实："+json.dumps(dict(enumerate(self.criteria, 1)), ensure_ascii=False)
+        prompt += "\n按以下编号逐项核实："+json.dumps(dict(enumerate(self.criteria, 1)), ensure_ascii=False, separators=(",", ":"))
         prompt += ('\n只返回 JSON，原样返回交付标识。通过须按序每项一条，写明命令或位置；预期和实测分别填同格式的具体值，仅完全一致可通过。'
                    '{"decision":"pass","artifact":"交付标识","checks":[{"id":1,"method":"检查方法",'
                    '"expected":"预期值","observed":"实测值","passed":true}],"gaps":[]}。'
@@ -646,7 +668,7 @@ class Run:
 def check_meter(args):
     if args.max_tokens:
         require({args.agent, args.reviewer or args.agent, args.allow_fallback or args.agent} <= adapters.METERED,
-                "当前 DSH 适配器无法完整计量 token，请改用 --max-calls，或将执行和复核都设为 Codex")
+                "当前 DSH 适配器无法完整计量 token，请改用 --max-calls，或仅使用支持计量的执行器")
 
 
 def run(args, project, board):
@@ -671,6 +693,11 @@ def run(args, project, board):
     require(args.stall_seconds >= 0, "静默阈值须为非负整数")
     check_meter(args)
     require(not args.write or (args.agent in adapters.WRITABLE and args.level != 0), "当前模式不允许写入")
+    if "external" in (args.agent, args.reviewer):
+        require(not args.allow_fallback, "external 不参与自动切换，请显式指定执行和复核客户端")
+        args.executor = adapters.external_program(args.executor, project)
+    else:
+        require(args.executor is None, "仅 external 可以指定 --executor")
     args.argv = shlex.split(args.verify or "")
     require(bool(args.argv) == args.write, "补丁模式须同时指定 --write 和可信的 --verify 命令")
     require(not board.path.resolve().is_relative_to(project), "自主执行请使用项目外的状态目录")

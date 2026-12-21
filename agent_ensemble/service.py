@@ -14,7 +14,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from workflow import TOOL_PREFIX, display_events, read, summary
+from workflow import TOOL_PREFIX, display_events, read, summary, visible_tasks
 from progress import resume_info
 
 
@@ -40,6 +40,26 @@ def _encode(data):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
 
 
+def _attention(t, db):
+    """仅提示，不改变工作状态。普通留言不能遮掉中断或停写提示。"""
+    state = t["state"]
+    if state == "done":
+        return {}
+    events = t["events"]
+    last = next(e for e in reversed(events) if e["action"] != "note" or e.get("contributor") or
+                (e["agent"] == "Local" and e["ref"].startswith("run-") and e["role"] in ("提醒", "调度")))
+    reason = {"stopping":"stop", "hold":"inspect", "review":"review", "audit":"audit", "accept":"finish"}.get(state)
+    if state == "active" and last["role"] == "提醒":
+        reason = "stall"
+    elif state in ("ready", "review") and (last["action"] == "release" or last["note"].startswith("运行停止")):
+        reason = "resume" if resume_info(db, t) else "handoff"
+    elif state == "ready":
+        reason = "redo" if t["returns"] else "claim"
+    if not reason:
+        return {}
+    return dict(attention=reason, attention_seq=last["seq"], since=last["at"])
+
+
 def _snapshot(board, task_id=None):
     """Read summaries or one timeline, never the entire history of every task."""
     if not board.path.exists():
@@ -53,11 +73,11 @@ def _snapshot(board, task_id=None):
             return dict(summary(t), **resume_info(db, t), check=t["check"], lead=t["lead"], events=list(display_events(t)),
                         upstream=t["upstream"])
         result = []
-        for (data,) in db.execute("SELECT data FROM tasks ORDER BY id DESC"):
+        for (data,) in visible_tasks(db, newest=True):
             task = json.loads(data)
             last = next(display_events(task, len(task["events"])-1))
             result.append(dict(summary(task), lead=task["lead"], updated=last["at"],
-                               actor=last["agent"], role=last["role"]))
+                               actor=last["agent"], role=last["role"], **_attention(task, db)))
         return result
 
 
@@ -81,6 +101,8 @@ class ConsoleHTTP(ThreadingHTTPServer):
         self.token, self.control = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         self.stopping = threading.Event()
         self.streams = threading.BoundedSemaphore(24)
+        self.snapshot_lock = threading.Lock()
+        self.snapshot = None
         super().__init__(("127.0.0.1", port), Request)
         self.host = "127.0.0.1:"+str(self.server_port)
 
@@ -88,6 +110,14 @@ class ConsoleHTTP(ThreadingHTTPServer):
         sock, address = super().get_request()
         sock.settimeout(8)
         return sock, address
+
+    def summaries(self):
+        # 同一项目的多个窗口会同时响应一次推送，只保留最新一份列表，不缓存详情与权限。
+        with self.snapshot_lock:
+            version = _version(self.board.path)
+            if self.snapshot is None or version != self.snapshot[0] or time.monotonic() >= self.snapshot[1]:
+                self.snapshot = version, time.monotonic()+2, _snapshot(self.board)
+            return self.snapshot[2]
 
 
 class Request(BaseHTTPRequestHandler):
@@ -160,13 +190,18 @@ class Request(BaseHTTPRequestHandler):
         if get and path == "/api/insights":
             from practice import Practice
             return self._send(Practice(srv.board.path).summary())
+        if get and path == "/api/archive":
+            return self._send(srv.board.archive())
+        if get and path == "/api/benchmark":
+            from benchmark import compare
+            return self._send(compare(srv.board))
         if get and path == "/api/doctor":
             import adapters
             return self._send(diagnostics(srv.project, srv.board.path, adapters.doctor()))
         if get and path == "/api/state":
             return self._send(dict(project=str(srv.project), entry=srv.entry, instance=srv.instance,
                                    storeDir=str(srv.board.path.parent.resolve()),
-                                   tasks=_snapshot(srv.board)))
+                                   tasks=srv.summaries()))
         if get and path.startswith("/api/tasks/"):
             arg = path[len("/api/tasks/"):]
             if arg.isascii() and arg.isdigit() and len(arg) <= 18:
@@ -175,7 +210,7 @@ class Request(BaseHTTPRequestHandler):
             arg = path[len("/api/export/"):]
             if arg.isascii() and arg.isdigit() and len(arg) <= 18:
                 return self._send(srv.board.export(int(arg)))
-        if not get and path in ("/api/create", "/api/step"):
+        if not get and path in ("/api/create", "/api/step", "/api/archive"):
             if self.headers.get_content_type() != "application/json":
                 return self._send({"error": "请求需为 JSON"}, 415)
             size = int(self.headers.get("Content-Length", 0))
@@ -184,6 +219,10 @@ class Request(BaseHTTPRequestHandler):
             args = json.loads(self.rfile.read(size))
             if not isinstance(args, dict):
                 raise ValueError("请求需为对象")
+            if path == "/api/archive":
+                if set(args) != {"id", "restore"} or type(args["id"]) is not int:
+                    raise ValueError("请指定归档操作和任务编号")
+                return self._send(srv.board.archive(args["id"], restore=args["restore"]))
             return self._send(srv.board.invoke(TOOL_PREFIX+path[5:], args))
         return self._send({"error": "没有这个接口"}, 404)
 

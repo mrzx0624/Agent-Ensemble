@@ -140,6 +140,8 @@ def event(t, a, action, **metadata):
         reply = a["sources"][-1]
     else:
         reply = a.get("reply_to", rev)
+    if "sources" in a or "reply_to" in a:
+        metadata["linked"] = True
     require(reply <= rev, "承接序号不存在")
     t["events"].append(dict(seq=rev+1, parent=reply, action=action, role=a.get("role", role),
                             agent=a["agent"], ref=a["ref"], note=a.get("note", t["check"]),
@@ -287,9 +289,51 @@ def read(db, task_id):
     return json.loads(row[0])
 
 
+def has_table(db, name):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+
+
+def visible_tasks(db, after=0, *, newest=False):
+    """兼容旧库。归档以整棵任务树为单位，原始记录仍可按编号追溯。"""
+    if not has_table(db, "tasks"):
+        return ()
+    query = "SELECT data FROM tasks WHERE id>?"
+    if has_table(db, "task_archive"):
+        query += " AND id NOT IN (SELECT task FROM task_archive)"
+    return db.execute(query+(" ORDER BY id DESC" if newest else " ORDER BY id LIMIT 20"), (after,))
+
+
 class Board:
     def __init__(self, path):
         self.path = path
+
+    def archive(self, task_id=None, *, restore=False):
+        require(type(restore) is bool, "恢复标记无效")
+        if task_id is None:
+            require(not restore, "恢复需要任务编号")
+            if not self.path.is_file():
+                return []
+            with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=ro", uri=True)) as db:
+                if not has_table(db, "task_archive"):
+                    return []
+                rows = db.execute("""SELECT t.id,t.data,a.at,COUNT(*) FROM task_archive a
+                    JOIN tasks t ON t.id=a.root GROUP BY a.root ORDER BY a.at DESC""")
+                return [dict(id=i, title=json.loads(d)["title"], at=at, count=n) for i,d,at,n in rows]
+        require(type(task_id) is int and 0 < task_id < 2**63 and self.path.is_file(), "任务编号无效")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            family = subtree(db, task_id) if has_table(db, "tasks") else []
+            require(family and not family[0]["parent"], "请指定顶层任务")
+            require(all(t["state"] == "done" for t in family), "仅可归档整组已验收任务")
+            db.execute("CREATE TABLE IF NOT EXISTS task_archive(task INTEGER PRIMARY KEY, root INTEGER, at TEXT)")
+            archived = db.execute("SELECT 1 FROM task_archive WHERE task=?", (task_id,)).fetchone()
+            require(bool(archived) == restore, "归档状态已变化，请刷新")
+            if restore:
+                db.execute("DELETE FROM task_archive WHERE root=?", (task_id,))
+            else:
+                at = datetime.now(timezone.utc).isoformat()
+                db.executemany("INSERT INTO task_archive VALUES(?,?,?)", ((t["id"],task_id,at) for t in family))
+            return dict(id=task_id, count=len(family), archived=not restore)
 
     def invoke(self, name, args, *, recover=False, contributor=False, independent=False, follow_notes=False,
                review_detail=None):
@@ -311,7 +355,7 @@ class Board:
             db.execute("BEGIN" if action == "list" else "BEGIN IMMEDIATE")
             if action == "list":
                 if "id" not in a:
-                    rows = db.execute("SELECT data FROM tasks WHERE id>? ORDER BY id LIMIT 20", (a.get("after", 0),))
+                    rows = visible_tasks(db, a.get("after", 0))
                     return {"tasks": [summary(json.loads(r[0])) for r in rows]}
                 t = read(db, a["id"])
                 start = a.get("after", max(0, len(t["events"])-8))

@@ -45,6 +45,52 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.step("finish", "lead"), "done")
         self.assertEqual([e["parent"] for e in self.board.export(1)], [0, 1, 1, 3, 4])
 
+    def test_archive_requires_complete_tree_and_restores_original_evidence(self):
+        self.assertEqual(self.board.archive(), [])
+        self.create()
+        self.step("claim")
+        child = self.create(parent=1)
+        self.step("claim", task=child, scope="other")
+        self.step("submit", task=child, artifact="one")
+        self.step("finish", "lead", task=child, artifact="one", delivery=3)
+        for invalid in [True, 0, 1, child, 999]:
+            with self.assertRaises(ValueError):
+                self.board.archive(invalid)
+        self.step("submit")
+        self.step("finish", "lead")
+        before = self.board.export(1)
+        self.assertEqual(self.board.archive(1)["count"], 2)
+        self.assertEqual(self.board.invoke("agent_ensemble_list", {}), {"tasks":[]})
+        self.assertEqual(self.detail(child)["artifact"], "one")
+        self.assertEqual(self.board.archive()[0]["count"], 2)
+        with self.assertRaises(ValueError):
+            self.board.archive(1)
+        self.assertEqual(self.create(), 3)
+        self.board.archive(1, restore=True)
+        self.assertEqual(self.board.export(1), before)
+        self.assertEqual(len(self.board.invoke("agent_ensemble_list", {})["tasks"]), 3)
+
+    def test_benchmark_matches_windows_and_avoids_false_savings(self):
+        from benchmark import compare
+        from practice import Practice
+        stats = Practice(self.board.path)
+        self.assertEqual(compare(self.board)["groups"], [])
+        for i, cost in enumerate([100, 100, 60, 50, None, 20], 1):
+            self.create(level=2)
+            self.step("claim", task=i)
+            self.step("submit", task=i)
+            self.step("approve", "check", task=i)
+            self.step("finish", "lead", task=i)
+            stats.store(i, "read-2", "分析", "codex", "", "fail" if i == 6 else "pass", cost, 1)
+            self.board.archive(i)
+            g = compare(self.board, 2)["groups"][0]
+            self.assertEqual(g["status"], {4:"lower_cost", 5:"unmetered", 6:"quality_drop"}.get(i, "insufficient"))
+            if i == 4:
+                self.assertEqual(g["recent"]["tokens_per_task"], 55)
+        self.assertIsNone(g["recent"]["tokens_per_task"])
+        with self.assertRaises(ValueError):
+            compare(self.board, 0)
+
     def test_display_names_preserve_history_and_session_identity(self):
         self.create(level=2)
         self.step("claim")

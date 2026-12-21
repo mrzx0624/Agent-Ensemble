@@ -13,7 +13,7 @@ const noop = ()=>{};
 const form = {elements, querySelector:()=>({})};
 const nodes = new Map();
 function node(id){
-  if(!nodes.has(id))nodes.set(id,{value:'',showModal:noop,classList:{toggle:noop,remove:noop},
+  if(!nodes.has(id))nodes.set(id,{value:'',showModal:noop,setAttribute:noop,querySelectorAll:()=>[],classList:{toggle:noop,remove:noop},
     querySelector:()=>form,insertAdjacentHTML(where,str){this.innerHTML+=str}});
   return nodes.get(id);
 }
@@ -55,4 +55,26 @@ assert.equal(entries.match(/id="record-/g).length,30);
 assert.match(entries,/record-200/);
 assert.doesNotMatch(entries,/<work>/);
 assert.match(run("orderNewest=false;timeline(current)"),/id="record-1"/);
-console.log('PASS console · state directory, budgets, search, timeline, escaping');
+assert.throws(()=>run("runCommand(current,project,{agent:'external',executor:'relative'})"),/绝对路径/);
+assert.throws(()=>run("runCommand(current,project,{agent:'external',executor:'/test',fallback:true})"),/备选/);
+assert.throws(()=>run("runCommand(current,project,{agent:'external',mode:'write',verify:'test'})"),/只读/);
+assert.match(run("runCommand(current,project,{agent:'external',executor:'/test path',tokens:'456'})"),/--executor '\/test path' --max-tokens 456$/);
+run(`tasks=[{id:1,attention:"claim"},{id:2,attention:"stop"},{id:3}];refreshInbox()`);
+assert.equal(run("pendingItems.map(t=>t.id).join(',')"),'2,1');
+assert.equal(node('inboxCount').textContent,'2');
+assert.match(context.document.title,/1 项需关注/);
+run(`modal.open=true;traceId=current.id;traceTab='graph';traceSeq=3;traceLimit=30;
+  current.events[2].sources=[1,2];current.events[3].parent=3;fillTrace(current)`);
+const graph=node('traceBody').innerHTML;
+assert.equal(graph.match(/明确引用/g).length,2);
+assert.match(graph,/记录顺序/);
+assert.doesNotMatch(graph,/<work>/);
+assert.equal(run('relation({parent:1,seq:2,linked:true})'),'明确引用');
+assert.equal(run('relation({delivery:2,seq:4})'),'核对交付');
+run(`traceTab='evidence';current.delivery=2;current.artifact='v';
+  for(const i of [1,2])Object.assign(current.events[i-1],{action:'submit',delivery:i,artifact:'v'});
+  fillTrace(current)`);
+assert.match(node('traceBody').innerHTML,/本版 · #2 · v/);
+assert.match(node('traceBody').innerHTML,/历史 · #1 · v/);
+assert.match(run("benchmarkBody({groups:[{kind:'read-0',recent:{tasks:1,first_pass:1},status:'unmetered'}]})"),/暂不比较/);
+console.log('PASS console · state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark');
