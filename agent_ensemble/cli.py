@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """在终端和多个 MCP 客户端之间共享任务、交接和复核记录。"""
 import argparse
-import hashlib
 import json
-import os
 from pathlib import Path
 import shlex
 import sqlite3
@@ -12,7 +10,7 @@ import zipfile
 
 sys.dont_write_bytecode = True
 import adapters
-from stdio_mcp import serve
+from stdio_mcp import database_path, serve
 from workflow import Board, SERVER_ID, TITLE, TOOL_PREFIX, TOOLS
 
 ENTRY = Path(sys.argv[0]).resolve()
@@ -28,21 +26,30 @@ def asset(name):
     return (SOURCE.parent / name).read_text(encoding="utf-8")
 
 
-def pack(target):
+def pack(target, *, mcp_only=False):
     if not SOURCE.is_dir():
         raise ValueError("请在源码目录打包")
-    with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.write(SOURCE/"cli.py", "__main__.py")
-        for filename in ("stdio_mcp.py", "adapters.py", "workflow.py", "service.py", "runner.py", "workspace.py",
-                         "progress.py", "practice.py"):
-            archive.write(SOURCE/filename, filename)
-        for filename in (PAGE, SKILL, "Agent开发工作流.md", "LICENSE", "万籁有声.svg",
-                         "agent_ensemble/console.html", "agent_ensemble/console.js"):
-            archive.write(SOURCE.parent/filename, filename)
+    # 轻量包直接使用同一套协议、状态机和权限检查，不打入执行器或 Web 资源。
+    files = {"__main__.py": SOURCE/("stdio_mcp.py" if mcp_only else "cli.py")}
+    modules = ["workflow.py", "progress.py"]
+    assets = [SKILL, "LICENSE"]
+    if not mcp_only:
+        modules += ["stdio_mcp.py", "adapters.py", "service.py", "runner.py", "workspace.py", "practice.py"]
+        assets += [PAGE, "Agent开发工作流.md", "万籁有声.svg", "agent_ensemble/console.html", "agent_ensemble/console.js"]
+    files.update((name, SOURCE/name) for name in modules)
+    files.update((name, SOURCE.parent/name) for name in assets)
+    contents = {name: path.read_bytes() for name, path in files.items()}
+    with zipfile.ZipFile(target, "x") as archive:
+        for name, data in contents.items():
+            # 固定 ZIP 条目的时间和权限，检出时间不会改变构建结果。
+            entry = zipfile.ZipInfo(name)
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, data, zipfile.ZIP_DEFLATED, compresslevel=9)
 
 
 def config(project, client):
-    args = ["-B", str(ENTRY), "--project", str(project), "mcp"]
+    args = ["-B", str(ENTRY), "--project", str(project), "mcp",
+            "--state-dir", str(database_path(project).parent.resolve())]
     server = dict(command=sys.executable, args=args)
     if client == "codex":
         return shlex.join(["codex", "mcp", "add", SERVER_ID, "--", sys.executable, *args])
@@ -52,17 +59,6 @@ def config(project, client):
     return {"mcpServers": {SERVER_ID: server}}
 
 
-def database_path(project):
-    key = hashlib.sha256(os.fsencode(project)).hexdigest()[:24] + ".sqlite3"
-    home = os.environ.get("AGENT_ENSEMBLE_HOME") or os.environ.get("WANLAI_HOME")
-    if home:
-        return Path(home).expanduser()/key
-    state = Path.home()/".local/state"
-    current, previous = state/SERVER_ID/key, state/"wanlai"/key
-    # 若项目已有旧库，继续读写同一份记录，不搬迁也不复制。
-    return previous if not current.exists() and previous.is_file() else current
-
-
 def cli():
     p = argparse.ArgumentParser(description=f"{TITLE}\n{__doc__}",
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -70,18 +66,21 @@ def cli():
     commands = p.add_subparsers(dest="cmd", required=True)
     import runner
     runner.options(commands.add_parser("run", help="显式在独立 Git 副本中调度本机 Agent，会调用模型"))
-    commands.add_parser("doctor", help="本地路径诊断，不调用模型")
+    commands.add_parser("doctor", help="检查项目基线与客户端环境，不登录或调用模型")
     commands.add_parser("insights", help="本项目按分工统计的验收、用量、方法试用与回退记录")
     for name, hint in [("start", "启动或复用项目后台"), ("serve", "前台运行实时控制台")]:
         srv = commands.add_parser(name, help=hint)
         srv.add_argument("--port", type=int, default=0, help="本机端口，默认自动选择")
     commands.add_parser("status", help="查看后台状态及私有控制台链接")
     commands.add_parser("stop", help="停止本项目后台").add_argument("--instance", help="只停止指定实例")
-    commands.add_parser("mcp", help="启动 stdio MCP 服务")
+    commands.add_parser("mcp", help="启动 stdio MCP 服务").add_argument(
+        "--state-dir", type=Path, help="固定任务库目录，避免不同启动环境连接到同号任务")
     commands.add_parser("skill", help="输出内置协作技能")
     commands.add_parser("ui", help="输出离线工作台 HTML")
     commands.add_parser("guide", help="输出操作手册")
-    commands.add_parser("pack", help="从源码打包").add_argument("path", type=Path)
+    package = commands.add_parser("pack", help="从源码打包")
+    package.add_argument("path", type=Path)
+    package.add_argument("--mcp-only", action="store_true", help="仅打包 MCP 工具，不含控制台和自主执行")
     commands.add_parser("config", help="输出客户端配置，不改设置").add_argument(
         "client", choices=["codex", "dsh", "generic"])
     for name, hint in [("create", "创建任务"), ("step", "推进任务")]:
@@ -103,7 +102,10 @@ def cli():
     project = a.project.expanduser().resolve(strict=existing)
     if existing and not project.is_dir():
         p.error("项目目录不存在")
-    board = Board(database_path(project))
+    store = database_path(project)
+    if a.cmd == "mcp" and a.state_dir is not None:
+        store = a.state_dir.expanduser().resolve()/store.name
+    board = Board(store)
     if a.cmd == "run":
         return runner.run(a, project, board)
     if a.cmd == "insights":
@@ -117,10 +119,12 @@ def cli():
     if a.cmd == "config":
         return config(project, a.client)
     if a.cmd == "doctor":
-        return dict(name=TITLE, project=str(project), store=str(board.path), agents=adapters.doctor(),
-                    tools=[tool["name"] for tool in TOOLS])
+        from service import diagnostics
+        agents = adapters.doctor()
+        return dict(name=TITLE, project=str(project), store=str(board.path), agents=agents,
+                    tools=[tool["name"] for tool in TOOLS], diagnostics=diagnostics(project, board.path, agents))
     if a.cmd == "pack":
-        return pack(a.path)
+        return pack(a.path, mcp_only=a.mcp_only)
     if a.cmd in ("ui", "skill", "guide"):
         return asset({"ui": PAGE, "skill": SKILL, "guide": "Agent开发工作流.md"}[a.cmd])
     if a.cmd == "ask":

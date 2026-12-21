@@ -1,12 +1,26 @@
 """同步 MCP stdio 服务。每行是一条 UTF-8 JSON-RPC 消息。"""
 
+import hashlib
 import json
+import os
 import sys
 from contextlib import redirect_stdout
+from pathlib import Path
 
 from workflow import SERVER_ID, TITLE, TOOL_PREFIX
 
 _VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+
+def database_path(project):
+    key = hashlib.sha256(os.fsencode(project)).hexdigest()[:24] + ".sqlite3"
+    home = os.environ.get("AGENT_ENSEMBLE_HOME") or os.environ.get("WANLAI_HOME")
+    if home:
+        return Path(home).expanduser()/key
+    state = Path.home()/".local/state"
+    current, previous = state/SERVER_ID/key, state/"wanlai"/key
+    # 若项目已有旧库，继续读写同一份记录，不搬迁也不复制。
+    return previous if not current.exists() and previous.is_file() else current
 
 
 def _json(value):
@@ -82,7 +96,7 @@ def serve(tools, invoke):
             result = {
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": SERVER_ID, "title": TITLE, "version": "1.5.0"},
+                "serverInfo": {"name": SERVER_ID, "title": TITLE, "version": "1.6.0"},
             }
         elif method not in ("tools/list", "tools/call"):
             return _error(rid, -32601, "未知方法")
@@ -121,3 +135,16 @@ def serve(tools, invoke):
         if response:
             sys.stdout.buffer.write((_json(response) + "\n").encode("utf-8"))
             sys.stdout.buffer.flush()
+
+
+if __name__ == "__main__":
+    import argparse
+    from workflow import Board, TOOLS
+
+    parser = argparse.ArgumentParser(description=f"{TITLE} · MCP 轻量版，仅提供本机协作工具")
+    parser.add_argument("--project", type=Path, default=Path.cwd())
+    parser.add_argument("command", choices=["mcp"])
+    project = parser.parse_args().project.expanduser().resolve()
+    if not project.is_dir():
+        parser.error("项目目录不存在")
+    serve(TOOLS, Board(database_path(project)).invoke)

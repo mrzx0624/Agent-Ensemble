@@ -35,8 +35,8 @@ cat > "$contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>AgentEnsemble</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.5.0</string>
-  <key>CFBundleVersion</key><string>1.5.0</string>
+  <key>CFBundleShortVersionString</key><string>1.6.0</string>
+  <key>CFBundleVersion</key><string>1.6.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSRequiresNativeExecution</key><true/>
   <key>NSHighResolutionCapable</key><true/>
@@ -46,7 +46,8 @@ PLIST
 plutil -lint "$contents/Info.plist"
 xcrun swift -module-cache-path "$cache" macos/Icon.swift 万籁有声.svg "$resources/AppIcon.icns"
 xcrun swiftc -module-cache-path "$cache" -swift-version 5 -target arm64-apple-macosx13.0 \
-  -O macos/main.swift -o "$binary"
+  -Osize -Xlinker -dead_strip macos/main.swift -o "$binary"
+xcrun strip -x "$binary"
 [[ "$(lipo -archs "$binary")" == arm64 ]]
 codesign --force --sign - "$work/万籁有声.app"
 codesign --verify --strict --verbose=2 "$work/万籁有声.app"

@@ -24,15 +24,18 @@ def _guard(fn):
     return call
 
 
-def _git(cwd, *args, data=None, output=subprocess.PIPE):
+def _git(cwd, *args, data=None, output=subprocess.PIPE, probe=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
                GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
                GIT_TERMINAL_PROMPT="0")
+    if probe is not None:
+        env.update(probe)
     cmd = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
            "-c", "core.logAllRefUpdates=false", "-c", "protocol.allow=never",
-           "-c", "protocol.file.allow=always", *args]
-    proc = subprocess.run(cmd, cwd=cwd, env=env, input=data, stdout=output, stderr=subprocess.DEVNULL, timeout=90)
+           "-c", "protocol.file.allow=always" if probe is None else "protocol.file.allow=never", *args]
+    proc = subprocess.run(cmd, cwd=cwd, env=env, input=data, stdout=output,
+                          stderr=subprocess.DEVNULL, timeout=90 if probe is None else 4)
     if proc.returncode and not (args[0] == "check-ignore" and proc.returncode == 1):
         raise ValueError(f"Git {args[0]} 失败，请检查仓库、提交或隔离目录")
     return proc.stdout
@@ -46,6 +49,57 @@ def _name(name):
         if not part or part.rstrip(" .") != part or part in _DENY or part.startswith("git~"):
             raise ValueError(f"受保护的配置或无效路径：{name}")
     return key
+
+
+def baseline(project, store):
+    """只读预检。仅向外返回固定提示，避免泄露文件名和命令输出。"""
+    if os.name != "posix":
+        return "自主执行需要 macOS 或 Linux"
+    # 切换 cwd 后，PATH 的空项或相对项可能指向项目自己的同名文件。
+    git = shutil.which("git", path=os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p)))
+    if not git:
+        return "请先安装 Git 2.29 或更高版本"
+    try:
+        if Path(git).is_relative_to(project) or Path(git).resolve().is_relative_to(project):
+            return "请使用项目目录之外的 Git"
+        probe = dict(PATH=os.path.dirname(git))
+        if not (project / ".git").exists():
+            return "请选择包含 .git 的仓库根目录"
+        if store.resolve().is_relative_to(project):
+            return "请将任务数据目录设在项目之外"
+        if Path(tempfile.gettempdir()).resolve().is_relative_to(project):
+            return "请将临时目录设在项目之外"
+        try:
+            meta = _git(project, "rev-parse", "--show-toplevel", "--git-path", "index",
+                        "--git-path", "objects", "--git-path", "info/exclude", "HEAD", probe=probe)
+        except ValueError:
+            return "请确认仓库可读，且已有至少一次提交"
+        top, index, objects, exclude, head = meta.decode().splitlines()
+        if Path(top).resolve() != project:
+            return "请选择 Git 仓库根目录"
+        # 禁用 hooks 仍不能阻止 git status 调用本地 clean/process 过滤器。
+        # 临时元数据只引用原索引和对象，不加载项目配置，不复制文件，不刷新索引。
+        with tempfile.TemporaryDirectory(prefix="ensemble-check-") as tmp:
+            _git(tmp, "init", "-q", "--template=", "--object-format="+("sha256" if len(head)==64 else "sha1"),
+                 probe=probe)
+            (Path(tmp)/".git/HEAD").write_text(head+"\n", encoding="ascii")
+            env = dict(probe, GIT_INDEX_FILE=str(project/index), GIT_OBJECT_DIRECTORY=str(project/objects),
+                       GIT_WORK_TREE=str(project))
+            for row in _git(tmp, "ls-files", "--stage", "-vz", probe=env).split(b"\0")[:-1]:
+                if not row.startswith(b"H "):
+                    return "请使用完整索引，先处理冲突、稀疏检出或跳过检查的文件"
+                if not row.startswith((b"H 100644 ", b"H 100755 ")):
+                    return "项目含软链接或子模块，请改用手动协作"
+                try:
+                    _name(row.split(b"\t", 1)[1].decode())
+                except ValueError:
+                    return "项目含受保护的配置或不支持的路径，请改用手动协作"
+            if _git(tmp, "-c", "core.excludesFile="+str(project/exclude), "status", "--porcelain",
+                    "-z", "--untracked-files=normal", "--ignore-submodules=dirty", probe=env):
+                return "请先处理暂存、未暂存或未跟踪的改动"
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        return "预检未完成，请检查 Git 版本、仓库权限或稍后重试"
+    return None
 
 
 def _scan(root):

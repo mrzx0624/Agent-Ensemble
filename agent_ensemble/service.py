@@ -18,6 +18,24 @@ from workflow import TOOL_PREFIX, display_events, read, summary
 from progress import resume_info
 
 
+def diagnostics(project, store, agents):
+    """按需检查当前进程的环境，不启动客户端，不回传路径、密钥或登录信息。"""
+    from workspace import baseline
+    problem = baseline(project, store)
+    codex, dsh = bool(agents["codex"]), bool(agents["dsh"])
+    key = bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
+    return dict(checks=[
+        dict(id="project", label="项目基线", ok=problem is None,
+             message=problem or "Git 根目录干净，未发现受限文件"),
+        dict(id="codex", label="Codex", ok=codex,
+             message="已找到客户端，登录状态未验证" if codex else "未找到 Codex，请检查安装位置或 PATH"),
+        dict(id="dsh", label="DSH", ok=dsh and key,
+             message="未找到 DSH，请检查安装位置或 PATH" if not dsh else
+                     "请在启动环境中设置 DEEPSEEK_API_KEY" if not key else
+                     "已找到客户端和环境变量，密钥有效性未验证")
+    ])
+
+
 def _encode(data):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
 
@@ -57,6 +75,8 @@ class ConsoleHTTP(ThreadingHTTPServer):
 
     def __init__(self, project, board, port, files):
         self.project, self.board, self.files = project, board, files
+        entry = Path(sys.argv[0]).resolve()
+        self.entry = str(entry) if (entry.name == "cli.py" or entry.suffix == ".pyz") and entry.is_file() else None
         self.instance = secrets.token_hex(12)
         self.token, self.control = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         self.stopping = threading.Event()
@@ -140,8 +160,13 @@ class Request(BaseHTTPRequestHandler):
         if get and path == "/api/insights":
             from practice import Practice
             return self._send(Practice(srv.board.path).summary())
+        if get and path == "/api/doctor":
+            import adapters
+            return self._send(diagnostics(srv.project, srv.board.path, adapters.doctor()))
         if get and path == "/api/state":
-            return self._send(dict(project=str(srv.project), instance=srv.instance, tasks=_snapshot(srv.board)))
+            return self._send(dict(project=str(srv.project), entry=srv.entry, instance=srv.instance,
+                                   storeDir=str(srv.board.path.parent.resolve()),
+                                   tasks=_snapshot(srv.board)))
         if get and path.startswith("/api/tasks/"):
             arg = path[len("/api/tasks/"):]
             if arg.isascii() and arg.isdigit() and len(arg) <= 18:

@@ -37,6 +37,7 @@ const examples=[
 const checks=['review','audit','accept','hold','stopping'];
 const modal=$('modal');
 let tasks=[],current=null,selected=null,project='',filter='all',loaded=false,requestSeq=0,toastTimer;
+let entryPath='',storeDir='',instance='',preferences={level:1,calls:''},visibleTasks=40,visibleEvents=30,exampleStep=0;
 let token=new URLSearchParams(location.hash.slice(1)).get('token'),signer='local';
 try{
   if(token)sessionStorage.setItem('session',token);
@@ -45,6 +46,7 @@ try{
 }catch{}
 if(location.hash)history.replaceState(null,'','/');
 $('signer').textContent=signer;
+$('hotkey').textContent=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘ K':'Ctrl K';
 function toast(text){
   $('message').textContent=text;$('message').hidden=false;clearTimeout(toastTimer);
   toastTimer=setTimeout(()=>$('message').hidden=true,3300);
@@ -75,30 +77,49 @@ async function api(name,data){
   return body;
 }
 function index(){
+  const focused=document.activeElement?.dataset||{};
   $('total').textContent=tasks.length;
-  const tabs=[['all','全部',()=>true],['live','未完成',t=>t.state!=='done'],['review','待检查',t=>checks.includes(t.state)],['done','已完成',t=>t.state==='done']];
-  $('tabs').innerHTML=tabs.map(([id,title])=>button('filter',title,filter===id?'current':'','','data-key="'+id+'" aria-pressed="'+(filter===id)+'"')).join('');
+  const pending=tasks.filter(t=>checks.includes(t.state)).length;
+  const tabs=[['all','全部',()=>true],['live','未完成',t=>t.state!=='done'],['review','待检查'+(pending?' <span class="countCheck">'+pending+'</span>':''),t=>checks.includes(t.state)],['done','已完成',t=>t.state==='done']];
+  const choices=tabs.map(([id,title])=>button('filter',title,filter===id?'current':'','','data-key="'+id+'" aria-pressed="'+(filter===id)+'"')).join('');
+  if($('tabs').innerHTML!==choices)$('tabs').innerHTML=choices;
   const needle=$('search').value.trim().toLowerCase();
-  const shown=tasks.filter(t=>tabs.find(x=>x[0]===filter)[2](t)&&('#'+t.id+' '+t.title+' '+(t.scope||'')+' '+levels[t.level]+' L'+t.level).toLowerCase().includes(needle));
-  $('taskList').innerHTML=shown.map(t=>`<button class="task ${t.id===selected?'active':''} ${t.parent?'child':''}" data-task="${t.id}" aria-current="${t.id===selected}">
+  const accept=tabs.find(x=>x[0]===filter)[2];
+  const shown=tasks.filter(t=>accept(t)&&(!needle||('#'+t.id+' '+t.title+' '+(t.scope||'')+' '+levels[t.level]+' L'+t.level+' '+stages[t.state]+' '+t.role+' '+t.actor+(t.high?' 高影响':'')).toLowerCase().includes(needle)));
+  const limit=visibleTasks;
+  const list=$('taskList');
+  list.innerHTML=shown.slice(0,limit).map(t=>`<button class="task ${t.id===selected?'active':''} ${t.parent?'child':''}" data-task="${t.id}" aria-current="${t.id===selected}">
     <span class="between"><span class="row small">#${t.id} · ${levelBadge(t.level)} ${t.high?'<span class="blocked">高影响</span>':''}</span>${time(t.updated,true)}</span>
     <strong>${esc(t.title)}</strong><span class="between">${badge(t.state)}<small class="clip" title="${esc(t.actor)}">${esc(t.role)}</small></span>
-  </button>`).join('')||`<div class="none"><p>${tasks.length?'没有符合条件的任务':'项目暂无任务'}</p>${tasks.length?button('clear','查看全部','link'):button('create','创建第一项任务','link','plus')}</div>`;
+  </button>`).join('')||`<div class="none"><p>没有符合条件的任务</p>${button('clear','查看全部','link')}</div>`;
+  if(shown.length>limit)list.insertAdjacentHTML('beforeend','<div class="more">'+button('moreTasks','显示更多 · 还有 '+(shown.length-limit)+' 项','link','','data-limit="'+limit+'"')+'</div>');
+  $('resultCount').textContent='符合条件的任务共 '+shown.length+' 项';
+  if(focused.task)list.querySelector('[data-task="'+focused.task+'"]')?.focus({preventScroll:true});
+  if(focused.key)$('tabs').querySelector('[data-key="'+focused.key+'"]')?.focus({preventScroll:true});
+}
+const tour=[
+  ['云舟 · 统筹','先约定什么算修好','重连时先收到 #41、#42，再收到 #42、#43。每个编号只显示一次。'],
+  ['行简 · 开发','把样例和改动一起交给评审','按事件编号去重，重放两次均显示 #41、#42、#43。已交付版本 v2。'],
+  ['明澈 · 评审','换一个例子，独立复验同一版','让 #42 和 #43 的内容相同。复验 v2，两个编号都保留下来，再交回云舟验收。']
+];
+function walk(i){
+  exampleStep=i;
+  document.querySelectorAll('[data-do="walk"]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.index)===i)));
+  $('walkthrough').innerHTML='<strong>'+tour[i][1]+'</strong>'+tour[i][2];
 }
 function welcome(){
   $('actions').hidden=true;
-  $('content').innerHTML=`<div class="blank">
-   <svg class="illustration" viewBox="0 0 340 128" aria-hidden="true">
-    <path d="M26 65h78c36 0 30-38 66-38h65M26 65h78c36 0 30 38 66 38h65M245 27c42 0 28 38 64 38m-64 38c42 0 28-38 64-38" fill="none" stroke="#c4b7dc" stroke-width="1.5" stroke-dasharray="4 4"/>
-    <path d="M28 65h280" stroke="#d7d0e6"/><circle cx="170" cy="65" r="46" fill="#f8f6fc" stroke="#ece6f6"/>
-    <circle cx="170" cy="65" r="33" fill="white" stroke="#d9d0eb"/>
-    <image href="/icon.svg" x="149" y="44" width="42" height="42"/>
-    <g fill="#f5f0fe" stroke="#ad9dca"><circle cx="43" cy="65" r="9"/><circle cx="238" cy="27" r="6"/><circle cx="238" cy="103" r="6"/></g>
-    <g fill="#846da9"><circle cx="43" cy="65" r="3"/><circle cx="104" cy="65" r="3"/><circle cx="296" cy="65" r="5"/></g>
-   </svg>
-   <h1>开始第一项协作</h1>
-   <p>写下目标和验收条件，交给 Agent 领取。<br>执行记录、交接与复核会在这里实时更新。</p>
-   <div class="group">${button('create','新建任务','primary','plus')}${button('help','接入 Agent','btn','plug')}</div></div>`;
+  if($('walkthrough'))return;
+  $('content').innerHTML=`<div class="intro">
+    <div class="small">${icon('folder')}<span class="clip">${esc($('projectName').textContent)}</span></div>
+    <h1>开始第一项协作</h1><p>先写下目标和验收条件。创建任务不会启动模型。</p>
+    <div class="group">${button('create','新建任务','primary','plus')}${button('setup','项目与接入','btn','plug')}</div>
+    <section class="case"><div class="between"><span class="tag">交接示例 · 只读预览</span>${button('template','用作模板','link','copy')}</div>
+    <h2>修复重连后的重复日志</h2>
+    <div class="switches" role="group" aria-label="查看各角色的交接示例">${tour.map(([role],i)=>button('walk',roleIcon(role)+role,'','','data-index="'+i+'"')).join('')}</div>
+    <p id="walkthrough" aria-live="polite"></p></section>
+  </div>`;
+  walk(exampleStep);
 }
 function progress(t){
   const route=[['ready','领取'],['active','执行']];
@@ -160,6 +181,16 @@ function showSessions(t){
         ${events.map(e=>button('locate',`<b>#${e.seq}</b><span class="clip">${esc(e.note)}</span>`,'link','','data-task-id="'+t.id+'" data-seq="'+e.seq+'"')).join('')}</section>`;
     }).join('')}`);
 }
+function nextHint(t,children){
+  if(t.state==='active'&&children.some(x=>x.state!=='done'))return '等待所有子任务验收后交付';
+  if(t.resumable)return '可从断点继续，已用额度累计';
+  return {ready:'领取后开始，或复制交接给同伴',hold:'请独立监督核对范围与授权',active:'交付时附版本和验证结果',stopping:'先确认停写，再交接范围',
+    review:'请未参与实现的会话复验',audit:'请独立监督核对本版证据',accept:'由原统筹会话验收'}[t.state]||'';
+}
+function timeline(t){
+  const rows=orderNewest?t.events.slice(-visibleEvents).reverse():t.events.slice(0,visibleEvents);
+  return rows.map(record).join('')+(rows.length<t.events.length?'<div class="more">'+button('moreEvents','显示更多 · 还有 '+(t.events.length-rows.length)+' 条','link')+'</div>':'');
+}
 function draw(t){
   const children=tasks.filter(x=>x.parent===t.id);
   const parent=tasks.find(x=>x.id===t.parent);
@@ -182,7 +213,7 @@ function draw(t){
   const footer=$('actions');
   footer.hidden=false;
   footer.innerHTML=`<div class="between">
-    <div class="small">${open?'当前署名 '+esc(signer):'已验收 · 记录只读'}</div>
+    <div class="mainHint">${open?'<strong>本机 · '+esc(signer)+'</strong>'+nextHint(t,children):'已验收 · 记录只读'}</div>
     <div class="group">
      ${open&&t.state!=='stopping'&&(!t.high||t.state==='active')?iconBtn('flag',t.high?'暂停执行并重新核验':'升级风险','flag'):''}
      ${open?step('note','btn','note'):''}
@@ -212,12 +243,16 @@ function draw(t){
    <div class="between"><div class="group"><h2>交接记录</h2><span class="total">${t.events.length}</span>
    ${button('sessions',participants+' 个会话','link','user')}</div>
    ${button('order',orderNewest?'最新在前':'最早在前','link')}</div>
-   <div class="timeline">${(orderNewest?[...t.events].reverse():t.events).map(record).join('')}</div></div>`;
+   <div class="timeline">${timeline(t)}</div></div>`;
 }
 let orderNewest=true,stream=null,retry,connected=false;
 const compact=()=>matchMedia('(max-width:720px)').matches;
 function updateSelection(){
-  $('main').classList.toggle('selected',!!selected);
+  const fresh=loaded&&!tasks.length;
+  $('main').classList.toggle('fresh',fresh);
+  $('main').classList.toggle('selected',fresh||!!selected);
+  $('new').hidden=fresh;
+  if(fresh)return;
   index();
 }
 async function sync(focus,seq){
@@ -230,20 +265,38 @@ async function sync(focus,seq){
   try{
     const s=await api('state');
     if(req!==requestSeq)return;
-    project=s.project;tasks=s.tasks;loaded=true;
+    const sameList=loaded&&project===s.project&&tasks.length===s.tasks.length&&
+      s.tasks.every((x,i)=>x.id===tasks[i].id&&x.rev===tasks[i].rev);
+    if(!loaded||project!==s.project||instance!==s.instance){
+      preferences={level:1,calls:''};
+      try{
+        const pref=JSON.parse(sessionStorage.getItem('preferences:'+s.instance));
+        if(pref&&Number.isInteger(pref.level)&&levels[pref.level]&&(pref.calls===''||/^(?:[1-9]|[12]\d|3[0-2])$/.test(pref.calls)))preferences=pref;
+      }catch{}
+    }
+    project=s.project;tasks=s.tasks;loaded=true;instance=s.instance;
+    entryPath=s.entry||'';storeDir=s.storeDir||'';
     const base=project.split(/[/\\]/).filter(Boolean).pop()||project;
     $('projectName').textContent=base;$('project').title=project;
     $('mobileProject').textContent=project;$('new').disabled=$('insights').disabled=false;
     if(!tasks.some(t=>t.id===selected))selected=null;
     if(!selected&&!compact()&&tasks.length)selected=tasks[0].id;
-    updateSelection();
+    if(!sameList||selected!==current?.id||focus)updateSelection();
     if(!selected){current=null;welcome();return}
     const t=await api('tasks/'+selected);
     if(req!==requestSeq)return;
     if(t.id!==selected)return;
     const different=current?.id!==t.id;
-    current=t;draw(t);
-    if(different)$('content').scrollTop=0;
+    if(different)visibleEvents=30;
+    if(different||!sameList||current.rev!==t.rev||current.resumable!==t.resumable||current.resume_tokens!==t.resume_tokens||current.resume_mode!==t.resume_mode){
+      const keep=[...document.querySelectorAll('details[open]')].filter(x=>x.closest('.record')).map(x=>x.closest('.record').id);
+      current=t;draw(t);
+      if(!different)for(const id of keep){const node=$(id)?.querySelector('details');if(node)node.open=true}
+    }
+    if(different){
+      $('content').scrollTop=0;
+      if(compact())$('mobileBack')?.focus({preventScroll:true});
+    }
     if(seq)jump(seq);
   }catch(e){
     if(req!==requestSeq)return;
@@ -255,9 +308,12 @@ async function sync(focus,seq){
 function locked(){
   clearTimeout(retry);stream?.abort();
   connected=false;loaded=false;tasks=[];current=null;selected=null;
-  $('main').classList.remove('selected');$('search').disabled=true;
+  requestSeq++;entryPath='';storeDir='';project='';instance='';
+  $('main').classList.remove('selected','fresh');$('search').disabled=true;
+  $('new').hidden=false;$('projectName').textContent='实时控制台';$('project').title='项目与接入';$('mobileProject').textContent='';
   connection('lost','需要链接');$('new').disabled=$('insights').disabled=true;
-  if($('insightBody'))modal.close();
+  if(modal.open)modal.close();
+  $('total').textContent='0';$('resultCount').textContent='';$('search').value='';
   $('content').innerHTML='<div class="blank"><h1>请从本机打开控制台</h1><p>使用 Mac 客户端重新连接，或在项目中运行以下命令，用返回的完整私有链接打开。</p><code class="helpCode">python3 agent-ensemble.pyz status</code></div>';
   $('taskList').innerHTML='<p class="none">请用 Mac 客户端重新连接，或在项目中运行 status 后打开完整私有链接。</p>';
   $('actions').hidden=true;$('tabs').innerHTML='';
@@ -265,7 +321,7 @@ function locked(){
 async function connect(){
   clearTimeout(retry);stream?.abort();
   if(!token)return locked();
-  if(!loaded||!connected)sync();
+  // 以事件流首个快照触发读取，避免首次打开时发起两轮相同请求。
   const controller=new AbortController();
   stream=controller;
   connection('','连接中');
@@ -281,9 +337,9 @@ async function connect(){
       if(part.done)break;
       pending+=decoder.decode(part.value,{stream:true});
       const blocks=pending.split('\n\n');pending=blocks.pop();
-      if(blocks.some(x=>x.startsWith('data:'))||!loaded)await sync();
+      if(blocks.some(x=>x.startsWith('data:'))||(!loaded&&blocks.length))await sync();
     }
-  }catch(e){if(controller.signal.aborted)return}
+  }catch(e){if(controller.signal.aborted)return;await sync()}
   if(!controller.signal.aborted){
     connected=false;connection('lost','重连中');
     retry=setTimeout(connect,2500);
@@ -307,7 +363,9 @@ function popup(title,fields,ok,submit){
       }
     }finally{send.disabled=false}
   };
+  modal.scrollTop=0;
   if(!modal.open)modal.showModal();
+  else (form.querySelector('[autofocus]')||form.querySelector('button'))?.focus();
 }
 function identity(){
   popup('本机署名',`<p>你在本页提交的操作记为 Local。使用你自己的固定署名，独立复核请交给实际参与的另一会话。</p>
@@ -316,11 +374,60 @@ function identity(){
       $('signer').textContent=signer;if(current)draw(current);
     });
 }
+function pythonCommand(){
+  return (storeDir?'AGENT_ENSEMBLE_HOME='+shellQuote(storeDir)+' ':'')+'python3 ';
+}
+function commandBase(mode,path){
+  const script=mode==='installed'&&entryPath?shellQuote(entryPath):mode==='source'?'-B agent_ensemble/cli.py':'agent-ensemble.pyz';
+  return pythonCommand()+script+' --project '+shellQuote(path);
+}
+function setup(){
+  if(!loaded)return help();
+  let base;
+  try{base=commandBase('installed',project)}catch{}
+  const snippet=(id,cmd)=>base?`<div class="codeRow"><code id="${id}" class="helpCode">${esc(cmd)}</code>${iconBtn('copyCode','复制命令','copy','data-code="'+id+'"')}</div>`:'<p>路径包含控制字符，请在终端手动核对。</p>';
+  popup('项目与接入',`<div class="between"><p class="body" id="projectPath">${esc(project)}</p>${iconBtn('copyCode','复制项目路径','copy','data-code="projectPath"')}</div>
+    <div class="between"><h3>自主执行检查</h3>${button('diagnose','重新检查','link','refresh')}</div>
+    <div id="diagnostics" class="previewList" role="status"></div>
+    <p>根据后台启动环境检查。手动协作不受影响，检查不会登录或调用模型。</p>
+    <details><summary>接入 Codex 或 DSH</summary>
+      <h3>Codex 原生插件</h3><p>解压插件包，进入含 install.py 的目录。核对绑定项目后运行，在新会话中启用插件。</p>
+      ${snippet('pluginCmd',base?pythonCommand()+'install.py install --project '+shellQuote(project):'')}
+      <h3>DSH</h3><p>生成本项目的 MCP 配置，再按客户端说明启用。生成配置不会修改设置。</p>
+      ${snippet('dshCmd',base+' config dsh')}
+      <h3>终端检查</h3><p>终端和桌面端的环境变量可能不同。可在运行模型前再检查一次。</p>
+      ${snippet('doctorCmd',base+' doctor')}
+    </details>
+    <details><summary>本页偏好</summary>
+      <div id="settings"><div class="row"><label class="grow">默认协作方式<select name="level">${levels.map((name,i)=>`<option value="${i}" ${i===preferences.level?'selected':''}>${name}</option>`).join('')}</select></label>
+      <label class="grow">调用上限<input name="calls" type="number" min="1" max="32" placeholder="默认 9 次" value="${esc(preferences.calls)}"></label></div>
+      <p>仅在当前标签页的本次项目连接中保留。新任务和执行命令会预填，续作沿用原上限。授权选项每次单独确认。</p>
+        <button type="submit" class="btn">保存偏好</button></div>
+    </details>`,'',async a=>{
+      const pref={level:Number(a.level),calls:a.calls?String(Number(a.calls)):''};
+      if(!Number.isInteger(pref.level)||!levels[pref.level]||pref.calls&&(!Number.isInteger(+pref.calls)||+pref.calls<1||+pref.calls>32))throw Error('调用上限请填写 1 到 32 的整数。');
+      preferences=pref;
+      try{sessionStorage.setItem('preferences:'+instance,JSON.stringify(pref));toast('已保存本页偏好')}catch{toast('已应用，刷新后恢复默认')}
+    });
+  diagnose();
+}
+async function diagnose(){
+  const target=$('diagnostics'),refresh=modal.querySelector('[data-do="diagnose"]');
+  if(!target||!refresh||refresh.disabled)return;
+  refresh.disabled=true;
+  target.innerHTML='<p class="more">正在检查本机环境…</p>';
+  try{
+    const data=await api('doctor');
+    if(!modal.open||!modal.contains(target))return;
+    target.innerHTML=data.checks.map(c=>`<div class="checkLine ${c.ok?'done':'warning'}"><i class="dot"></i><div><strong>${esc(c.label)}</strong><small>${c.ok?'已检查':'需处理'}</small><p>${esc(c.message)}</p></div></div>`).join('');
+  }catch(e){
+    if(e.status===401)return locked();
+    target.textContent='无法完成检查，请确认本机服务版本并重新检查。';
+  }finally{refresh.disabled=false}
+}
 function help(){
-  popup('项目与接入',`<p class="body">${esc(project)}</p>
-    <h3>Codex 原生插件</h3><p>安装 Agent Ensemble 插件时绑定上面的项目目录。新开会话，选择插件并请它查看当前任务。外部 Agent 需要自己连接相同的项目与任务库。</p>
-    <h3>命令行和 DSH</h3><p>在项目目录运行单文件包。下列命令只查询任务或生成配置。</p>
-    <div class="helpCode">python3 agent-ensemble.pyz list<br>python3 agent-ensemble.pyz config dsh</div>
+  popup('使用指南',`${loaded?'<p>点项目名称或「项目与接入」检查环境、复制配置命令或调整本页偏好。</p>'+button('setup','项目与接入','link','plug'):'<p>打开本机服务返回的完整私有链接。</p>'}
+    <h3>快速定位</h3><p>按 ⌘ K 或 Ctrl K 搜索任务。用上下方向键选择，按回车打开。点「待检查」集中查看需要监督、复核或验收的任务。</p>
     <h3>自主执行</h3><p>在待领取的普通主任务里点「自主执行」，核对命令后在本机终端运行。中断后如有可用进度，可从原步骤继续。高影响任务按人工监督流程推进。</p>
     <h3>如何选择协作方式</h3>${levels.map((name,i)=>`<p><strong>${name} · L${i}</strong>　${levelHints[i]}。</p>`).join('')}
     <h3>交接与复核</h3><p>点任务右上角「复制交接」，把指令发给负责的会话。通过 MCP 提交的进度会实时显示。高影响或累计退回两次会触发独立监督。</p>
@@ -373,13 +480,12 @@ function shellQuote(text){
 }
 function runCommand(t,path,options){
   if(!canRun(t)||!Number.isSafeInteger(t.id))throw Error('任务状态已更新，请重新选择。');
-  const entry=options.entry==='source'?'-B agent_ensemble/cli.py':'agent-ensemble.pyz';
   const agent=options.agent==='dsh'?'dsh':'codex';
   const resume=t.state==='review'||!!options.resume;
   if(resume&&(!t.resumable||!['read','write'].includes(t.resume_mode)))throw Error('没有可用的恢复记录，请刷新任务。');
   if(resume&&t.resume_tokens!=null&&usesDSH(options))throw Error(inheritedBudgetHint);
   if(options.tokens&&usesDSH(options))throw Error(dshBudgetHint);
-  let cmd=`python3 ${entry} --project ${shellQuote(path)} run ${t.id} --agent ${agent}`;
+  let cmd=commandBase(options.entry,path)+' run '+t.id+' --agent '+agent;
   if(resume)cmd+=' --resume';
   if((resume?t.resume_mode:options.mode)==='write'){
     if(agent!=='codex'||!t.level)throw Error('此组合只支持只读分析。');
@@ -411,7 +517,7 @@ function runDialog(){
     </div>
     <label id="verifyLabel" hidden>本机验证命令<input name="verify" autocomplete="off" maxlength="512" placeholder="例如 python3 -m unittest"></label>
     <p id="verifyHint" hidden>补丁须经独立复核。验证以本机权限运行候选代码，失败日志末尾可能发给模型。只用可信命令，不含凭据、管道或重定向。</p>
-    <label>运行入口<select name="entry"><option value="bundle">单文件包所在目录</option><option value="source">万籁有声源码根目录</option></select></label>
+    <label>运行入口<select name="entry">${entryPath?'<option value="installed">当前后台 · 任意目录</option>':''}<option value="bundle">单文件包所在目录</option><option value="source">万籁有声源码根目录</option></select></label>
     <details><summary>独立复核与调用预算</summary>
       <label>复核方式<select name="reviewer"><option value="">按任务要求，另开独立会话</option><option value="codex">指定 Codex 复核</option><option value="dsh">指定 DSH 复核</option></select></label>
       <label class="checkbox"><input name="fallback" type="checkbox">允许只读步骤和复核按历史选择另一客户端</label>
@@ -428,9 +534,14 @@ function runDialog(){
     });
   const form=modal.querySelector('form');
   const {agent,mode,verify,resume,tokens}=form.elements;
-  let original;
-  function preview(){
+  let original,wasContinuing,callsEdited=false;
+  function preview(event){
+    if(event?.target===form.elements.calls)callsEdited=true;
     const continuing=!!resume?.checked;
+    if(!callsEdited&&wasContinuing!==continuing){
+      form.elements.calls.value=continuing?'':preferences.calls;
+      wasContinuing=continuing;
+    }
     form.elements.calls.placeholder=continuing?'沿用原上限':'默认 9 次';
     if(continuing&&!original)original=[agent.value,mode.value];
     if(!continuing&&original){[agent.value,mode.value]=original;original=null}
@@ -471,13 +582,14 @@ function similarTitles(title){
     return {t,score};
   }).filter(x=>x.score>=.6).sort((a,b)=>b.score-a.score).slice(0,3).map(x=>x.t);
 }
-function create(parent){
+function create(parent,sample=false){
+  const level=sample?2:preferences.level;
   const principal={agent:'Local',ref:signer};
   popup(parent?'拆分任务':'新建任务',`<p>${parent?'上游 #'+parent.id+' · '+esc(parent.title):'云舟 · 统筹　'+esc(signer)}</p>
-    <label>任务名称<input autofocus name="title" required maxlength="56" placeholder="例如，${examples[1][0]}"></label>
+    <label>任务名称<input autofocus name="title" required maxlength="56" placeholder="例如，${examples[level][0]}"></label>
     <div id="similar" aria-live="polite" hidden></div>
-    ${levelPicker(1)}
-    <label>验收条件<textarea name="check" rows="3" maxlength="700" required placeholder="例如，${examples[1][1]}"></textarea></label>
+    ${levelPicker(level)}
+    <label>验收条件<textarea name="check" rows="3" maxlength="700" required placeholder="例如，${examples[level][1]}"></textarea></label>
     <label class="checkbox"><input type="checkbox" name="high" ${parent?.high?'checked disabled':''}>高影响 · 增加独立监督</label>
     <p>${parent?.high?'继承上游的高影响标记。':'涉及权限、生产数据或难以回退时勾选。'}开工和验收前都要核验。</p>`,
     '创建任务',async a=>{
@@ -485,6 +597,10 @@ function create(parent){
       $('search').value='';filter='all';await sync(result.id);toast('已创建任务 #'+result.id);
     });
   const form=modal.querySelector('form');
+  if(sample){
+    form.elements.title.value='修复重连后的重复日志';
+    form.elements.check.value='重放 #42、#43 后，依次显示 #41、#42、#43，每个编号只出现一次。\n编号不同、内容相同的日志都应保留。';
+  }
   form.onchange=e=>{
     if(e.target.name!=='level')return;
     const [title,check]=examples[e.target.value];
@@ -540,10 +656,30 @@ async function download(t){
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
 }
 function jump(seq){
+  if(!$('record-'+seq)&&current?.events.some(e=>e.seq===seq)){
+    visibleEvents=Math.max(visibleEvents,orderNewest?current.events.length-seq+1:seq);
+    $('content').querySelector('.timeline').innerHTML=timeline(current);
+  }
   const target=$('record-'+seq);
   target?.scrollIntoView({block:'center'});target?.focus({preventScroll:true});
 }
-$('search').oninput=index;
+$('search').oninput=()=>{visibleTasks=40;index()};
+document.addEventListener('keydown',e=>{
+  if(!loaded||modal.open||e.isComposing||e.altKey||e.shiftKey)return;
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&tasks.length){
+    e.preventDefault();if(compact()){selected=null;requestSeq++;updateSelection()}
+    $('search').focus();$('search').select();return;
+  }
+  if(e.ctrlKey||e.metaKey)return;
+  const item=e.target.closest('#taskList .task');
+  if(e.target===$('search')&&e.key==='ArrowDown'){
+    e.preventDefault();$('taskList').querySelector('.task')?.focus();
+  }else if(item&&['ArrowUp','ArrowDown'].includes(e.key)){
+    e.preventDefault();
+    if(e.key==='ArrowUp')(item.previousElementSibling||$('search')).focus();
+    else (item.nextElementSibling?.closest('.task')||item.nextElementSibling?.querySelector('button'))?.focus();
+  }
+});
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button');
   if(!b||b.disabled)return;
@@ -553,7 +689,16 @@ document.addEventListener('click',async e=>{
     if(d.ref)return copy(current.events[Number(d.ref)-1].ref);
     switch(d.do){
       case 'cancel':modal.close();break;
-      case 'filter':filter=d.key;index();break;
+      case 'filter':filter=d.key;visibleTasks=40;index();break;
+      case 'walk':walk(Number(d.index));break;
+      case 'template':create(null,true);break;
+      case 'moreTasks':visibleTasks=Number(d.limit)+40;index();$('taskList').querySelectorAll('.task')[Number(d.limit)]?.focus();break;
+      case 'moreEvents':{
+        const first=visibleEvents;
+        visibleEvents+=30;
+        $('content').querySelector('.timeline').innerHTML=timeline(current);
+        jump(orderNewest?current.events.length-first:first+1);break;
+      }
       case 'clear':filter='all';$('search').value='';index();break;
       case 'create':create();break;
       case 'existing':modal.close();$('search').value='';filter='all';await sync(Number(d.id));break;
@@ -562,6 +707,14 @@ document.addEventListener('click',async e=>{
       case 'split':create(current);break;
       case 'identity':identity();break;
       case 'help':help();break;
+      case 'setup':setup();break;
+      case 'diagnose':await diagnose();break;
+      case 'copyCode':{
+        const part=$(d.code);
+        try{await navigator.clipboard.writeText(part.textContent);$('error').textContent='';b.innerHTML=icon('check');b.setAttribute('aria-label','已复制')}
+        catch{const range=document.createRange();range.selectNodeContents(part);const s=getSelection();s.removeAllRanges();s.addRange(range);$('error').textContent='已选中内容，请按 ⌘ C 或 Ctrl C 复制。'}
+        break;
+      }
       case 'insights':await insights();break;
       case 'refresh':await sync();break;
       case 'reconnect':connect();break;
@@ -572,7 +725,7 @@ document.addEventListener('click',async e=>{
       case 'sessions':showSessions(current);break;
       case 'locate':modal.close();await sync(Number(d.taskId),Number(d.seq));break;
       case 'parent':await sync(current.parent,current.upstream);break;
-      case 'order':orderNewest=!orderNewest;draw(current);break;
+      case 'order':orderNewest=!orderNewest;visibleEvents=30;draw(current);$('content').querySelector('[data-do="order"]').focus({preventScroll:true});break;
       case 'export':await download(current);break;
       case 'back':selected=null;requestSeq++;updateSelection();break;
       case 'handoff':{

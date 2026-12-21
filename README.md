@@ -31,6 +31,15 @@
 
 ## 快速开始
 
+**从你常用的入口开始。** 下载后的文件各自独立。已有同项目后台时，先用旧版本停止服务，再切换版本。
+
+| 想做什么 | 选哪个入口 | 第一步 |
+| --- | --- | --- |
+| 看一次完整交接 | [离线演练](万籁有声.html) | 用浏览器打开，演练记录独立保存 |
+| 只在 Codex 里协作 | [MCP 轻量插件](#codex-原生插件) | 解压，绑定项目，开新会话 |
+| 在终端或浏览器管理任务 | 单文件包 `agent-ensemble.pyz` | 在包所在目录运行 `python3 agent-ensemble.pyz --project "/项目绝对路径" start` |
+| 在 Apple 芯片 Mac 上使用 | [macOS 客户端](#macos-客户端) | 解压应用，选择同一个项目目录 |
+
 只需 **Python 3.9+**。从源码启动 Web 控制台，无需模型密钥或第三方 Python 包。已有本地副本时，从仓库根目录运行最后两行即可。
 
 ```sh
@@ -42,7 +51,13 @@ python3 -B agent_ensemble/cli.py --project "$PROJECT" start
 
 默认用当前仓库体验。协作其他项目时，把 `PROJECT` 改为目标目录的绝对路径。打开输出中完整的 `url`，其中含临时凭据，请勿转发或粘贴进对话。
 
-单人体验可直接运行[终端演示](#验证与数据)。多会话协作分三步。
+**第一次打开**，先点云舟、行简、明澈查看同一个样例如何交接。点「用作模板」填入目标和验收条件，确认「创建任务」才会保存。也可直接运行[终端演示](#验证与数据)。
+
+- **检查接入**　在「项目与接入」查看 Git 基线、Codex 和 DSH 的本机状态，展开接入说明可复制命令。诊断不启动模型，不验证登录、密钥有效性或额度。手动协作不依赖这些检查。
+- **减少重复填写**　在「本页偏好」设置默认协作方式和调用上限，作用域为当前标签页的这次项目连接。不会保存写权限、备选客户端授权或验证命令。续作沿用原上限，手填更低值可以收紧预算。
+- **找任务和证据**　按 `⌘ K` 或 `Ctrl K` 搜索名称、编号、状态、协作方式或最近记录的角色，用上下键选择，回车打开。点「待检查」集中查看需核验或停写的任务。长列表分批展示，搜索覆盖全部任务，点击「承接」会定位到对应记录。
+
+多会话协作分三步。
 
 1. **新建任务**　输入「修复重连后的重复日志」，先查看是否已有相似任务。这次只改时间线，需要另一会话检查是否误删日志，在[协作方式](#如何分工)中选「独立复核」。验收条件可写成「先收到 #41、#42，再重放 #42、#43。最终按顺序各显示一次」。
 2. **交接**　点「复制交接」，把内容发给已接入同一项目的会话。负责实现的会话领取独占范围（如 `logs/timeline`），完成后点「交付」或通过 MCP 提交版本与验证结果。在「补充记录」里填入多个上游记录编号，可以同时引用实现与测试证据。
@@ -61,9 +76,11 @@ python3 -B agent_ensemble/cli.py --project "$PROJECT" start
 | `status` | 查看进程和私有链接。重启后要使用新链接 |
 | `stop` | 停止该项目的后台，保留任务。目录已改名时使用原绝对路径 |
 | `serve` | 前台运行，用 Ctrl+C 停止 |
-| `doctor` | 核对项目、数据库路径与客户端可执行文件，不检查登录状态 |
+| `doctor` | 检查项目、任务库位置和客户端环境。旧字段保留，新检查结果在 `diagnostics.checks` |
 
 后台仅监听 `127.0.0.1`。关闭页面、退出 Mac 应用或切换项目后，原后台继续运行。CLI 和 MCP 直接读写项目库，停服后仍可交接。若各端记录不一致，先核对本机用户、项目路径和 `AGENT_ENSEMBLE_HOME`。
+
+Web 检查以后台启动时的环境为准。更新 PATH 或环境变量后，请在对应终端运行 `doctor` 复查。Git 检查在临时目录隔离元数据，避免执行项目内的过滤器和钩子。特殊过滤器、稀疏检出或超时可能影响结果，实际执行仍按原有条件校验。控制台生成的命令会固定本机项目和任务库，复制前请核对路径，不要公开粘贴。
 
 </details>
 
@@ -147,10 +164,12 @@ python3 -B agent_ensemble/cli.py --project "/目标项目绝对路径" run 5 \
 
 ## Codex 原生插件
 
+**只用 Codex 时选轻量版。** 它保留协作技能、任务查询、创建和推进三个工具，以及相同的监督与复核规则。Web 后台和自主执行可以单独使用单文件包。需要插件目录内也有完整 CLI 时选完整版。两个版本共用插件名，任选其一，分开解压。切换版本后请新开会话。
+
 需要支持 `codex plugin` 的 Codex CLI，已用 0.179 在隔离配置中验证。**每个 Codex 用户配置同时绑定一个项目**，该配置下的其他会话也能访问它。在仓库根目录运行，把路径换成控制台使用的同一目录。
 
 ```sh
-python3 -B tools/codex_plugin.py install --project "/目标项目绝对路径"
+python3 -B tools/codex_plugin.py install --mcp-only --project "/目标项目绝对路径"
 codex plugin list --marketplace agent-ensemble-local
 ```
 
@@ -161,7 +180,7 @@ codex plugin list --marketplace agent-ensemble-local
 <details>
 <summary>ZIP 安装、换绑、升级和卸载</summary>
 
-- 解压[自行构建的插件包](#验证与数据) `agent-ensemble-codex.zip` 后进入 `agent-ensemble-codex`，执行 `python3 install.py install --project "/目标项目绝对路径"`。安装器会在当前 `CODEX_HOME` 注册本地市场，加载 `agent-ensemble:team-handoff` 技能与三个 MCP 工具。
+- 从源码安装完整版时省略 `--mcp-only`。解压[自行构建的插件包](#验证与数据) `agent-ensemble-codex-mcp.zip` 或 `agent-ensemble-codex.zip` 后进入 `agent-ensemble-codex`，执行 `python3 install.py install --project "/目标项目绝对路径"`。安装器会在当前 `CODEX_HOME` 注册本地市场，加载 `agent-ensemble:team-handoff` 技能与三个 MCP 工具。
 - 重复安装同一项目即可升级。切换项目需指定新目录并加 `--replace-project`，然后新开会话。Mac 端切换项目不会改变插件绑定。
 - 如果已有手动注册的同名服务，用 `codex mcp get agent-ensemble` 核对来源，避免重复注册。
 - 在源码目录执行 `python3 -B tools/codex_plugin.py uninstall` 可解除插件与市场注册，保留市场副本和项目数据。
@@ -230,9 +249,10 @@ python3 -B -m unittest discover -s agent_ensemble -v
 mkdir -p dist
 python3 -B agent_ensemble/cli.py pack dist/agent-ensemble.pyz
 python3 -B tools/codex_plugin.py build dist/agent-ensemble-codex.zip
+python3 -B tools/codex_plugin.py build --mcp-only dist/agent-ensemble-codex-mcp.zip
 ```
 
-打包目标文件须尚不存在。后台测试需要允许本机回环监听，否则会跳过。单文件包内置运行程序、控制台、离线演练、技能、手册和许可证。
+打包目标文件须尚不存在。后台测试需要允许本机回环监听，否则会跳过。单文件包内置运行程序、控制台、离线演练、技能、手册和许可证。安装 Node.js 后可另运行 `node agent_ensemble/test_console.cjs` 检查预算切换、任务库路径与长列表逻辑。运行应用本身无需 Node.js。
 
 </details>
 

@@ -146,7 +146,57 @@ textarea{resize:vertical;min-height:86px}
 .blank h1{font-size:23px}
 .blank p{line-height:1.85;max-width:370px}
 .blank .group{justify-content:center;gap:12px;margin-top:6px}
-.illustration{width:min(100%,340px);height:auto;margin-bottom:2px}
+main.fresh{display:flex;background:transparent;border:none;box-shadow:none}
+main.fresh aside{display:none}
+main.fresh article{display:flex;flex:1;background:transparent}
+.intro{margin:auto;width:min(100%,700px);padding:20px 0}
+.intro h1{font-size:clamp(24px,3vw,32px);letter-spacing:-.02em;margin:8px 0}
+.intro>p{font-size:15px;line-height:1.75}
+.intro>.group{margin:20px 0 30px;gap:12px}
+.intro .primary,.intro .btn{height:39px;padding:0 17px}
+.case{background:var(--paper);border:1px solid var(--line);border-radius:18px;box-shadow:0 6px 32px #30294006;padding:24px}
+.case .tag{color:var(--accent);font-size:12px}
+.case h2{margin:12px 0 18px;font-size:18px}
+.switches{display:flex;gap:12px}
+.switches button{flex:1;border:1px solid var(--line);padding:12px;border-radius:11px;justify-content:flex-start;gap:10px;font-weight:560}
+.switches button[aria-pressed=true]{border-color:#b2a1d1;color:var(--accent);background:#f7f5fc}
+.switches .avatar{width:32px;height:32px}
+#walkthrough{padding:16px 2px 0;line-height:1.8;min-height:67px}
+#walkthrough strong{display:block;color:var(--ink);margin-bottom:3px;font-weight:560}
+.intro .small{display:flex;align-items:center;gap:7px;color:var(--sub)}
+#content:has(.intro){display:flex;flex-direction:column}
+.search input{padding-right:45px}
+kbd{position:absolute;right:10px;top:8px;font:11px/19px system-ui,sans-serif;color:var(--sub);border:1px solid #dcdbe5;background:white;border-radius:5px;padding:0 4px}
+.search:focus-within kbd,.search:has(input:not(:placeholder-shown)) kbd{display:none}
+.search input:focus,.search input:not(:placeholder-shown){padding-right:10px}
+.sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+.countCheck{background:var(--tint);color:var(--accent);border-radius:6px;font-weight:600;padding:0 5px}
+.more{display:flex;justify-content:center;padding:14px 0}
+.previewList{border:1px solid var(--line);border-radius:11px;padding:0 14px;margin:12px 0}
+.checkLine{display:grid;grid-template-columns:12px minmax(0,1fr);gap:8px;padding:12px 0}
+.checkLine+.checkLine{border-top:1px solid var(--line)}
+.checkLine .dot{margin-top:7px}
+.checkLine strong{color:var(--ink);font-size:14px;font-weight:560}
+.checkLine small{margin-left:8px;color:inherit}
+.checkLine p{margin-top:3px;line-height:1.6}
+.codeRow{display:flex;align-items:flex-start;gap:6px;margin-top:10px}
+.codeRow code{flex:1;min-width:0}
+.codeRow button{flex:none}
+#settings{margin-top:10px;padding:0}
+#settings label{margin-top:8px}
+#settings .row{align-items:end}
+#settings button{margin-top:10px}
+#modal :is(input,textarea,select){scroll-margin:20px}
+.mainHint{font-size:12px;color:var(--sub);line-height:1.6;max-width:33ch}
+.mainHint strong{display:block;font-weight:550;color:var(--ink)}
+@media(max-width:650px){
+ .intro{padding:8px 0}.intro>p{font-size:14px}.case{padding:16px}.switches{gap:6px}
+ .switches button{flex-direction:column;gap:5px;font-size:12px;padding:9px 3px}
+ .switches .avatar{width:28px;height:28px}.intro>.group{margin:16px 0 22px}
+ .intro .primary,.intro .btn{font-size:13px;padding:0 12px}
+}
+@media(pointer:coarse){kbd{display:none}.search input{padding-right:12px}}
+@media(max-width:1100px){.mainHint{display:none}.tabs{justify-content:space-between;gap:5px}}
 dialog{width:min(480px,94vw);padding:24px;border:1px solid var(--line);border-radius:16px;box-shadow:0 18px 70px #24193f2b;color:var(--ink);max-height:92vh}
 dialog::backdrop{background:#27233840;backdrop-filter:blur(2px)}
 dialog h2{font-size:18px}
@@ -214,7 +264,7 @@ dialog p+p,#verifyHint{margin-top:6px}
 <!-- role-marks -->
 <header>
  <div class="brand"><img src="/icon.svg" alt=""><b>万籁有声<small lang="en">Agent Ensemble</small></b></div>
- <button id="project" class="project row" data-do="help" title="项目与接入"><span data-icon="folder"></span><span class="clip" id="projectName">实时控制台</span></button>
+ <button id="project" class="project row" data-do="setup" title="项目与接入"><span data-icon="folder"></span><span class="clip" id="projectName">实时控制台</span></button>
  <div class="grow"></div>
  <button id="connection" class="row" data-do="reconnect" title="重新连接" aria-live="polite"><i></i><span id="status">连接中</span></button>
  <button id="insights" class="icon" data-do="insights" title="协作成效" aria-label="协作成效" data-icon="chart" disabled></button>
@@ -226,11 +276,11 @@ dialog p+p,#verifyHint{margin-top:6px}
   <div class="sidebarHead">
    <div id="mobileProject" class="mobileProject clip" hidden></div>
    <div class="between"><div class="row"><h2>任务</h2><span class="total" id="total">0</span></div><button class="icon" data-do="refresh" aria-label="刷新" title="刷新" data-icon="refresh"></button></div>
-   <div class="search"><span data-icon="search"></span><input id="search" type="search" aria-label="查找任务" placeholder="搜索名称、编号或协作方式"></div>
+   <div class="search"><span data-icon="search"></span><input id="search" type="search" aria-label="查找任务" placeholder="名称、编号、状态或角色" aria-keyshortcuts="Control+k Meta+k"><kbd aria-hidden="true" id="hotkey">⌘ K</kbd></div>
    <div class="tabs" id="tabs"></div>
   </div>
-  <div id="taskList"></div>
-  <div class="between sideFoot"><button data-do="identity" title="本机署名"><span data-icon="user"></span><span class="clip" id="signer">本机</span></button><button data-do="help"><span data-icon="plug"></span>接入 Agent</button></div>
+  <div id="taskList"></div><span class="sr" id="resultCount" role="status"></span>
+  <div class="between sideFoot"><button data-do="identity" title="本机署名"><span data-icon="user"></span><span class="clip" id="signer">本机</span></button><button data-do="setup"><span data-icon="plug"></span>项目与接入</button></div>
  </aside>
  <article aria-label="任务详情">
   <div id="content"><div class="blank"><p>正在读取项目…</p></div></div>

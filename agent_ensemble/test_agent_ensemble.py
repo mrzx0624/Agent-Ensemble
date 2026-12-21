@@ -253,6 +253,64 @@ class WorkflowTest(unittest.TestCase):
             with patch.dict("os.environ", WANLAI_HOME="old", AGENT_ENSEMBLE_HOME="current"):
                 self.assertEqual(database_path(self.root), Path("current") / target.name)
 
+    def test_dsh_config_keeps_selected_store_when_client_environment_changes(self):
+        project = self.root.resolve()
+        cli = Path(__file__).with_name("cli.py")
+        with patch.dict("os.environ", AGENT_ENSEMBLE_HOME=str(project/"控制台's state")):
+            self.board = Board(database_path(project))
+            self.create(high=True)
+            cfg = json.loads(subprocess.check_output(
+                [sys.executable, "-B", cli, "--project", project, "config", "dsh"]))
+        server = cfg[0]["insert"][0]["config"]
+        with patch.dict("os.environ", AGENT_ENSEMBLE_HOME=str(project/"另一库")):
+            self.board = Board(database_path(project))
+            self.create(high=False)
+            requests = [
+                dict(id=1, method="initialize", params=dict(protocolVersion="2025-11-25", capabilities={},
+                     clientInfo={"name": "offline", "version": "1"})),
+                dict(method="notifications/initialized"),
+                dict(id=2, method="tools/call", params=dict(name="agent_ensemble_list", arguments=dict(id=1)))]
+            data = "".join(json.dumps(dict(req, jsonrpc="2.0"))+"\n" for req in requests)
+            reply = subprocess.check_output([server["command"], *server["args"]], input=data, text=True)
+            task = json.loads(json.loads(reply.splitlines()[-1])["result"]["content"][0]["text"])
+            self.assertEqual(task["state"], "hold")
+            self.assertEqual(self.detail()["state"], "ready")
+
+    def test_mcp_only_is_reproducible_and_shares_the_project_guards(self):
+        script = Path(__file__).resolve().parents[1] / "tools/codex_plugin.py"
+        first, second = self.root / "first.zip", self.root / "second.zip"
+        for path in (first, second):
+            subprocess.check_output([sys.executable, "-B", script, "build", "--mcp-only", path], cwd=self.root)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        with ZipFile(first) as bundle:
+            bundle.extractall(self.root)
+        server = self.root / "agent-ensemble-codex/plugins/agent-ensemble/agent-ensemble.pyz"
+        with ZipFile(server) as app:
+            self.assertNotIn("runner.py", app.namelist())
+            self.assertNotIn("service.py", app.namelist())
+            for file in ("workflow.py", "progress.py"):
+                self.assertEqual(app.read(file), Path(__file__).with_name(file).read_bytes())
+        with patch.dict("os.environ", AGENT_ENSEMBLE_HOME=str(self.root / "state")):
+            self.board = Board(database_path(self.root.resolve()))
+            task = self.create(high=True)
+            common = dict(id=task, rev=1, agent="Local", ref="other", note="检查高影响交接")
+            requests = [
+                dict(id=1, method="initialize", params=dict(protocolVersion="2025-11-25", capabilities={},
+                     clientInfo={"name": "offline", "version": "1"})),
+                dict(method="notifications/initialized"),
+                dict(id=2, method="tools/call", params=dict(name="agent_ensemble_step",
+                     arguments=dict(common, action="claim", scope="sample"))),
+                dict(id=3, method="tools/call", params=dict(name="agent_ensemble_step",
+                     arguments=dict(common, action="note")))]
+            data = "".join(json.dumps(dict(req, jsonrpc="2.0"))+"\n" for req in requests)
+            output = subprocess.check_output([sys.executable, "-B", server, "--project", self.root, "mcp"],
+                                             input=data, text=True, cwd=self.root)
+            _, claim, note = [json.loads(line)["result"] for line in output.splitlines()]
+            self.assertTrue(claim["isError"])
+            self.assertFalse(note["isError"])
+            self.assertEqual(self.detail(task)["events"][-1]["note"], common["note"])
+            self.assertEqual(self.detail(task)["state"], "hold")
+
     def test_plugin_bundle(self):
         archive = self.root / "plugin.zip"
         script = Path(__file__).resolve().parents[1] / "tools/codex_plugin.py"

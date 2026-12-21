@@ -24,7 +24,8 @@ class ServiceTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.env = dict(os.environ, HOME=str(self.root), AGENT_ENSEMBLE_HOME=str(self.root / "state"))
+        self.env = dict(os.environ, HOME=str(self.root), AGENT_ENSEMBLE_HOME=str(self.root / "state"),
+                        DEEPSEEK_API_KEY="private-fixture-value")
         self.first = self.start(self.root)
         self.url = urlsplit(self.first["url"])
         self.token = parse_qs(self.url.fragment)["token"][0]
@@ -80,6 +81,24 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.cli("status")["instance"], instance)
         self.assertFalse(self.cli("stop", "--instance", instance)["running"])
         self.assertFalse(self.cli("status")["running"])
+
+    def test_doctor_is_explicit_authenticated_and_redacted(self):
+        self.request("/api/doctor", status=401, Authorization="")
+        self.request("/api/doctor", status=403, Origin="https://example.invalid")
+        self.request("/api/doctor", {}, status=404)
+        state = json.load(self.request("/api/state"))
+        self.assertEqual(state["entry"], str(Path(__file__).resolve().with_name("cli.py")))
+        self.assertEqual(state["storeDir"], str((self.root / "state").resolve()))
+        self.assertNotIn("diagnostics", state)
+        result = json.load(self.request("/api/doctor"))
+        cli = self.cli("doctor")
+        self.assertTrue({"name","store","project","agents","tools"} <= cli.keys())
+        self.assertEqual(result, cli["diagnostics"])
+        self.assertEqual([c["id"] for c in result["checks"]], ["project", "codex", "dsh"])
+        self.assertFalse(result["checks"][0]["ok"])
+        self.assertNotIn(str(self.root), json.dumps(result))
+        self.assertNotIn("private-fixture-value", json.dumps(cli))
+        self.assertFalse(Path(cli["store"]).exists())
 
     def test_moved_project(self):
         old = self.root / "before"

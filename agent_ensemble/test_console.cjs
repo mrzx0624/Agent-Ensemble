@@ -1,0 +1,58 @@
+// 仅运行控制台逻辑，使用内存表单与任务数据。node agent_ensemble/test_console.cjs
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+
+const elements = {};
+for (const [name, value] of Object.entries({entry:'installed', agent:'codex', mode:'read', verify:'', calls:'', tokens:''}))
+  elements[name] = {value};
+elements.resume = {value:'on', checked:false};
+const noop = ()=>{};
+const form = {elements, querySelector:()=>({})};
+const nodes = new Map();
+function node(id){
+  if(!nodes.has(id))nodes.set(id,{value:'',showModal:noop,classList:{toggle:noop,remove:noop},
+    querySelector:()=>form,insertAdjacentHTML(where,str){this.innerHTML+=str}});
+  return nodes.get(id);
+}
+const context = vm.createContext({
+  document:{getElementById:node,querySelectorAll:()=>[],addEventListener:noop},
+  navigator:{platform:'MacIntel'},location:{hash:''},URLSearchParams,clearTimeout,matchMedia:()=>({addEventListener:noop}),
+  FormData:class {constructor({elements}){
+    return Object.entries(elements).filter(([,el])=>!el.disabled&&el.checked!==false).map(([k,v])=>[k,v.value]);
+  }}
+});
+const run=script=>vm.runInContext(script,context,{timeout:2000});
+run(fs.readFileSync(path.join(__dirname,'console.js'),'utf8'));
+run(`project="/workspace/演示";entryPath="/cli app/agent-ensemble.pyz";storeDir="/data/Team's";
+     preferences.calls="5";current={id:1,rev:3,state:"ready",level:2,resumable:true,resume_mode:"read"};runDialog();`);
+const preview=()=>node('runPreview').value;
+const input=(key,change)=>{Object.assign(elements[key],change);form.oninput({target:elements[key]})};
+assert.equal(preview(),String.raw`AGENT_ENSEMBLE_HOME='/data/Team'\''s' python3 '/cli app/agent-ensemble.pyz' --project '/workspace/演示' run 1 --agent codex --max-calls 5`);
+input('resume',{checked:true});
+assert.match(preview(),/ --resume$/);
+input('calls',{value:'2'});
+input('resume',{checked:false});
+assert.match(preview(),/ --max-calls 2$/);
+input('calls',{value:'3'});
+input('resume',{checked:true});
+assert.match(preview(),/ --resume --max-calls 3$/);
+input('tokens',{value:'4000'});
+input('agent',{value:'dsh'});
+assert.equal(preview(),'');
+assert.match(node('error').textContent,/DSH/);
+assert.throws(()=>run("shellQuote('坏路径\\n')"),/控制字符/);
+run(`tasks=Array.from({length:1000},(_,i)=>({id:i+1,level:2,title:"日志 "+i,role:"行简",updated:"2026-01-02",state:"review"}));index()`);
+assert.equal(node('taskList').innerHTML.match(/data-task=/g).length,40);
+node('search').value='#1000';
+run('index()');
+assert.match(node('taskList').innerHTML,/data-task="1000"/);
+run(`current.events=Array.from({length:200},(_,i)=>({seq:i+1,agent:"Local",ref:"test",role:"行简",note:"<work>",action:"note",at:"2026-01-02"}))`);
+const entries=run("timeline(current)");
+assert.equal(entries.match(/id="record-/g).length,30);
+assert.match(entries,/record-200/);
+assert.doesNotMatch(entries,/<work>/);
+assert.match(run("orderNewest=false;timeline(current)"),/id="record-1"/);
+console.log('PASS console · state directory, budgets, search, timeline, escaping');

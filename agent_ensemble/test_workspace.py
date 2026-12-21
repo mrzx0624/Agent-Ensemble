@@ -4,8 +4,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from workspace import Workspace
+from workspace import Workspace, baseline
 
 
 class WorkspaceTest(unittest.TestCase):
@@ -36,6 +37,49 @@ class WorkspaceTest(unittest.TestCase):
     def commit(self):
         self.git("add", "-A")
         self.git("commit", "-qm", "fixture")
+
+    def test_preflight_never_refreshes_the_index_or_runs_project_helpers(self):
+        (self.repo / ".gitattributes").write_text("code filter=sample\n")
+        self.commit()
+        marker = self.area / "unexpected"
+        self.git("config", "filter.sample.clean", f'touch "{marker}"; cat')
+        self.git("config", "core.fsmonitor", f'touch "{marker}"')
+        local = self.repo / "cache/git"
+        local.parent.mkdir()
+        local.write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+        local.chmod(0o700)
+        os.utime(self.repo / "code", (1, 1))
+        index = self.repo / ".git/index"
+        before = index.read_bytes(), index.stat().st_mtime_ns
+        with patch.dict(os.environ, PATH="cache"+os.pathsep+os.environ["PATH"]):
+            self.assertIsNone(baseline(self.repo, self.area))
+        self.assertFalse(marker.exists())
+        self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+        self.assertEqual(list(self.area.iterdir()), [])
+
+    def test_preflight_project_limits(self):
+        def check():
+            return baseline(self.repo, self.area)
+        self.assertIn("根目录", baseline(self.area, self.repo))
+        self.assertIn("项目之外", baseline(self.repo, self.repo / "state"))
+        (self.repo / ".git/info/exclude").parent.mkdir(exist_ok=True)
+        (self.repo / ".git/info/exclude").write_text("local\n")
+        (self.repo / "local").write_text("ignored")
+        self.assertIsNone(check())
+        (self.repo / "new").write_text("untracked")
+        self.assertIn("改动", check())
+        self.git("add", "new")
+        self.assertIn("改动", check())
+        self.commit()
+        (self.repo / "new").write_text("modified")
+        self.assertIn("改动", check())
+        (self.repo / ".env").write_text("private")
+        self.commit()
+        self.assertIn("受保护", check())
+        (self.repo / ".env").unlink()
+        (self.repo / "shortcut").symlink_to("code")
+        self.commit()
+        self.assertIn("软链接", check())
 
     def test_patch(self):
         (self.repo / "cache").mkdir()
@@ -160,6 +204,9 @@ class WorkspaceTest(unittest.TestCase):
         self.git("commit", "-qm", "submodule")
         with self.assertRaisesRegex(ValueError, "子模块"):
             Workspace(self.repo, self.area)
+        self.assertIn("子模块", baseline(self.repo, self.area))
+        self.git("rm", "--cached", "nested")
+        self.assertIn("改动", baseline(self.repo, self.area))
 
     def test_oversize(self):
         w = Workspace(self.repo, self.area)
