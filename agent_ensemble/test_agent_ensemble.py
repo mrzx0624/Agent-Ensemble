@@ -1,0 +1,151 @@
+"""离线回归。python3 -B -m unittest discover -s agent_ensemble"""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+from cli import database_path
+from workflow import Board
+
+
+class WorkflowTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.board = Board(self.root / "tasks.db")
+
+    def create(self, **kwargs):
+        return self.board.invoke("agent_ensemble_create", dict(
+            agent="Local", ref="lead", title="统一筛选", check="数量 0 和空筛选", **kwargs))["id"]
+
+    def detail(self, task=1):
+        return self.board.invoke("agent_ensemble_list", {"id": task})
+
+    def step(self, action, who="writer", task=1, recover=False, **more):
+        args = dict(id=task, action=action, agent="Local", ref=who, note="测试凭据")
+        args.update(more)
+        if "rev" not in args:
+            args["rev"] = self.detail(task)["rev"]
+        if action == "claim":
+            args.setdefault("scope", "orders")
+        return self.board.invoke("agent_ensemble_step", args, recover=recover)["state"]
+
+    def test_simple_and_branch(self):
+        self.create(level=0)
+        self.step("claim", "lead")
+        self.step("note", "peer", role="领域专家", reply_to=1)
+        self.assertEqual(self.step("submit", "lead"), "accept")
+        self.assertEqual(self.step("finish", "lead"), "done")
+        self.assertEqual([e["parent"] for e in self.board.export(1)], [0, 1, 1, 3, 4])
+
+    def test_version_and_scope(self):
+        self.create()
+        self.create()
+        def attempt(task):
+            try:
+                return self.step("claim", task=task, rev=1)
+            except ValueError:
+                return "busy"
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(attempt, (1, 2)))
+        self.assertCountEqual(results, ["active", "busy"])
+        task = results.index("active")+1
+        with self.assertRaisesRegex(ValueError, "版本"):
+            self.step("submit", task=task, rev=1)
+        with self.assertRaises(ValueError):
+            self.step("release", "lead", task)
+        self.step("release", "lead", task, recover=True)
+        self.step("claim", task=3-task)
+
+    def test_two_returns_and_separation(self):
+        self.create(level=2)
+        for _ in range(2):
+            self.step("claim")
+            self.step("submit")
+            with self.assertRaisesRegex(ValueError, "作者"):
+                self.step("approve")
+            self.step("reject", "reviewer")
+        self.assertEqual(self.detail()["state"], "hold")
+        for bad in ("writer", "reviewer", "lead"):
+            with self.assertRaises(ValueError):
+                self.step("inspect", bad)
+        self.step("inspect", "watch")
+        self.step("claim")
+        self.step("submit")
+        self.assertEqual(self.step("approve", "reviewer"), "audit")
+        with self.assertRaises(ValueError):
+            self.step("finish", "lead")
+        self.step("audit", "watch")
+        self.assertEqual(self.step("finish", "lead"), "done")
+
+    def test_descendants_and_supervision(self):
+        self.create(level=3)
+        self.step("claim", "lead", scope="integration")
+        child = self.create(parent=1)
+        self.step("claim", task=child)
+        with self.assertRaisesRegex(ValueError, "子任务"):
+            self.step("submit", "lead")
+        self.step("flag")
+        self.assertEqual(self.detail(child)["state"], "stopping")
+        self.step("release", task=child)
+        with self.assertRaisesRegex(ValueError, "上游"):
+            self.step("inspect", "watch", child)
+        self.step("release", "lead")
+        with self.assertRaises(ValueError):
+            self.step("inspect", "writer")
+        self.step("inspect", "watch")
+        self.step("inspect", "watch", child)
+        with self.assertRaises(ValueError):
+            self.step("claim", "watch", child)
+        self.assertEqual(self.board.export(1)[2]["parent"], 2)
+        self.assertEqual(self.board.export(child)[0]["parent"], 0)
+
+    def test_empty_and_invalid(self):
+        with self.assertRaises(ValueError):
+            self.create(parent=99)
+        self.assertEqual(self.board.invoke("agent_ensemble_list", {}), {"tasks": []})
+        for options in (dict(level=True), dict(high=1), dict(unknown=1)):
+            with self.assertRaises(ValueError):
+                self.create(**options)
+
+    def test_prior_project_keeps_its_history(self):
+        with patch("cli.Path.home", return_value=self.root), patch.dict("os.environ", {}, clear=True):
+            target = database_path(self.root)
+            self.assertEqual(target.parent.name, "agent-ensemble")
+            previous = target.parent.with_name("wanlai") / target.name
+            self.board = Board(previous)
+            self.create()
+            self.assertEqual(database_path(self.root), previous)
+            self.assertFalse(target.exists())
+            self.assertNotEqual(database_path(self.root / "other"), previous)
+            with patch.dict("os.environ", WANLAI_HOME="old", AGENT_ENSEMBLE_HOME="current"):
+                self.assertEqual(database_path(self.root), Path("current") / target.name)
+
+    def test_bundle(self):
+        package = self.root / "agent-ensemble.pyz"
+        command = [sys.executable, "-B"]
+        subprocess.run(command+[str(Path(__file__).with_name("cli.py")), "pack", str(package)], check=True)
+        for component in ("ui", "skill", "guide", "--help"):
+            output = subprocess.check_output(command+[str(package), component], text=True, cwd=self.root)
+            self.assertIn("万籁有声 · Agent Ensemble", output)
+            self.assertNotIn("wanlai", output.lower())
+        messages = [
+            dict(id=1, method="initialize", params=dict(protocolVersion="2025-11-25", capabilities={},
+                 clientInfo={"name": "offline", "version": "1"})),
+            dict(method="notifications/initialized"), dict(id=2, method="tools/list"),
+            dict(id=3, method="tools/call", params={"name": "agent_ensemble_list", "arguments": {}}),
+            dict(id=4, method="tools/call", params={"name": "wanlai_list", "arguments": {}})]
+        data = "".join(json.dumps(dict(obj, jsonrpc="2.0"))+"\n" for obj in messages)
+        result = subprocess.check_output(command+[str(package), "mcp"], input=data, text=True, cwd=self.root)
+        init, tools, reply, legacy = [json.loads(line)["result"] for line in result.splitlines()]
+        self.assertEqual(init["serverInfo"]["name"], "agent-ensemble")
+        self.assertEqual(init["serverInfo"]["title"], "万籁有声 · Agent Ensemble")
+        self.assertEqual([t["name"] for t in tools["tools"]],
+                         ["agent_ensemble_list", "agent_ensemble_create", "agent_ensemble_step"])
+        self.assertEqual(legacy, reply)
+        self.assertEqual(json.loads(reply["content"][0]["text"]), {"tasks": []})

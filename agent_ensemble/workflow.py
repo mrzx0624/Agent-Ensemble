@@ -1,0 +1,262 @@
+"""在事务内检查任务版本、会话分工和验收条件。"""
+import json
+import re
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+
+TITLE = "万籁有声 · Agent Ensemble"
+SERVER_ID = "agent-ensemble"
+TOOL_PREFIX = SERVER_ID.replace("-", "_") + "_"
+
+ACTIONS = {
+    "create": ("建单", "负责人"), "claim": ("领取", "开发者"),
+    "release": ("停写交接", "开发者"), "submit": ("交付", "开发者"),
+    "approve": ("复核通过", "评审人"), "reject": ("退回", "评审人"),
+    "inspect": ("开工核验", "监督员"), "audit": ("终验核验", "监督员"),
+    "finish": ("验收", "负责人"), "note": ("交接", "协作者"), "flag": ("升级风险", "协作者"),
+}
+NEXT = {"hold": ["inspect"], "ready": ["claim"], "active": ["submit", "release"],
+        "review": ["approve", "reject"], "audit": ["audit", "reject"],
+        "accept": ["finish", "reject"], "stopping": ["release"], "done": []}
+
+
+def string(n, desc=""):
+    return dict(type="string", minLength=1, maxLength=n, description=desc)
+
+
+def integer(minimum=1, **more):
+    return dict(type="integer", minimum=minimum, **more)
+
+
+def tool(name, desc, required, **fields):
+    return dict(name=TOOL_PREFIX + name, description=desc, inputSchema=dict(
+        type="object", properties=fields, required=required, additionalProperties=False))
+
+
+ACTOR = dict(agent=string(24, "Codex、DSH 或其他客户端名"),
+             ref=string(180, "真实会话 ID，Codex 用 UUID。人工操作用 Local 和本地署名。"))
+TOOLS = [
+    tool("list", "每次列 20 个任务，after 为上一页末尾 ID。传 id 查详情和最近 8 条交接，after 改为交接序号。", [],
+         id=integer(), after=integer(0)),
+    tool("create", "负责人建单。L0 研究、L1 局部、L2 独立复核、L3 跨模块。高影响用 high。",
+         ["title", "check", "agent", "ref"], **ACTOR,
+         title=string(56), check=string(700, "范围、成功条件、禁区"), level=integer(0, maximum=3),
+         high=dict(type="boolean"), parent=integer(description="实施中父任务 ID，子任务独立验收")),
+    tool("step", "按最新 rev 推进。claim 领工，release 停写，submit 交付，approve 非作者复验，reject 退回，"
+         "inspect/audit 独立监督，finish 负责人终验，note 直接交接，flag 升级风险。仅登记可见依据。",
+         ["id", "rev", "action", "agent", "ref", "note"], **ACTOR, id=integer(), rev=integer(),
+         action=dict(type="string", enum=list(ACTIONS)[1:]), note=string(700, "版本、证据和下一步"),
+         reply_to=integer(description="note 可指定承接的事件序号"), role=string(24, "note 的角色"),
+         scope=string(140, "claim 独占的逻辑范围名，跨任务同名互斥，L0 除外")),
+]
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def validate(name, args):
+    spec = next((t["inputSchema"] for t in TOOLS if t["name"] == name), None)
+    require(spec and isinstance(args, dict), "未知工具或无效参数")
+    require(not (args.keys() - spec["properties"].keys()), "有不支持的参数")
+    for key in spec["required"]:
+        require(key in args, "缺少 " + key)
+    data = args.copy()
+    for key, value in args.items():
+        s = spec["properties"][key]
+        if s["type"] == "integer":
+            ok = type(value) is int and s["minimum"] <= value <= s.get("maximum", 2**63-1)
+        elif s["type"] == "boolean":
+            ok = type(value) is bool
+        else:
+            ok = (isinstance(value, str) and value.strip() and "\0" not in value and
+                  (value in s["enum"] if "enum" in s else len(value.encode("utf-16-le")) <= 2*s["maxLength"]))
+            if ok:
+                data[key] = value.strip()
+        require(ok, key + " 无效或过长")
+    if "agent" in data:
+        key = data["agent"].casefold()
+        data["agent"] = {"codex": "Codex", "dsh": "DSH"}.get(key, data["agent"])
+        pattern = r"[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}" if key == "codex" else r"[-A-Za-z0-9_.@+~]{1,180}"
+        require(re.fullmatch(pattern, data["ref"], re.ASCII), "请使用真实会话 ID，Codex 需 UUID")
+    return data
+
+
+def event(t, a, action):
+    _, role = ACTIONS[action]
+    if t["level"] == 0 and role == "开发者":
+        role = "分析师"
+    rev = len(t["events"])
+    reply = a.get("reply_to", rev)
+    require(reply <= rev, "承接序号不存在")
+    t["events"].append(dict(seq=rev+1, parent=reply, action=action, role=a.get("role", role),
+                            agent=a["agent"], ref=a["ref"], note=a.get("note", t["check"]),
+                            at=datetime.now(timezone.utc).isoformat(timespec="microseconds")))
+
+
+def subtree(db, task_id):
+    rows = db.execute("""WITH RECURSIVE tree(id) AS (
+        SELECT ? UNION ALL SELECT tasks.id FROM tasks JOIN tree ON tasks.parent=tree.id)
+        SELECT data FROM tasks JOIN tree USING(id) ORDER BY id""", (task_id,))
+    return [json.loads(row[0]) for row in rows]
+
+
+def save(db, t):
+    db.execute("UPDATE tasks SET parent=?,state=?,scope=?,data=? WHERE id=?",
+               (t["parent"], t["state"], t["scope"], json.dumps(t, ensure_ascii=False), t["id"]))
+
+
+def change(t, a, db, recover=False):
+    state, action = t["state"], a["action"]
+    actor = [a["agent"].casefold(), a["ref"].casefold()]
+    require(a["rev"] == len(t["events"]), f"版本已变，请先刷新 {TOOL_PREFIX}list")
+    require(state != "done" and action in NEXT[state]+["note", "flag"], "当前状态不能执行此操作")
+    require(action == "note" or not {"role", "reply_to"}.intersection(a), "仅 note 可设置角色和上游")
+    require(action == "claim" or "scope" not in a, "仅 claim 可设置独占范围")
+    if action in ("inspect", "audit", "approve", "reject", "claim"):
+        family = subtree(db, t["root"])
+        if action == "inspect":
+            by_id = {m["id"]: m for m in family}
+            parent = t["parent"]
+            while parent:
+                require(by_id[parent]["state"] not in ("hold", "stopping"), "上游任务须先停写并完成开工核验")
+                parent = by_id[parent]["parent"]
+        if action not in ("inspect", "audit"):
+            require(all(actor not in m["supervisors"] for m in family), "监督员不能兼任任务树中的执行或评审")
+    if action in ("inspect", "audit"):
+        require(all(actor not in [m["lead"]]+m["authors"]+m["reviewers"] for m in family),
+                "监督员须独立于任务树中的负责人、作者和评审人")
+        if actor not in t["supervisors"]:
+            t["supervisors"].append(actor)
+        t["state"] = "ready" if action == "inspect" else "accept"
+    elif action == "claim":
+        if t["level"]:
+            scope = a.get("scope", "").casefold()
+            require(scope, "请用 scope 指定独占范围名")
+            require(not db.execute("SELECT 1 FROM tasks WHERE scope=?", (scope,)).fetchone(), "范围已被领取")
+            t["scope"] = scope
+        if actor not in t["authors"]:
+            t["authors"].append(actor)
+        t.update(owner=actor, state="active")
+    elif action in ("submit", "release"):
+        if recover:
+            require(actor == t["lead"] and action == "release", "仅负责人可依据外部停写证据收回范围")
+            a = dict(a, role="负责人", note="已确认终止并收回权限 · "+a["note"])
+        else:
+            require(actor == t["owner"], "只能由当前执行会话交付或确认停写")
+        if action == "submit":
+            require(not db.execute("SELECT 1 FROM tasks WHERE parent=? AND state!='done'", (t["id"],)).fetchone(),
+                    "请先验收子任务")
+            state = "review" if t["level"] >= 2 or t["high"] or t["returns"] else "accept"
+        else:
+            state = "hold" if t["high"] else "ready"
+        t.update(owner=None, scope=None, state=state)
+    elif action in ("approve", "reject"):
+        if action == "approve" or actor != t["lead"]:
+            require(all(actor not in m["authors"] for m in subtree(db, t["id"])), "不可由作者复核")
+            if actor not in t["reviewers"]:
+                t["reviewers"].append(actor)
+        if action == "reject":
+            t["returns"] += 1
+            t["high"] |= t["returns"] >= 2
+            t["state"] = "hold" if t["high"] else "ready"
+        else:
+            t["state"] = "audit" if t["high"] else "accept"
+    elif action == "flag":
+        # 保留原占用，必须等在任会话明确停写。
+        t.update(high=True, state="stopping" if t["owner"] else "hold")
+        for child in subtree(db, t["id"])[1:]:
+            if child["state"] != "done":
+                child.update(high=True, state="stopping" if child["owner"] else "hold")
+                event(child, dict(a, note=f"上游 #{t['id']} 升级风险 · "+a["note"]), "flag")
+                save(db, child)
+    elif action == "finish":
+        require(actor == t["lead"], "由原负责人终验")
+        t["state"] = "done"
+    event(t, a, action)
+
+
+def summary(t):
+    out = {k: t[k] for k in ("id", "title", "parent", "state", "level", "high", "returns", "scope", "owner")}
+    return dict(out, rev=len(t["events"]), next=NEXT[t["state"]])
+
+
+def read(db, task_id):
+    row = db.execute("SELECT data FROM tasks WHERE id=?", (task_id,)).fetchone()
+    require(row, "任务不存在")
+    return json.loads(row[0])
+
+
+class Board:
+    def __init__(self, path):
+        self.path = path
+
+    def invoke(self, name, args, *, recover=False):
+        a = validate(name, args)
+        action = name.removeprefix(TOOL_PREFIX)
+        require(not recover or a.get("action") == "release", "恢复操作只接受 release")
+        if not self.path.exists():
+            if action == "list" and "id" not in a:
+                return {"tasks": []}
+            require(action == "create", "任务不存在")
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            if action == "create":
+                db.execute("CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, parent INTEGER, "
+                           "state TEXT, scope TEXT UNIQUE, data TEXT)")
+            db.execute("BEGIN" if action == "list" else "BEGIN IMMEDIATE")
+            if action == "list":
+                if "id" not in a:
+                    rows = db.execute("SELECT data FROM tasks WHERE id>? ORDER BY id LIMIT 20", (a.get("after", 0),))
+                    return {"tasks": [summary(json.loads(r[0])) for r in rows]}
+                t = read(db, a["id"])
+                start = a.get("after", max(0, len(t["events"])-8))
+                children = db.execute("SELECT id,state FROM tasks WHERE parent=?", (t["id"],))
+                return dict(summary(t), check=t["check"], lead=t["lead"], children=dict(children),
+                            events=t["events"][start:start+8])
+            if action == "create":
+                high = a.get("high", False)
+                lead = [a["agent"].casefold(), a["ref"].casefold()]
+                if "parent" in a:
+                    parent = read(db, a["parent"])
+                    require(parent["state"] == "active" and lead in (parent["lead"], parent["owner"]),
+                            "只能由实施中的父任务负责人或执行者拆分")
+                    high |= parent["high"]
+                task_id = db.execute("INSERT INTO tasks DEFAULT VALUES").lastrowid
+                t = dict(id=task_id, parent=a.get("parent"), root=parent["root"] if "parent" in a else task_id,
+                         upstream=len(parent["events"]) if "parent" in a else 0,
+                         lead=lead, title=a["title"], check=a["check"],
+                         level=a.get("level", 1), high=high, state="hold" if high else "ready", returns=0,
+                         owner=None, scope=None, authors=[], reviewers=[], supervisors=[], events=[])
+                event(t, a, "create")
+            else:
+                t = read(db, a["id"])
+                change(t, a, db, recover)
+            save(db, t)
+            return summary(t)
+
+    def export(self, task_id):
+        require(self.path.is_file(), "任务不存在")
+        with closing(sqlite3.connect(self.path)) as db:
+            tasks = subtree(db, task_id)
+        require(tasks, "任务不存在")
+        events = [(t, e) for t in tasks for e in t["events"]]
+        # 时钟回拨时仍确保同任务前序及父任务排在前面。
+        times = {}
+        for t, e in events:
+            previous = (t["id"], e["seq"]-1) if e["seq"] > 1 else (t["parent"], t["upstream"])
+            times[t["id"], e["seq"]] = max(e["at"], times.get(previous, ""))
+        ordered = sorted(events, key=lambda pair: times[pair[0]["id"], pair[1]["seq"]])
+        rows, ids = [], {}
+        for t, e in ordered:
+            item = {key: e[key] for key in ("agent", "ref", "parent", "role", "note")}
+            if e["parent"]:
+                item["parent"] = ids[t["id"], e["parent"]]
+            elif t["id"] != task_id:
+                item["parent"] = ids[t["parent"], t["upstream"]]
+            ids[t["id"], e["seq"]] = len(rows)+1
+            item["title"] = ACTIONS[e["action"]][0] + " · " + t["title"]
+            rows.append(item)
+        return rows

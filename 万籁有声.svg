@@ -1,0 +1,7 @@
+<svg width="64" height="64" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" fill="none" role="img" aria-labelledby="title">
+  <title id="title">万籁有声 · Agent Ensemble</title>
+   <path fill="#A596C5" d="M1 24a4 4 0 0 1 8 0v9l-4 8-4-8zm54 0a4 4 0 0 1 8 0v9l-4 8-4-8z"/>
+   <path fill="#78669F" d="M13.5 16a4.5 4.5 0 0 1 9 0v23L18 50l-4.5-11zm28 0a4.5 4.5 0 0 1 9 0v23L46 50l-4.5-11z"/>
+   <path fill="#493B70" d="M27 8a5 5 0 0 1 10 0v38l-5 15-5-15z"/>
+   <path fill="#25183D" opacity=".19" d="M5 41v-9l4-3v4zm13 9V37l4.5-3v5zm14 11V43l5-3v6zm14-11V37l4.5-3v5zm13-9v-9l4-3v4z"/>
+  </svg>

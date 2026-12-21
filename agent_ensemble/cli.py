@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""在终端和多个 MCP 客户端之间共享任务、交接和复核记录。"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import sqlite3
+import sys
+import zipfile
+
+sys.dont_write_bytecode = True
+import adapters
+from stdio_mcp import serve
+from workflow import Board, SERVER_ID, TITLE, TOOL_PREFIX, TOOLS
+
+ENTRY = Path(sys.argv[0]).resolve()
+SOURCE = Path(__file__).resolve().parent
+PAGE = "万籁有声.html"
+SKILL = ".agents/skills/agent-ensemble/SKILL.md"
+
+
+def asset(name):
+    if zipfile.is_zipfile(ENTRY):
+        with zipfile.ZipFile(ENTRY) as archive:
+            return archive.read(name).decode("utf-8")
+    return (SOURCE.parent / name).read_text(encoding="utf-8")
+
+
+def pack(target):
+    if not SOURCE.is_dir():
+        raise ValueError("请在源码目录打包")
+    with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.write(SOURCE/"cli.py", "__main__.py")
+        for filename in ("stdio_mcp.py", "adapters.py", "workflow.py"):
+            archive.write(SOURCE/filename, filename)
+        for filename in (PAGE, SKILL, "Agent开发工作流.md", "LICENSE"):
+            archive.write(SOURCE.parent/filename, filename)
+
+
+def config(project, client):
+    args = ["-B", str(ENTRY), "--project", str(project), "mcp"]
+    server = dict(command=sys.executable, args=args)
+    if client == "codex":
+        return shlex.join(["codex", "mcp", "add", SERVER_ID, "--", sys.executable, *args])
+    if client == "dsh":
+        return [{"insert": [dict(id="mcp-"+SERVER_ID, name="@deepseek-ai/dsh-mcp-client",
+                                 config=dict(serverName=SERVER_ID, transport="stdio", **server))]}]
+    return {"mcpServers": {SERVER_ID: server}}
+
+
+def database_path(project):
+    key = hashlib.sha256(os.fsencode(project)).hexdigest()[:24] + ".sqlite3"
+    home = os.environ.get("AGENT_ENSEMBLE_HOME") or os.environ.get("WANLAI_HOME")
+    if home:
+        return Path(home).expanduser()/key
+    state = Path.home()/".local/state"
+    current, previous = state/SERVER_ID/key, state/"wanlai"/key
+    # 若项目已有旧库，继续读写同一份记录，不搬迁也不复制。
+    return previous if not current.exists() and previous.is_file() else current
+
+
+def cli():
+    p = argparse.ArgumentParser(description=f"{TITLE}\n{__doc__}",
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--project", type=Path, default=Path.cwd(), help="绑定项目目录，默认为当前目录")
+    commands = p.add_subparsers(dest="cmd", required=True)
+    commands.add_parser("doctor", help="本地路径诊断，不调用模型")
+    commands.add_parser("mcp", help="启动 stdio MCP 服务")
+    commands.add_parser("skill", help="输出内置协作技能")
+    commands.add_parser("ui", help="输出离线工作台 HTML")
+    commands.add_parser("guide", help="输出操作手册")
+    commands.add_parser("pack", help="从源码打包").add_argument("path", type=Path)
+    commands.add_parser("config", help="输出客户端配置，不改设置").add_argument(
+        "client", choices=["codex", "dsh", "generic"])
+    for name, hint in [("create", "建单"), ("step", "推进任务")]:
+        commands.add_parser(name, help=hint+"，JSON 参数或 - 从 stdin 读").add_argument("data")
+    recovery = commands.add_parser("recover", help="执行者失联时，负责人凭终止和收权证据解除占用")
+    recovery.add_argument("data", help="同 step，action 为 release，note 填证据")
+    recovery.add_argument("--confirmed-stopped", required=True, action="store_true")
+    for name, hint in [("list", "列任务或按 ID 看详情"), ("export", "导出交接 JSON"), ("report", "输出会话快照 HTML")]:
+        cmd = commands.add_parser(name, help=hint)
+        cmd.add_argument("id", type=int, nargs="?" if name == "list" else None)
+        if name == "list":
+            cmd.add_argument("--after", type=int)
+    cmd = commands.add_parser("ask", help="显式调用模型，标准输入为咨询内容，使用只读模式")
+    cmd.add_argument("client", choices=["codex", "dsh"])
+    cmd.add_argument("--timeout", type=int, default=180)
+    a = p.parse_args()
+    project = a.project.expanduser().resolve(strict=True)
+    if not project.is_dir():
+        p.error("项目目录不存在")
+    board = Board(database_path(project))
+    if a.cmd == "mcp":
+        return serve(TOOLS, board.invoke)
+    if a.cmd == "config":
+        return config(project, a.client)
+    if a.cmd == "doctor":
+        return dict(name=TITLE, project=str(project), store=str(board.path), agents=adapters.doctor(),
+                    tools=[tool["name"] for tool in TOOLS])
+    if a.cmd == "pack":
+        return pack(a.path)
+    if a.cmd in ("ui", "skill", "guide"):
+        return asset({"ui": PAGE, "skill": SKILL, "guide": "Agent开发工作流.md"}[a.cmd])
+    if a.cmd == "ask":
+        return adapters.ask(a.client, project, sys.stdin.read(), a.timeout)
+    if a.cmd in ("export", "report"):
+        rows = board.export(a.id)
+        if a.cmd == "export":
+            return rows
+        if len(rows) > 500:
+            raise ValueError("单页上限 500 条，请改用 export 导出完整记录")
+        payload = json.dumps(rows, ensure_ascii=True).replace("<", r"\u003c")
+        return asset(PAGE).replace("const snapshot=null;", "const snapshot="+payload+";", 1)
+    if a.cmd == "list":
+        return board.invoke(TOOL_PREFIX+"list", {k: v for k, v in vars(a).items() if k in ("id", "after") and v is not None})
+    if a.cmd == "recover":
+        return board.invoke(TOOL_PREFIX+"step", json.loads(a.data), recover=True)
+    return board.invoke(TOOL_PREFIX+a.cmd, json.loads(sys.stdin.read() if a.data == "-" else a.data))
+
+
+if __name__ == "__main__":
+    try:
+        result = cli()
+        if result is not None:
+            print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=2))
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        sys.exit(f"{TITLE} · {exc}")

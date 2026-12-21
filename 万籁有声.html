@@ -1,0 +1,1399 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f7f7f9">
+<meta name="application-name" content="万籁有声 · Agent Ensemble">
+<title>万籁有声 · Agent Ensemble</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Cstyle%3E%40media(prefers-color-scheme%3Adark)%7Bsvg%20%23mid%7Bfill%3A%23eee8ff%7Dsvg%20%23pair%7Bfill%3A%23cbbbea%7D%7D%3C%2Fstyle%3E%3Cpath%20fill%3D%22%239e8ac0%22%20d%3D%22M1%206q1-2%202%200v3l-1%202-1-2Zm12%200q1-2%202%200v3l-1%202-1-2Z%22%2F%3E%3Cpath%20id%3D%22pair%22%20fill%3D%22%23746099%22%20d%3D%22M4%204q1-2%202%200v6l-1%203-1-3Zm6%200q1-2%202%200v6l-1%203-1-3Z%22%2F%3E%3Cpath%20id%3D%22mid%22%20fill%3D%22%23493b70%22%20d%3D%22M7%202q1-2%202%200v10l-1%203-1-3Z%22%2F%3E%3C%2Fsvg%3E">
+<style>
+:root{
+ color-scheme:light;--bg:#f7f7f9;--fg:#24232c;--sub:#62616e;--dim:#6e6d79;--line:#e6e5eb;--accent:#5d4b89;--tint:#f0edf8;--stroke:#dad9e3;
+ --page:min(1240px,91%);--top:68px;--info:124px;--gap:36px;
+ font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+ color:var(--fg);background:var(--bg);-webkit-font-smoothing:antialiased;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body,h1,h2,h3,p{margin:0}
+button,input,textarea,select{font:inherit;color:inherit}
+button{border:0;margin:0;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;background:none;cursor:pointer;white-space:nowrap;transition:color .15s,background .15s,border-color .15s,box-shadow .15s;-webkit-tap-highlight-color:transparent}
+button:disabled{cursor:default;opacity:.42}
+:focus-visible{outline:3px solid #a69acc;outline-offset:3px}
+button:not(:disabled):hover{color:var(--accent)}
+svg{display:block;flex:none}.ico{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.row,.spread,.bar,.heading,.titleLine,.log,.logBtns,.mapFoot,.mapFoot span,.mode{display:flex;align-items:center;gap:10px}
+.spread,.heading{justify-content:space-between}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+h1{font-size:clamp(23px,2vw,28px);line-height:1.4;letter-spacing:-.012em;font-weight:650}
+h2{font-size:16px;font-weight:630;line-height:1.5}
+h3{font-size:15px;font-weight:600}
+.muted,p{color:var(--sub)}
+.small{font-size:13px}
+.bar,main{width:var(--page);margin:auto}
+header{background:white;border-bottom:1px solid var(--line)}
+.bar{height:calc(var(--top) - 1px);gap:clamp(38px,4.5vw,72px)}
+.brand{font:700 23px/1.35 "Songti SC","Noto Serif SC","STSong",serif;gap:10px;color:#302a40;letter-spacing:.065em}
+.brand svg{width:34px;height:34px}
+.brand span{display:grid;gap:3px;line-height:1.05;text-align:center}
+.brand small{font:500 11px/1.12 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:.06em;color:var(--sub)}
+#nav{height:100%;display:flex;gap:30px}
+#nav button{position:relative;color:var(--sub);gap:7px;font-weight:500;letter-spacing:.015em}
+#nav button.on,#nav button:hover{color:var(--accent)}
+#nav button.on{font-weight:640}
+#nav button.on:after{content:"";height:2px;position:absolute;bottom:-1px;left:0;right:0;background:currentColor}
+.tools{margin-left:auto;gap:15px}
+.mode{color:var(--sub);font-size:13px;gap:7px}
+.mode i{width:7px;height:7px;border-radius:100%;background:#a4a0b1}
+.iconbtn{height:32px;width:32px;color:var(--sub);border-radius:7px}
+.tools .ico{width:18px;height:18px}
+.tools .iconbtn .ico{width:20px;height:20px}
+.iconbtn:hover,.textBtn:hover,.plan:hover{background:#f3f2f7}
+.primary,.outline,.new{border:1px solid transparent;min-height:37px;padding:0 15px;border-radius:8px;line-height:1.35;font-weight:550;font-size:14px}
+.primary,.new{background:var(--accent);color:white;box-shadow:inset 0 1px 0 #ffffff13,0 1px 2px #22183913}
+.new{background:#302d3e;font-size:13px}
+.primary:not(:disabled):hover,.new:not(:disabled):hover{background:#4a3a71;color:white}
+.outline{background:white;border-color:var(--stroke);box-shadow:0 1px 2px #28243b07}
+.outline:hover:not(:disabled){background:#fbfbfd;border-color:#b1a7cc}
+.textBtn,.plan{border-radius:6px;color:var(--sub);padding:6px 8px;font-size:13px}
+.heading{padding:22px 0;min-height:var(--info);gap:24px}
+.subject,.titleLine h1{min-width:0}
+.titleLine{gap:13px}
+#pick{text-align:left;gap:10px;max-width:100%;white-space:normal}
+#pick span{overflow-wrap:anywhere;letter-spacing:inherit}
+#pick .ico{width:20px;height:20px;color:#64616f;stroke-width:2}
+#goal{margin-top:8px;line-height:1.7;overflow-wrap:anywhere}
+#type{flex:none;display:flex;gap:6px;align-items:center}
+.level,.role,.risk{background:#efeff3;color:#615e70;display:inline-flex;align-items:center;gap:6px;font-weight:550;font-size:12px;letter-spacing:.01em;padding:3px 8px;border-radius:6px;white-space:nowrap}
+.risk{background:#fff1e1;color:#9b5419}
+.export{font-size:13px;padding:0 13px}
+.workspace,.member,.log,.empty{background:white;box-shadow:0 1px 2px #24183b05,0 8px 30px -14px #29213f12;border-radius:16px;border:1px solid var(--line)}
+.workspace{
+ --rail:clamp(338px,30vw,394px);--pad:clamp(22px,2vw,30px);
+ display:grid;grid-template-columns:minmax(0,1fr) var(--rail);
+ grid-template-rows:minmax(clamp(432px,calc(100svh - var(--top) - var(--info) - var(--gap) - 74px),635px),auto) auto;
+ overflow:hidden;margin-bottom:var(--gap)
+}
+#map{background-color:#fbfbfd;background-image:linear-gradient(#fbfbfd 0%,transparent 18%,transparent 84%,#fbfbfd 100%),radial-gradient(#dedbe9 .8px,transparent 1px);background-position:center;background-size:100% 100%,20px 20px;display:flex;flex-direction:column;min-width:0}
+.mapHead{padding:18px var(--pad) 0}
+.mapHead .row:last-child{gap:6px}
+.mapHead .plan{background:white;border:1px solid var(--line);height:31px;font-weight:550;color:#484654;padding:0 10px}
+.mapHead .plan:hover{border-color:#a99ac3;color:var(--accent)}
+.mapFoot{padding:0 var(--pad) 20px;gap:20px;color:var(--sub);font-size:12px;line-height:18px}
+.mapFoot span{gap:7px}
+.spot{width:8px;height:8px;background:#7660ab;display:block;border-radius:50%;flex:none}
+.spot.wait{background:#c6c4ce}
+#scene{position:relative;flex:1;isolation:isolate;min-height:0;container-type:size}
+#links,#edges,#nodes{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.edge,.node{position:absolute;left:var(--x);top:var(--y);transform:translate(-50%,-50%);pointer-events:auto}
+.node{
+ width:clamp(134px,21cqw,172px);height:clamp(61px,17.8cqh,80px);
+ padding:0 clamp(10px,1.7cqw,15px);gap:clamp(9px,1.4cqw,14px);
+ border-radius:13px;background:white;border:1px solid #dedce6;
+ box-shadow:0 3px 7px #281d4309,0 1px 2px #281d4305;
+ justify-content:flex-start;z-index:1;
+}
+.node.live{border-color:#8872b6;box-shadow:0 0 0 3px #8060b914,0 4px 12px #37236109}
+.node.problem{border-color:#d37548;box-shadow:0 0 0 3px #d3754817}
+.node:not(:disabled):hover,.node:focus-visible{color:var(--fg);box-shadow:0 3px 12px #30214d1b}
+.node:not(.live,.problem):hover{border-color:#afa9c1}
+.roleIcon{display:grid;place-items:center;background:var(--wash);width:39px;aspect-ratio:1;flex:none;border-radius:11px}
+.roleIcon .ico{width:56%;height:56%;stroke-width:1.85}
+.node .roleIcon{width:clamp(36px,min(5.7cqw,11.45cqh),48px)}
+.who{display:grid;text-align:left;gap:1px;min-width:0;flex:1}
+.who b{font-size:15px;font-weight:620;letter-spacing:.02em}
+.who small{font-size:12px;color:var(--sub);font-weight:450;overflow:hidden;text-overflow:ellipsis}
+.node .spot{position:absolute;right:11px;top:11px;width:7px;height:7px}
+.node.live .spot{box-shadow:0 0 0 3px var(--tint)}
+.node.problem .spot{background:#c35c2c}
+.edge{font-size:12px;padding:3px 9px;background:white;color:#63606e;border:1px solid #e4e3ec;line-height:1.45;border-radius:20px;z-index:2}
+.edge.live{color:#574285;background:#f2eefb;border-color:#cbbfe4;font-weight:560}
+.edge.problem{background:#fff4e8;color:#ae4515;border-color:#ecc1a0}
+.edge:hover{border-color:currentColor;background:white}
+.wire{stroke:#b5b1c2;stroke-width:1.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.wire.live{stroke:#7b65a9;stroke-width:1.85}
+.wire.problem{stroke:#be5225}
+.wire.future{stroke-dasharray:5 5}
+@media(prefers-reduced-motion:no-preference){
+ .wire.travel{animation:travel 2s linear infinite;stroke-dasharray:3 26;stroke:#e1d8fc}
+ @keyframes travel{to{stroke-dashoffset:-58}}
+}
+#panel{border-left:1px solid var(--line);display:flex;flex-direction:column;min-width:0;padding:23px var(--pad) 17px}
+.panelHead{margin-bottom:17px}
+.panelHead h2,.mapHead h2{font-size:16px;letter-spacing:.015em}
+.count{font-size:13px;font-weight:500;color:var(--dim);letter-spacing:.02em;font-variant-numeric:tabular-nums}
+.count b{color:var(--accent);font-weight:650}
+.track{display:flex;flex-direction:column;flex:1;max-height:calc(115px * var(--n) + 62px)}
+.step{position:relative;display:flex;flex-direction:column;justify-content:flex-start;flex:1 0 45px;min-height:45px}
+.step:not(:last-child):before{content:"";position:absolute;top:37px;bottom:-1px;left:12px;background:#e3e1ea;width:1px}
+.step.done:not(:last-child):before{background:#c6bce1}
+.step:last-child{flex:0;min-height:42px}
+.step.current{flex:1 0 auto;padding-bottom:4px}
+.stepBtn{height:37px;width:100%;gap:12px;text-align:left;justify-content:flex-start;border-radius:6px}
+.stepBtn b{font-weight:550;font-size:15px}
+.stepBtn small{font-size:12px;color:var(--dim);margin-left:auto}
+.step.current .stepBtn,.current .stepBtn small{color:var(--accent)}
+.step.current .stepBtn b{font-weight:650}
+.stepState{background:white;color:#737080;border:1px solid #dcd9e5;font-size:12px;font-weight:500;display:grid;place-items:center;width:25px;height:25px;border-radius:50%;font-variant-numeric:tabular-nums}
+.done .stepState{color:var(--accent);background:var(--tint);border:0}
+.stepState .ico{width:15px;height:15px;stroke-width:2.4}
+.current .stepState{background:var(--accent);border-color:var(--accent);color:white;box-shadow:0 0 0 4px var(--tint)}
+.current.problem .stepState{background:#b85525;border-color:#b85525}
+.current.problem .stepBtn,.current.problem .stepBtn small{color:#a54b20}
+.stepBody{margin:4px 0 0 37px;overflow-wrap:anywhere;color:#555361;line-height:1.78;font-size:14px}
+.review{gap:10px;margin:8px 0 0 -6px}
+.review .textBtn{font-size:13px;gap:5px;padding:4px 6px}
+.review .ico{width:15px;height:15px}
+.review button:first-child{color:var(--accent)}
+.finish{font-size:13px;padding:12px 15px;border-radius:8px;background:var(--tint);color:#54437d;margin-top:10px}
+#control{display:grid;grid-column:1/-1;grid-template-columns:1fr var(--rail);border-top:1px solid var(--line);align-items:center;min-height:70px;padding:12px 0}
+.buttons,.playrow{padding:0 var(--pad);display:flex;align-items:center;gap:10px}
+.buttons{display:grid;grid-template-columns:1fr 1.3fr;gap:12px}
+.buttons button{height:40px}
+.playrow{gap:12px}
+#control{background:#fefeff}
+button.primary,button.new{font-weight:600;letter-spacing:.01em}
+button.primary{box-shadow:inset 0 1px 0 #ffffff1f,0 2px 4px #39246014}
+#play{font-weight:550;margin-left:-7px;color:#43414f}
+#play .ico{width:16px;height:16px}
+.speed{background:#f3f2f6;min-height:25px;min-width:36px;border-radius:6px;font-size:12px;font-weight:550}
+.divider{width:1px;height:17px;background:#e4e2eb}
+.version{margin-left:auto;font-size:12px;color:var(--dim)}
+.wide .workspace{grid-template-columns:minmax(0,1fr)}
+.wide #panel{display:none}
+.wide #scene{margin:auto;width:min(100%,1000px)}
+.content{max-width:1080px;margin:clamp(30px,5.3vh,54px) auto 60px}
+.content>p{margin:9px 0 27px;line-height:1.8}
+.roster{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.member{padding:25px;display:grid;grid-template-columns:auto 1fr;align-items:center;gap:12px 18px}
+.member .roleIcon{width:52px;align-self:start;border-radius:13px;grid-row:1/4}
+.member p{line-height:1.8;align-self:start}
+.member .role,.meta .level{font-size:11.5px;font-weight:500}
+.member button{color:var(--accent);font-size:13px;justify-self:start;font-weight:550}
+.log,.empty{padding:20px 24px;margin-bottom:10px;border-radius:12px}
+.log{gap:16px}
+.logTitle{flex:1;min-width:0;overflow-wrap:anywhere}
+.logTitle span{display:block;margin-top:4px}
+.empty{text-align:center;padding:55px 10px;color:var(--sub)}
+.empty>.ico{width:34px;height:34px;margin:0 auto 10px;color:var(--dim)}
+dialog{background:white;color:inherit;border:1px solid #e1e0e9;padding:0;width:min(458px,calc(100% - 30px));border-radius:17px;max-height:90dvh;box-shadow:0 18px 70px #17142926;overscroll-behavior:contain}
+dialog::backdrop{background:#21193247;backdrop-filter:blur(3px)}
+.modalHead{padding:18px 21px 14px 25px;position:sticky;top:0;z-index:2;background:white}
+.modalHead h2{font-size:18px}
+.modalBody{padding:0 25px 26px;overflow-wrap:anywhere}
+.modalBody p{line-height:1.75}
+.modalBody strong,.subbox b{color:var(--fg);font-weight:600}
+.modalBody .roleIcon{width:48px}
+.modalBody>div>.roleIcon{display:grid;width:58px;border-radius:15px;margin:3px auto 16px}
+.modalBody .relay .roleIcon{width:36px;border-radius:10px;margin:0}
+.relay{justify-content:center;margin:4px 0 20px;gap:10px}
+.relay .ico{margin:0 10px;color:var(--dim)}
+.subbox{margin-top:12px;padding:13px 16px;background:#f6f6fa;color:#51505f;border-radius:9px;line-height:1.75;font-size:13px}
+.subbox b{display:block;margin-bottom:3px;font-size:14px}
+.subbox+p,.subbox+label{margin-top:15px}
+.block{width:100%;min-height:42px;margin-top:14px}
+.block+.block{margin-top:9px}
+.choice,.help{display:grid;gap:9px}
+.help{gap:17px}.help h3{margin-bottom:3px}
+.option{border:1px solid var(--line);border-radius:10px;justify-content:flex-start;padding:13px;gap:12px;text-align:left;white-space:normal}
+.option.pick,.option:hover{background:#faf8fe;border-color:#b7a7db}
+.option>span:nth-child(2){flex:1;min-width:0}
+.option .ico:first-child{width:20px;height:20px;color:#695792}
+.option .ico:last-child{color:var(--dim)}
+.option b,.option small{display:block}
+.option b{font-weight:600;overflow-wrap:anywhere}
+.option small{font-size:13px;color:var(--sub);margin-top:3px}
+.option.pick .level,.option:hover .level{color:var(--accent);background:#ede8f8}
+label{display:block;font-weight:550;margin:0 0 15px}
+input:not([type="checkbox"]),textarea,select{font-size:14px;font-weight:400;display:block;width:100%;padding:9px 11px;min-height:40px;border:1px solid #dbd9e6;background:white;margin-top:6px;border-radius:8px}
+select{cursor:pointer}
+textarea{resize:vertical}
+.check{display:flex;align-items:flex-start;gap:9px;cursor:pointer;font-size:14px;line-height:1.65;font-weight:400}
+.check input{margin:4px 0 0;width:16px;height:16px;accent-color:var(--accent);flex:none}
+.subbox .check{margin:10px 0 0}
+#toast{position:fixed;bottom:35px;left:50%;transform:translateX(-50%);width:max-content;max-width:90%;padding:10px 19px;background:#302c42;color:#fff;box-shadow:0 7px 28px #281b4221;border-radius:10px;font-size:14px;z-index:5;pointer-events:none}
+@media(min-width:881px) and (max-height:760px){
+ :root{--gap:24px;--top:60px;--info:108px}
+ .heading{padding:17px 0}
+ .mapFoot{padding-bottom:16px}
+}
+@media(max-width:1100px){
+ :root{--page:93%}
+ .bar{gap:32px}
+ #nav{gap:22px}
+ .workspace{--pad:20px;--rail:318px}
+ .stepBtn{gap:10px}
+ .stepBody{margin-left:35px}
+}
+@container (max-width:640px){
+ .node{width:126px;padding:0 9px;gap:8px;height:59px;border-radius:11px}
+ .who b{font-size:14px}.node .roleIcon{width:34px;border-radius:9px}
+ .node .spot{top:8px;right:8px;width:6px;height:6px}
+ .edge{padding:2px 6px;font-size:11px}
+}
+@media(max-width:880px){
+ :root{--top:60px;--info:112px;--gap:24px}
+ .mode{display:none}
+ .tools{gap:10px}
+ .workspace{grid-template-columns:minmax(0,1fr);grid-template-rows:auto;--pad:22px}
+ #map{min-height:clamp(390px,58vw,480px)}
+ .wide #map{min-height:clamp(440px,70svh,760px)}
+ #panel{border:0;border-top:1px solid var(--line);padding:18px var(--pad) 16px}
+ .panelHead{margin-bottom:12px}
+ .step{min-height:46px}
+ .step.current{padding-bottom:9px}
+ .step:last-child{min-height:36px}
+ .mapFoot{padding-bottom:15px}
+ .buttons button{height:38px}
+ .member{padding:18px;gap:10px 14px}
+ .member .roleIcon{width:51px}
+ .version{display:none}
+}
+@media(max-width:720px){
+ :root{--top:101px;--page:calc(100% - 32px)}
+ .bar{position:relative;gap:10px;padding-bottom:44px}
+ #nav{position:absolute;bottom:0;left:0;height:44px;gap:22px}
+ #nav button{font-size:13px;gap:6px}
+ .heading{gap:10px;align-items:flex-start;position:relative;padding:20px 0}
+ h1{font-size:21px}.brand{font-size:20px;gap:7px}.brand svg{width:31px;height:31px}.brand small{font-size:10px;letter-spacing:.035em}
+ .titleLine{flex-wrap:wrap;gap:7px}
+ .new{font-size:13px;min-height:33px;padding:0 11px}
+ #goal{font-size:13px}
+ .export{min-width:34px;min-height:34px;padding:0;position:absolute;top:19px;right:0}
+ .export span{display:none}
+ .titleLine{padding-right:40px}
+ #type .level,#type .risk{font-size:11px;padding:2px 6px}
+ .workspace{--rail:260px;--pad:17px;border-radius:12px}
+ .playrow{gap:7px}.playrow .divider{display:none}
+ .mapHead{padding-top:12px}
+ .mapHead h2{font-size:15px}
+ .roster{grid-template-columns:1fr;gap:12px}
+ .content{margin-top:25px}
+ .content>p{font-size:13px;margin:7px 0 19px}
+ .log{padding:14px;flex-wrap:wrap;gap:12px}
+ .logBtns{width:100%;justify-content:flex-end}
+ .logBtns button{padding:0 12px;font-size:13px;min-height:33px}
+}
+@media(max-width:560px){
+ #map{min-height:347px}
+ #control{display:flex;padding:11px var(--pad);min-height:60px;gap:6px;justify-content:space-between}
+ .buttons,.playrow{padding:0;gap:7px}
+ .buttons{grid-template-columns:36px auto}
+ .buttons button{min-height:35px;height:36px;font-size:13px;padding:0 12px}
+ .buttons button:first-child{font-size:0;gap:0;padding:0}
+ .playrow .iconbtn{width:28px}
+ .mapFoot{padding-bottom:12px;font-size:11px;gap:13px}
+ .mapFoot .spot{width:6px;height:6px}
+ .mapHead .plan{height:29px}
+ #panel h2{font-size:15px}
+ #pick{gap:5px}
+ h1{font-size:clamp(18px,5vw,21px)}
+ .modalBody{padding:0 18px 20px}
+ .modalHead{padding:15px 15px 12px 18px}
+ .relay{gap:7px}.relay .ico{margin:0 2px}
+}
+@container (max-width:484px){
+ .node{width:109px;height:55px;gap:6px;padding:0 8px;border-radius:10px}
+ .node .roleIcon{width:32px;border-radius:9px}
+ .who b{font-size:13px;letter-spacing:0}
+ .who small{font-size:11px}
+ .node .spot{right:6px;top:6px;width:5px;height:5px}
+ .edge{font-size:10px;line-height:1.4;padding:2px 6px}
+}
+@container (max-width:337px){
+ .node{width:99px;padding:0 6px;gap:5px}.node .roleIcon{width:27px}
+ .who b{font-size:12px}.node .spot{top:5px;right:5px}
+ .edge{padding:2px 4px}
+}
+@media(max-width:375px){
+ :root{--page:calc(100% - 24px)}
+ .workspace{--pad:13px}
+ .buttons button{padding:0 8px;gap:4px}
+ .playrow{gap:4px}.speed{min-width:28px}
+ #play{gap:0;font-size:0;width:34px;height:32px}
+ .tools{gap:5px}
+ .brand{font-size:19px;letter-spacing:.03em;gap:6px}
+ .brand svg{width:27px;height:27px}
+ #nav{gap:12px;justify-content:space-between;width:100%}
+ .stepBtn small{font-size:11px}
+ .stepBody{margin-left:32px}
+ .review{gap:1px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.spot.flag{background:#c35c2c}
+#desk:not(.hasIssue) .flagLabel{display:none}
+#desk.short:not(.wide) .workspace{grid-template-rows:minmax(350px,auto) auto}
+#desk.solo .workspace{grid-template-columns:minmax(0,1fr);grid-template-rows:auto}
+#desk.solo #map{background:#fbfbfd;border-bottom:1px solid var(--line);min-height:0}
+.solo .mapHead{padding:14px var(--pad)}
+.solo .mapHead h2,.solo #scene,.solo .mapFoot,.solo #wide,.solo .stepBtn small{display:none}
+.soloRole{gap:10px;font-weight:600}
+.soloRole small{font-size:13px;font-weight:400;color:var(--sub)}
+.solo #panel{border:0;padding-bottom:24px}
+.solo .stepBody{margin-bottom:12px}
+.relayActions{display:flex;gap:10px;margin-top:17px}
+.relayActions .outline{flex:1;padding:0 8px;min-height:40px;font-size:13px}
+@media(min-width:881px){
+ .solo .track{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}
+ .solo .step{padding-bottom:0}
+ .solo .stepBtn:after{content:"";height:1px;flex:1;margin:0 0 0 8px;background:var(--line)}
+ .solo .step:last-child .stepBtn:after,.solo .step:before{display:none}
+ .solo .stepBody{margin-top:7px;max-width:36ch;margin-right:10px}
+ #desk.solo{max-width:1060px;margin:auto}
+}
+@media(max-width:880px){
+ .workspace{overflow:clip}
+ #desk.short:not(.wide) .workspace{grid-template-rows:auto}
+ .short:not(.wide) #map{min-height:233px}
+ #control{background:white;position:sticky;bottom:0;z-index:4;box-shadow:0 -4px 14px #24164208}
+ #panel button{scroll-margin-bottom:80px}
+ .stepBody{font-size:13px}
+ .solo .step:not(.current) .stepBody{display:none}
+ .step.current{padding-bottom:10px}
+ #panel .current,#panel .finish{scroll-margin-bottom:83px}
+ .wide .workspace{grid-template-rows:auto}
+ .solo #panel{padding-bottom:14px}
+}
+@media(max-width:560px){
+ .step{min-height:43px}
+ #control{padding-bottom:max(11px,env(safe-area-inset-bottom))}
+ .export{top:17px}
+ #toast{bottom:81px}
+ .mapFoot{gap:12px}
+ .edge{padding-block:3px}
+ .edge:after{position:absolute;content:"";inset:-8px -4px}
+ .modalBody .relay .roleIcon{width:30px}
+ .relayActions .outline{font-size:12px;gap:4px;padding:0 4px}
+}
+@media(max-width:880px) and (min-width:376px){
+ .buttons button{padding-inline:9px}
+}
+@media(min-width:721px) and (max-width:785px){
+ .bar{gap:22px}
+ #nav{gap:15px}
+}
+@media(min-width:390px) and (max-width:720px){
+ .mode{display:flex;position:absolute;right:0;bottom:11px;font-size:11px}
+}
+#dispatch{margin-left:auto;color:var(--accent);gap:5px;padding:4px 0;font-size:inherit;font-weight:550}
+#dispatch .ico{width:15px;height:15px}
+#dispatch:hover{text-decoration:underline}
+.splitActions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+.splitActions button{flex:1;min-height:37px;white-space:nowrap}
+.splitActions .textBtn{justify-content:flex-start}
+@media(max-width:520px){.mapFoot{flex-wrap:wrap;row-gap:0}.mapFoot .spot.wait{display:none}.mapFoot span:nth-child(2){display:none}.mapHead .plan{padding-inline:7px}.soloRole small{display:none}}
+
+/* Conversations and handoffs */
+.indexTitle,.indexNav,.meta{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.indexNav{margin:22px 0 24px;color:var(--sub);font-size:13px;overflow-wrap:anywhere}
+.indexTabs{display:flex;gap:2px;padding:3px;border-radius:9px;background:#edecf2}
+.indexTabs button{font-size:13px;border-radius:7px;padding:7px 14px}
+.indexTabs .selected{background:white;color:var(--accent);box-shadow:0 1px 3px #34245017;font-weight:600}
+.chain{display:grid;grid-template-columns:205px minmax(0,1fr);gap:30px;align-items:start}
+.chain aside{position:sticky;top:16px}
+.chain aside p{margin:14px 9px;line-height:1.75}
+#people{display:grid;gap:3px}
+.pickRole{font-size:14px;justify-content:space-between;padding:11px 12px;color:var(--sub);border-radius:8px;white-space:normal;overflow-wrap:anywhere}
+.pickRole span{font-size:12px}
+.pickRole.selected,.pickRole:hover{color:var(--accent);background:#ece8f6;font-weight:600}
+.stream{align-self:start;border:1px solid var(--line);background:white;border-radius:15px;box-shadow:0 4px 20px -10px #23173e0c;overflow:hidden}
+.entry{padding:21px 26px;overflow-wrap:anywhere;scroll-margin-top:65px}
+.entry+.entry{border-top:1px solid var(--line)}
+.entry:focus{outline:0;background:#f8f6fc;box-shadow:inset 3px 0 var(--accent)}
+.meta{font-size:13px;color:var(--sub);gap:6px 15px}
+.meta b{color:var(--fg);font-size:14px}
+.ordinal{font-size:12px;font-variant-numeric:tabular-nums;color:var(--dim)}
+.entry h3{font-size:16px;line-height:1.5;margin-top:10px}
+.entry p{font-size:14px;line-height:1.8;color:#555260;white-space:pre-wrap;margin:6px 0 12px}
+.via{font-size:13px;min-height:24px;gap:5px;white-space:normal;text-decoration:none;color:var(--sub);overflow-wrap:anywhere}
+.via .ico{width:13px;height:13px}
+.via:hover,.via:focus,a.via,.meta:first-child .via,.downstream .via{color:var(--accent)}
+.via:hover{text-decoration:underline}
+.downstream{margin-top:10px;gap:6px 12px}
+.downstream .via{font-size:12px;background:#f5f3f9;border-radius:6px;padding:3px 8px}
+.entry .meta:first-child .via{margin-left:auto}
+.entry .meta:first-child .muted{margin-left:auto}
+.entry .via[data-edit]{margin-left:auto}
+.entry .via[data-follow]{color:var(--accent);font-weight:600}
+#indexError{color:#a04025;font-size:13px}
+@media(max-width:1020px){.mode{display:none}.bar{gap:20px}#nav{gap:17px}}
+@media(max-width:840px){#nav .ico{display:none}.bar{gap:13px}}
+@media(max-width:720px){
+ #nav{width:100%;gap:4px;justify-content:space-between}
+ .indexTitle .row{gap:4px}.indexTitle{gap:8px}.chain{grid-template-columns:minmax(0,1fr);gap:12px}
+ .chain aside{position:static;min-width:0}.chain aside p{margin:8px 0;font-size:12px}
+ .indexNav{gap:9px;margin:16px 0}
+ #people{display:flex;flex-wrap:wrap;gap:4px}
+ .pickRole{flex:none;padding:6px 9px;font-size:13px;max-width:100%;text-align:left}
+ .entry{padding:16px}.meta{gap:5px 12px}
+ .entry .via[data-edit]{margin-left:0}
+ .entry .meta:first-child .via{margin-left:0}
+}
+</style>
+</head>
+<body>
+<header><div class="bar">
+ <button class="brand" data-page="desk" aria-label="万籁有声 · Agent Ensemble 首页" title="万籁有声 · Agent Ensemble">
+  <svg aria-hidden="true" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" fill="none">
+   <path fill="#A596C5" d="M1 24a4 4 0 0 1 8 0v9l-4 8-4-8zm54 0a4 4 0 0 1 8 0v9l-4 8-4-8z"/>
+   <path fill="#78669F" d="M13.5 16a4.5 4.5 0 0 1 9 0v23L18 50l-4.5-11zm28 0a4.5 4.5 0 0 1 9 0v23L46 50l-4.5-11z"/>
+   <path fill="#493B70" d="M27 8a5 5 0 0 1 10 0v38l-5 15-5-15z"/>
+   <path fill="#25183D" opacity=".19" d="M5 41v-9l4-3v4zm13 9V37l4.5-3v5zm14 11V43l5-3v6zm14-11V37l4.5-3v5zm13-9v-9l4-3v4z"/>
+  </svg><span>万籁有声<small lang="en">Agent Ensemble</small></span>
+ </button>
+ <nav id="nav" aria-label="页面"></nav>
+ <div class="tools row">
+  <span id="localMode" class="mode" title="只演示协作流程，不会运行代码"><i></i>本地演练</span>
+  <button class="iconbtn" title="使用指南" aria-label="使用指南" data-act="guide" data-icon="help"></button>
+  <button class="new" data-act="new" data-icon="plus">新建任务</button>
+ </div>
+</div></header>
+<main>
+ <section id="desk">
+  <div class="heading">
+   <div class="subject">
+    <div class="titleLine"><h1><button id="pick" data-act="pick"></button></h1><span id="type"></span></div>
+    <p id="goal"></p>
+   </div>
+   <button class="outline export" aria-label="复制指令" data-act="prompt" data-icon="copy"><span>复制指令</span></button>
+  </div>
+  <div class="workspace">
+   <section id="map" aria-label="协作关系">
+    <div class="spread mapHead"><button class="soloRole" id="soloRole" data-member="0" hidden></button>
+     <h2>协作关系</h2>
+     <div class="row"><button class="plan" data-act="plan" data-icon="branch">动态分工</button><button class="iconbtn" data-act="wide" id="wide" aria-label="展开关系图"></button></div>
+    </div>
+    <div id="scene"><svg id="links" aria-hidden="true"></svg><div id="edges"></div><div id="nodes"></div></div>
+    <div class="mapFoot"><span><i class="spot"></i>协作中</span><span><i class="spot wait"></i>待命</span><span class="flagLabel"><i class="spot flag"></i>待修正</span><button id="dispatch" data-act="plan"></button></div>
+   </section>
+   <aside id="panel" aria-label="任务进度"></aside>
+   <div id="control"></div>
+  </div>
+ </section>
+ <section id="other" class="content" hidden></section>
+</main>
+<dialog id="modal" aria-labelledby="modalTitle"></dialog>
+<div id="toast" role="status" hidden></div><div id="announce" aria-live="polite" class="sr"></div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const icons={
+ chat:'M21 11a9 8 0 0 1-9 8H8l-5 3 1.5-6A9 8 0 1 1 21 11ZM8 9h8m-8 4h5',
+ eye:"M2 12Q12 -3 22 12Q12 27 2 12Z M15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12",
+ bulb:"M9 18h6m-5 3h4M9 15c0-3-4-3-4-7a7 6 0 1 1 14 0c0 4-4 4-4 7H9Z",
+ branch:'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4',reset:'M4 10a8 8 0 1 1 0 5M4 4v6h6',scan:'M8 3H5q-2 0-2 2v3 M16 3h3q2 0 2 2v3 M8 21H5q-2 0-2-2v-3 M16 21h3q2 0 2-2v-3 M8 12l3 3 5-6',
+ map:'M8 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M22 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M15 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0M6.5 9l4 7M17.5 8l-4 8M8 6l8-1',
+ crew:'M16 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M22 21v-2a5 5 0 0 0-4-5M16.5 3.3a4 4 0 0 1 0 7.4',
+ history:'M3.5 10a9 9 0 1 1 .7 6M3 4v6h6M12 7v6l3.5 2',
+ help:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M9.4 9a2.7 2.7 0 1 1 4.3 2.2Q12 12.1 12 14M12 17h.01',
+ plus:'M12 4v16M4 12h16', folder:'M3 19V5q0-1 1-1h6l2 3h8q1 0 1 1v11q0 1-1 1H4q-1 0-1-1z M3 10h18',
+ expand:'M8 4H4v4M16 4h4v4M20 16v4h-4M8 20H4v-4',shrink:'M4 8h4V4M20 8h-4V4M16 20v-4h4M8 20v-4H4',
+ down:'m6 9 6 6 6-6',copy:'M9 8h10q2 0 2 2v10q0 1-1 1H10q-2 0-2-2V9q0-1 1-1zM4 15H3V4q0-1 1-1h10v1',
+ left:'M20 12H4m7-7-7 7 7 7',right:'M4 12h16m-7-7 7 7-7 7',arrow:'m9 6 6 6-6 6',
+ check:'m5 12 4.5 4.5L19 7',ok:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7.5 12l3 3 6-6',ring:'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0',activity:'M2 12h5l4-9 4 18 3-9h4',
+ play:'M6 4v16l14-8z',pause:'M8 5v14M16 5v14',alert:'M10.5 4q1.5-2.5 3 0l8.5 15q.6 1.5-1.3 1.5H3q-1.5 0-1-1.5zM12 9v4M12 16.7v.05',close:'M5 5l14 14M5 19 19 5',
+ search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',code:'m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+ shield:'m12 2 9 4v5q0 7-9 11Q3 18 3 11V6zM8 12l3 3 5-6',stop:'M5 5h14v14H5z',save:'M4 12v7h16v-7M12 3v12m-4-4 4 4 4-4'};
+const ic=n=>`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[n]}"/></svg>`;
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;");
+const members=[
+ {name:"负责人",role:"分工验收",c:"#eeeff4",ink:"#51566a",icon:"branch",job:"明确验收目标，分配写入范围。遇到分歧，用同一输入做实验，最后统一集成和验收。",out:"任务边界、集成结果、未覆盖风险",limit:"管理共享文件，必要时接手实现。不会自动发布或扩大权限。",take:"先确认上一位写入者已停止，核对差异和未决项，再接手。"},
+ {name:"分析师",role:"问题定位",c:"#eef3fb",ink:"#49699c",icon:"search",job:"沿调用链定位异常，核实版本和一手资料，用最小实验排除错误假设。",out:"复现条件、证据位置、仍未排除的解释",limit:"只读调查。找到能决定下一步的证据就返回。",take:"把复现步骤直接交给开发者，范围冲突或证据分歧再请负责人协调。"},
+ {name:"开发者",role:"编码自测",c:"#f0ecfa",ink:"#5d4b89",icon:"code",job:"在约定范围内写最小补丁，复用原有测试，清理失败尝试留下的无关改动。",out:"改动位置、验证命令与结果、已知限制",limit:"只写分配到的文件。接口变化或写入冲突时先停手。",take:"与相关开发者交换样例，互测接口。换手先停写，再交差异和未决项。"},
+ {name:"评审人",role:"独立复核",c:"#eaf4f1",ink:"#336f66",icon:"shield",job:"从原始需求独立构造反例，核对边界条件，区分原有失败和本次回归。",out:"触发输入、预期与实际结果、影响范围",limit:"只读复核。独立性不足时要明确说明验证缺口。",take:"反例直接退给作者。按同例复验后，将结论和缺口交给负责人。"},
+ {name:"监督员",role:"流程监督",c:"#f9f2e7",ink:"#856231",icon:"eye",job:"高影响或累计两次退回时，开工前核范围、权限和停止条件，终验前核当前版本的证据。",out:"版本、暂停或放行依据、尚缺条件",limit:"只读，独立于负责人、作者和评审人。不能授予权限或代签评审。",take:"缺证先暂停。每次核验后留下依据即可退出，下次由符合独立性要求的监督员接替。"},
+ {name:"领域专家",role:"专项答疑",c:"#f7edf3",ink:"#89516d",icon:"bulb",job:"只解决阻塞下一步的一项专业判断，用一手资料或最小实验说明结论的适用条件。",out:"结论、可复核依据、局限",limit:"只读，不接管实现，不代替评审或监督。",take:"证据直接交给提问者，答完退出。证据不足时保留阻塞。"}
+];
+const roleIcon=i=>`<span class="roleIcon" style="--wash:${members[i].c};color:${members[i].ink}">${ic(members[i].icon)}</span>`;
+const routes=['只读调研','局部修改','故障排查','跨模块协作'];
+const demos=[
+ {title:'调研前端图表库的选型',level:0,goal:'对比包体、可访问性和维护成本。只读，不改项目。'},
+ {title:'修正空列表提示文案',level:1,goal:'仅调整空列表文案，保留加载和错误状态。'},
+ {title:'修复 CSV 导出丢失零值',level:2,goal:'预览和下载均应保留 0 和 False，仅将 None 视为空值，保留 CSV 引号。'},
+ {title:'统一列表与导出的筛选条件',level:3,a:'列表',b:'导出',mode:'parallel',goal:'数量等于 0 且按创建时间倒序时，列表与导出结果顺序应一致。'}
+];
+const code='starport-demo-v1',pad=n=>String(n).padStart(2,'0');
+const modes={parallel:'A、B 并行',serial:'A 完成后再做 B',shared:'合并为一处修改'};
+const pair=t=>t.level===3&&t.mode!=='shared';
+const scope=(i,t=task)=>i===4?t.b||'入口 B':t.a||'入口 A';
+const kind=i=>i===4?2:i>=5?i-1:i;
+const actor=(i,t=task)=>i===4?'开发者 B':pair(t)&&i===2?'开发者 A':members[kind(i)].name;
+const watched=t=>!!t.risk||t.returns>=2;
+const needsAudit=t=>t.level>=2||watched(t)||t.selfReview;
+const work=t=>t.level===2?2:1;
+const adapt=[
+ '取消一项重复调查，保留必跑检查。看是否缩短等待且不漏验。',
+ '固定版本，只换一个输入。看能否排除一种解释。',
+ '先跑最小失败例，再测相邻边界。看能否更早发现错误且保持覆盖。',
+ '用能暴露错误的反例检查断言。看旧实现是否确实会失败。',
+ '优先核对版本和证据来源，剔除重复检查，保留所有停止条件。',
+ '把问题缩到能用一条证据区分的两种解释，明确结论边界。'
+];
+function build(t){
+ const s=(i,name,note,gate,partner)=>({i,name,note,gate,partner});
+ const csv=t.demo&&t.level===2,filter=t.demo&&t.level===3;
+ const open=s(0,'明确目标',t.goal||'确定可观察结果、必须保留的行为和最小验证范围。');
+ const audit=s(3,t.risk?'独立复核与回退':'独立复核', (csv?'独立回读含 0、False、空值和逗号的 CSV，核对预览。':filter?'清空零值筛选后立刻导出，核对是否仍套用旧条件。':'从原需求另构反例，核对边界与兼容性。')+(t.risk?' 验证部分失败和恢复路径。':''),'audit');
+ const end=s(0,'集成验收','在同一版本上跑完整用户路径和必跑检查，核对差异并区分旧失败。','finish');
+ const path=[open];
+ if(t.level===0)path.push(s(1,'查证资料','只读核对一手资料、版本与实际约束，找一个能推翻结论的例子。'));
+ if(t.level===1)path.push(s(0,'直接修改',t.demo?'只改空态提示文案，保留加载中和失败分支。':'单人做最小修改，复用已有测试，对照相邻状态。'));
+ if(t.level===2)path.push(s(1,'定位根因',csv?'对照 0、False 和 None，追踪首次变成空串的位置。将复现步骤直接交给开发者。':'构造最小复现，排除一种解释，将版本和证据直接交给开发者。'),
+  s(2,'实施修改',csv?'只改共享转换逻辑，显式判断 None。验证预览和下载，交给评审人复验。':'在分配范围内修复，原例先失败再通过，验证相邻行为。'));
+ if(t.level===3){
+  const a=scope(2,t),b=scope(4,t);
+  path[0]=s(0,'约定接口',filter?'分析师核对甲、乙、丙数量为 0、1、0。筛选 0 应按时间倒序得到甲、丙。':'与分析师核对样例、兼容性、写入范围和依赖。'+(t.goal||''),null,1);
+  path.push(pair(t)?s(2,t.mode==='parallel'?'并行实现':'按依赖实现',t.mode==='parallel'?`A 负责${a}，B 负责${b}。各自测试通过后，交换输入和结果。`:`A 验证${a}，B 先只读。收到通过的样例后，B 再改${b}。`,null,4):
+    s(2,'单人修复共享逻辑','两条路径共用同一根因。只改一处，分别在两个入口自测。'),
+   pair(t)?s(2,'交叉互测',filter?'A 回读 B 的 CSV，B 反查 A 的零值和空筛选。各自对照预期，差异直返作者。':'A 用自己的输入验 B，B 用边界输入验 A。只读互测，各自对照约定。','cross',4):
+    s(1,'跨入口复验','分析师以只读方式核对两个入口，对照原定预期，防止两边一起错。','cross'));
+ }
+ if(needsAudit(t))path.push(audit);
+ path.push(t.level===0?s(0,'汇总结论','核对依据、局限和未验证项，不修改文件。','finish'):t.level===1?s(0,'自测验收',t.demo?'核对空态文案，确认加载和错误状态没变。':'检查目标和相邻边界，核对最终差异。','finish'):end);
+ return path;
+}
+function create(t,demo=false,start=0){
+ const {level,title,goal,risk,mode='serial',a,b}=t;
+ return {level,title,goal,risk,mode,a,b,demo,id:Date.now(),time:Date.now(),at:start,done:false,switches:{},returns:0,rev:1,proof:{},trail:start&&demo&&level===3?[{rev:1,roles:['负责人','分析师','开发者 A','开发者 B'],body:'样例已约定 · '+goal}]:[]};
+}
+function restore(t){
+ if(t.rev){
+  // Only translate labels generated by older versions, never task inputs or evidence.
+  const old=['星狐','夜枭','浣熊','雪兔'];
+  const rename=part=>part.replace(/^[^ ]+/,name=>members[old.indexOf(name)]?.name??name);
+  if(t.trial)t.trial=rename(t.trial);
+  if(t.kept)for(const k in t.kept)t.kept[k]=rename(t.kept[k]);
+  t.trail=t.trail.map(line=>typeof line!=='string'?line:line
+   .replace(/^(v\d+ · (?:试验 · |本轮保留 · |撤回方法 · )?)([^·]+)(?= · )/,(_,prefix,roles)=>prefix+roles.split(' → ').map(rename).join(' → '))
+   .replace(/^(v\d+ · 原作者停写，)星狐核对差异后接手$/,'$1负责人核对差异后接手'));
+  const legacy=t.returns===undefined;
+  t.returns??=Math.max(0,t.rev-1);
+  if(t.cases?.some(x=>x.from===x.to))t.selfReview=true;
+  if((legacy&&watched(t)&&t.proof.scope!==t.rev&&t.at>work(t))||
+     (t.done&&(watched(t)&&(t.proof.scope!==t.rev||t.proof.release!==t.rev)||build(t).some(s=>s.gate&&t.proof[s.gate]!==t.rev)))){
+   t.at=work(t);t.done=false;t.proof={};
+   t.trail.push('旧版未记录完整核验，保留任务并重新验证。');
+  }
+  return t;
+ }
+ // Old simulations had no review gates. Retain their inputs but never infer a pass.
+ return {...create(t.demo?demos[t.level]:t,t.demo),id:t.id,time:t.time,trail:['旧版任务已保留，按新版重新验收。']};
+}
+const snapshot=null;
+let task=create(demos[3],true,1),records=[],page='desk',wide=false,timer=0,speed=1,toastId;
+if(!snapshot)try{const data=JSON.parse(localStorage.getItem(code));if(data&&Array.isArray(data.records)&&data.task?.level>=0&&data.task.level<4){records=data.records.map(restore);task=restore(data.task)}}catch{}
+function save(){
+ task.time=Date.now();
+ records=[task,...records.filter(t=>t.id!==task.id)].slice(0,30);
+ try{localStorage.setItem(code,JSON.stringify({task,records}))}catch{volatile=true}
+}
+let volatile=false;
+const current=()=>build(task)[task.at],owner=(s,k,t=task)=>t.switches[k]==='take'?0:s.i;
+function say(s){$('toast').textContent=s;$('toast').hidden=false;clearTimeout(toastId);toastId=setTimeout(()=>$('toast').hidden=true,2400)}
+function showNav(){
+ if(snapshot){
+  $('nav').innerHTML='<button class="on" aria-current="page" data-page="chain">'+ic('chat')+'交接快照</button>';
+  const brand=document.querySelector('.brand');
+  brand.dataset.page='chain';
+  brand.setAttribute('aria-label','万籁有声 · Agent Ensemble 交接快照');
+  document.querySelector('.new').hidden=true;
+  return;
+ }
+ $('nav').innerHTML=[['desk','map','工作台'],['crew','crew','角色分工'],['chain','chat','会话交接'],['log','history','演练记录']].map(([id,icon,title])=>`<button data-page="${id}" class="${page===id?'on':''}" ${page===id?'aria-current="page"':''}>${ic(icon)}${title}</button>`).join('');
+}
+const author=t=>owner(build(t)[work(t)],work(t),t);
+const waiting={
+ hold:[0,'等待补证','缺少必要条件，当前路径已暂停。核对原因与补充证据后，仍需完成原检查。','补充证据'],
+ scope:[5,'执行前核验','检查工作范围、权限、停止与恢复条件。缺少独立人员或依据时，暂停当前路径。','核验执行条件'],
+ release:[5,'终验前核验','核对本版评审、反例复验及适用的恢复证据。通过后交给负责人验收。','核验验收依据'],
+ expert:[6,'专项答疑','只读核实一个问题，依据交还提问者后退出。','提交答复'],
+ serial:[2,'先完成 A','A 完成自测并交接样例后，才可启动 B。','A 已交付']
+};
+function checkpoint(t=task){
+ if(t.done)return;
+ if(t.hold)return 'hold';
+ if(t.question)return 'expert';
+ if(watched(t)&&t.at>=work(t)&&t.proof.scope!==t.rev)return 'scope';
+ if(t.issue)return;
+ if(pair(t)&&t.mode==='serial'&&t.at===work(t)&&!t.delivered)return 'serial';
+ if(watched(t)&&build(t)[t.at].gate==='finish'&&t.proof.release!==t.rev)return 'release';
+}
+function active(){
+ const t=task,g=checkpoint(t);
+ if(t.done||g==='hold')return [];
+ if(g)return [waiting[g][0]];
+ if(t.issue)return [t.issue.to];
+ if(t.delivered&&t.at===work(t))return [6-t.delivered];
+ const s=current();
+ return [owner(s,t.at),s.partner].filter(x=>x!==undefined);
+}
+function status(t=task){
+ const g=checkpoint(t);
+ if(t.done)return '演练完成';
+ if(g)return g==='hold'?'已暂停':actor(waiting[g][0],t)+' · '+waiting[g][1];
+ if(t.issue)return (watched(t)?'独立监督':'退回 '+t.returns+' 次')+' · 待处理';
+ if(t.delivered&&t.at===work(t))return actor(t.delivered,t)+' 已交付';
+ return watched(t)?'独立监督 · '+(t.proof.release===t.rev?'已核验':t.proof.scope===t.rev?'待终验':'待核验'):'负责人监督';
+}
+function channels(){
+ const t=task,writer=author(t),two=pair(t),edges=[];
+ const add=(from,to,label,what,stage,both=false)=>edges.push({from,to,label,what,stage,both});
+ const last=build(t).length-1,review=last-1;
+ if(t.level!==1&&writer!==0)add(0,1,t.level===3?'定样例':'查证','给出目标、禁区和版本。只查能改变下一步的证据。',t.level===3?0:1,t.level===0&&!needsAudit(t));
+ if(t.level>=2){
+  add(1,writer,'复现',t.demo?t.level===2?'对照 0、False 和 None，定位转为空串的第一步。':'核对数量 0 和空筛选的请求差异。把样例直接交给开发者。':'直交版本、入口、最小复现和已排除项。',work(t));
+  if(two){
+   const coding=t.at===1&&!t.issue;
+   add(2,4,coding?(t.mode==='parallel'?'交换样例':'交付样例'):'互测',build(t)[coding?1:2].note,coding?1:2,!coding||t.mode==='parallel');
+  }
+ }
+ if(needsAudit(t)){
+  add(two?4:writer,3,writer===0?'复核':'送审','提交当前版本和验证入口。评审人根据需求独立设计反例，失败时直接退回作者。',review,writer===0);
+  if(writer!==0)add(3,0,'结论','只汇总覆盖范围、剩余风险和阻断项，由负责人核对集成结果。',last);
+ }
+ if(t.issue){
+  const {from,to,text}=t.issue;
+  if(from!==to&&(two||from!==4)){
+   const j=edges.findIndex(e=>[e.from,e.to].includes(from)&&[e.from,e.to].includes(to));
+   if(j>=0)edges.splice(j,1);
+   add(from,to,'退回',text,work(t));
+  }
+ }
+ return edges;
+}
+function exchange(e){
+ if(task.demo&&task.level===3&&e.label!=='退回'){
+  if(e.both||e.label==='交付样例')return '用同一批订单互验。按创建时间从新到旧，甲、乙、丙的数量分别为 0、1、0。筛选 0 应得到甲、丙，清空后应恢复甲、乙、丙。';
+  if(e.label==='送审')return '先独立设计边界用例，再核对列表和 CSV。例如，清空筛选后立刻导出，仍应包含甲、乙、丙。';
+ }
+ return e.what;
+}
+function relay(j){
+ const e=channels()[j],{from,to,label,both}=e;
+ const copyRole=i=>`<button class="outline" data-act="rolePrompt" data-i="${i}">${ic('copy')}复制 ${both&&pair(task)&&kind(i)===2?(i===2?'A':'B'):actor(i)} 的指令</button>`;
+ popup('直接交接 · '+label,`<div class="row relay">${roleIcon(kind(from))}<b>${actor(from)}</b>${both?'↔':ic('right')}${roleIcon(kind(to))}<b>${actor(to)}</b></div>
+ <div class="subbox"><b>v${task.rev} · ${label}</b>${esc(exchange(e))}</div>
+ <p class="small">只传版本、新证据和下一步。接口变更、资源冲突或同例实测仍有分歧时，再请负责人协调。</p>
+ <div class="relayActions">${both?copyRole(from):''}${copyRole(to)}</div>`);
+}
+function drawMap(){
+ const root=$('scene'),w=root.clientWidth,h=root.clientHeight;
+ if(!w||!h||page!=='desk'||solo(task))return;
+ const gate=checkpoint(),focus=waiting[gate]?.[0];
+ if(focus>=5){
+  const at=focus===5?0:task.asker??0;
+  $('nodes').innerHTML=[at,focus].map((i,j)=>`<button class="node ${j?'live':''}" data-member="${i}" style="--x:${w<460?50:j?73:27}%;--y:${w<460?j?75:25:50}%">
+   ${roleIcon(kind(i))}<span class="who"><b>${actor(i)}</b><small>${members[kind(i)].role}</small></span><i class="spot ${j?'':'wait'}"></i></button>`).join('');
+  $('links').innerHTML=`<path class="wire live" d="M${w<460?w/2:w*.27} ${w<460?h/4:h/2} L${w<460?w/2:w*.73} ${w<460?h*.75:h/2}"/>`;
+  $('edges').innerHTML=`<button class="edge live" data-act="next" style="--x:50%;--y:50%">${waiting[gate][1]}</button>`;
+  return;
+ }
+ const edges=channels(),team=active(),dual=pair(task);
+ const ids=[0,1,2,4,3].filter(i=>duties(i)||edges.some(e=>e.from===i||e.to===i));
+ const narrow=w<485,side=narrow?.206:.22,other=1-side;
+ // Keep each hand-off on its own lane, with short routes for one- and two-person tasks.
+ const pos=[[.5,.13],[side,.493],[dual?side:.5,.865],[other,.493],[other,.865]];
+
+ if(ids.length===2){
+  pos[0]=[side,.5];pos[ids[1]]=[other,.5];
+ }else if(ids.length===3){
+  pos[0]=[.5,.23];pos[1]=[side,.73];pos[3]=[other,.73];
+ }
+ const point=i=>[pos[i][0]*w,pos[i][1]*h];
+ const loc=(x,y)=>`--x:${x}px;--y:${y}px`;
+ $('nodes').innerHTML=ids.map(i=>{
+  const n=kind(i),m=members[n],busy=team.includes(i),returned=task.issue?.to===i;
+  const job=dual&&n===2?scope(i):m.role,desc=returned?'待修正':busy?'协作中':task.delivered===i&&task.at===work(task)?'已交付':'待命';
+  return `<button class="node ${returned?'problem':busy?'live':''}" data-member="${i}" style="${loc(...point(i))}" aria-label="${actor(i)}，${esc(job)}，${desc}。查看角色" title="${actor(i)} · ${esc(job)} · ${desc}">
+   ${roleIcon(n)}<span class="who"><b>${actor(i)}</b><small>${desc==='已交付'?desc:esc(job)}</small></span><i class="spot ${busy?'':'wait'}"></i>
+  </button>`;
+ }).join('');
+ const node=$('nodes').firstElementChild,dx=node.offsetWidth/2+4,dy=node.offsetHeight/2+4;
+ const wires=[],tags=[];
+ edges.forEach(({from,to,label,stage,both},j)=>{
+  const fail=label==='退回';
+  if(task.issue&&!fail)return;
+  const live=gate!=='hold'&&!task.done&&(stage===task.at||fail),future=!task.done&&task.at<stage;
+  const state=fail?'problem':live?'live':future?'future':'';
+  const [ax,ay]=point(from),[bx,by]=point(to),sx=Math.sign(bx-ax),sy=Math.sign(by-ay);
+  let pts,x=(ax+bx)/2,y=(ay+by)/2;
+  if(!sx)pts=[[ax,ay+sy*dy],[bx,by-sy*dy]];
+  else if(!sy)pts=[[ax+sx*dx,ay],[bx-sx*dx,by]];
+  else if(fail&&dual){
+   // A returned issue goes straight to the owner. All other routes are hidden.
+   const top=from===0;
+   x=top?ax:w/2;
+   pts=top?[[ax,ay+sy*dy],[ax,by],[bx-sx*dx,by]]:
+       [[ax+sx*dx,ay],[x,ay],[x,by],[bx-sx*dx,by]];
+  }else{
+   const center=pos[from][0]===.5;
+   pts=center?[[ax+sx*dx,ay],[bx,ay],[bx,by-sy*dy]]:
+              [[ax,ay+sy*dy],[ax,by],[bx-sx*dx,by]];
+   const [u,v]=pts[1],q=center?pts[0]:pts[2];
+   x=u+(q[0]-u)*(narrow?.035:.41);y=v;
+  }
+  const route=rounded(pts);
+  const name=actor(from)+(both?' ↔ ':' → ')+actor(to);
+  wires.push(`<path class="wire ${state}" d="${route}"/>`);
+  if(live&&!fail&&!both)wires.push(`<path class="wire travel" d="${route}"/>`);
+  function arrow([u,v],[a,b]){
+   return `<path class="wire ${fail?'problem':live?'live':''}" d="M-5 -3.7 0 0-5 3.7" transform="translate(${u} ${v}) rotate(${Math.atan2(v-b,u-a)*180/Math.PI})"/>`;
+  }
+  wires.push(arrow(pts.at(-1),pts.at(-2)));
+  if(both)wires.push(arrow(pts[0],pts[1]));
+  tags.push(`<button class="edge ${state}" data-relay="${j}" style="${loc(x,y)}" title="${name}" aria-label="${label}，${name}">${label}</button>`);
+ });
+ $('links').innerHTML=wires.join('');$('edges').innerHTML=tags.join('');
+}
+function rounded(points){
+ let path='M'+points[0].join(' ');
+ for(let i=1;i<points.length-1;i++){
+  const [x,y]=points[i];
+  const towards=([u,v])=>{
+   const r=Math.min(16,Math.hypot(u-x,v-y)*.42);
+   return [x+r*Math.sign(u-x),y+r*Math.sign(v-y)].join(' ');
+  };
+  path+=' L'+towards(points[i-1])+' Q'+x+' '+y+' '+towards(points[i+1]);
+ }
+ return path+' L'+points.at(-1).join(' ');
+}
+function details(step,k){
+ const g=checkpoint();
+ if(g==='hold')return task.hold+'。'+waiting[g][2];
+ if(g==='expert')return actor(task.asker)+' 提问 · '+task.question+'　'+waiting[g][2];
+ if(g==='scope'||g==='release')return (task.risk?'高影响':'累计退回 '+task.returns+' 次')+' · '+waiting[g][2];
+ if(task.trial)return task.trial;
+ if(task.issue)return `${task.issue.from===task.issue.to?actor(task.issue.to):actor(task.issue.from)+' → '+actor(task.issue.to)} · ${task.issue.text}。按原例处理并自测。`;
+ if(task.kept?.[k])return step.note+' 本轮调整 · '+task.kept[k];
+ if(task.switches[k]==='take')return '原开发者已停止写入。负责人核对差异、排除项与剩余范围后接手，先运行最小验证。';
+ if(g==='serial')return '先由 A 完成'+scope(2)+'并自测。B 等待样例，不占用执行名额。';
+ if(task.delivered&&k===work(task))return actor(task.delivered)+' 已停写，'+actor(6-task.delivered)+' 继续处理'+scope(6-task.delivered)+'。交付后双方只读互测。';
+ return step.note;
+}
+const solo=t=>t.level===1&&!needsAudit(t);
+function panel(){
+ const steps=build(task),done=task.done,k=task.at,g=checkpoint(),extra=waiting[g];
+ $('dispatch').innerHTML=ic(g==='expert'?'bulb':g==='hold'?'pause':'eye')+esc(status());
+ const stage=done?'已完成':`<b>${pad(k+1)}</b> / ${pad(steps.length)}`;
+ $('panel').innerHTML=`<div class="spread panelHead"><h2>任务进度</h2><span class="count">${stage}</span></div>
+ <div class="track" style="--n:${steps.length}">${steps.map((s,j)=>{
+  const now=!done&&j===k,pass=done||j<k,issue=now&&task.issue;
+  const assignees=now&&extra?[extra[0]]:now?active():[owner(s,j),s.partner].filter(i=>i!==undefined);
+  const who=assignees.map(i=>actor(i)).join('、');
+  const label=now&&extra?extra[1]:issue?'退回'+(task.level?'修复':'查证'):now&&task.delivered&&j===work(task)?'继续实施':s.name;
+  const stage=now?'进行中':pass?'已完成':'待执行';
+  return `<div class="step ${pass?'done':now?'current':''} ${issue?'problem':''}">
+   <button data-step="${j}" class="stepBtn" ${now?'aria-current="step"':''} aria-label="第 ${j+1} 步，${label}，${stage}，${who}">
+    <span class="stepState">${pass?ic('check'):j+1}</span><b>${label}</b><small>${who}${(!now||!g)&&task.switches[j]==='take'?'接手':''}</small>
+   </button>
+   ${now||solo(task)?`<div class="stepBody">${esc(now?details(s,j):s.note)}${task.trial||!now||g==='hold'?'':`<div class="row review">
+    ${g==='expert'||g==='scope'||g==='release'?'':`<button class="textBtn" data-act="inspect">${ic('scan')}本轮自检</button>`}
+    <button class="textBtn" data-act="${extra&&g!=='serial'?'hold':'block'}">${ic('alert')}${extra&&g!=='serial'?'缺少证据，暂停':'模拟阻塞'}</button>
+   </div>`}</div>`:''}
+  </div>`;
+ }).join('')}</div>
+ ${done?`<div class="finish">${task.risk?'已完成回退演练。真实切换仍需授权。':'演练完成。可复制任务指令交给开发工具 执行。'}</div>`:''}`;
+ $('control').innerHTML=`<div class="playrow">
+  <button class="textBtn" data-act="play" id="play" title="${timer?'暂停演练':'自动演练'}">${ic(timer?'pause':'play')}${timer?'暂停演练':'自动演练'}</button>
+  <button class="speed" title="切换播放速度" aria-label="切换播放速度，当前 ${speed} 倍" data-act="speed">${speed}×</button>
+  <span class="divider"></span><button class="iconbtn" data-act="reset" aria-label="重置演练" title="重置演练">${ic('reset')}</button>
+  <span class="version">演练版本 v${task.rev}</span>
+ </div>
+ <div class="buttons">
+  <button class="outline" data-act="back" aria-label="上一步" ${task.trial||task.issue||g&&g!=='serial'||!k&&!done?'disabled':''}>${ic('left')}上一步</button>
+  <button class="primary" data-act="next">${done?'再次演练':action()}${ic(done?'reset':k===steps.length-1?'check':'right')}</button>
+ </div>`;
+}
+function drawDesk(follow=false){
+ $('pick').innerHTML=`<span>${esc(task.title)}</span>${ic('down')}`;
+ $('pick').title='切换演练任务';
+ $('type').innerHTML=`<span class="level">L${task.level} · ${routes[task.level]}</span>${task.risk?'<span class="risk">高影响</span>':''}`;
+ $('goal').textContent=task.goal||build(task)[0].note;
+ const one=solo(task);
+ $('desk').classList.toggle('solo',one);
+ $('desk').classList.toggle('short',!one&&task.level<2&&!(task.level===0&&needsAudit(task)));
+ $('desk').classList.toggle('hasIssue',!!task.issue);
+ $('soloRole').hidden=!one;
+ if(one){
+  const lead=active()[0]??0;
+  $('soloRole').innerHTML=roleIcon(kind(lead))+actor(lead)+' <small>'+(task.question?'专项答疑':'单人处理')+'</small>';
+  $('soloRole').dataset.member=lead;
+ }
+ $('desk').classList.toggle('wide',wide);
+ $('wide').innerHTML=ic(wide?'shrink':'expand');
+ $('wide').title=wide?'还原关系图':'展开关系图';$('wide').setAttribute('aria-label',$('wide').title);
+ panel();drawMap();
+ if(follow&&!wide&&matchMedia('(max-width:880px)').matches){
+  $('panel').querySelector('.current,.finish')?.scrollIntoView({block:'nearest'});
+ }
+ $('announce').textContent=task.done?'演练完成':`第 ${task.at+1} 步，${waiting[checkpoint()]?.[1]||(task.issue?'退回处理':task.delivered&&task.at===work(task)?'继续实施':current().name)}，${details(current(),task.at)}`;
+}
+function pause(){clearInterval(timer);timer=0}
+const labels={cross:'交叉互测',audit:'提交复核',finish:'核对验收'};
+const action=()=>task.trial?'对比结果':checkpoint()?waiting[checkpoint()][3]:task.issue?(task.level?'修复自测':'重新查证'):labels[current().gate]||'下一步';
+function note(body,ids=[0]){
+ const roles=[...new Set(ids.filter(i=>i!=null).map(i=>actor(i)))];
+ task.trail.push({rev:task.rev,roles,body});
+ if(task.trail.length>120){task.trail.shift();task.truncated=true}
+}
+const lineOf=e=>typeof e==='string'?e:'v'+e.rev+' · '+e.roles.join(' → ')+' · '+e.body;
+function refresh(message,ids){
+ pause();modal.close();if(message)note(message,ids);save();drawDesk(true);
+}
+function rewind(){
+ task.rev++;task.proof={};task.done=false;task.at=work(task);delete task.delivered;
+}
+function invalidate(k){
+ const t=task;
+ for(const s of build(t).slice(k))if(s.gate)delete t.proof[s.gate];
+ delete t.proof.release;
+ if(k<=work(t)){delete t.proof.scope;delete t.delivered}
+}
+function go(n){
+ const t=task,p=build(t),k=t.at,g=checkpoint();
+ if(!t.done){
+  if(t.trial){pause();panel();return compare()}
+  if(g&&(g!=='serial'||n>=k)){pause();panel();return checkDialog(g)}
+  if(t.issue||n>k&&p[k].gate){pause();panel();return verify()}
+ }
+ if(n>k+1){panel();say('先完成当前步骤，再继续演练');return}
+ if(n===k&&!t.done){panel();return}
+ if(n<=k)invalidate(n);
+ if(n>k){
+  const next=p[n],from=active(),to=next?[owner(next,n),next.partner]:[];
+  const scopeCheck=watched(t)&&n===work(t)&&t.proof.scope!==t.rev;
+  note(p[k].name+' · '+details(p[k],k),[...from,...(scopeCheck?[5]:to)]);
+ }else note('返回步骤 · '+p[Math.max(0,n)].name,[0,owner(p[k],k)]);
+ t.at=Math.min(p.length-1,Math.max(n,0));t.done=false;
+ if(current().gate||checkpoint())pause();
+ save();drawDesk(true);
+}
+function change(t){pause();task=t;wide=false;save();pageTo('desk')}
+function reset(){change(create(task,task.demo))}
+function run(){
+ if(timer){pause();panel();return}
+ if(task.done)reset();
+ if(checkpoint()||current().gate||task.issue||task.trial)return go(task.at+1);
+ timer=setInterval(()=>go(task.at+1),5000/speed);panel();
+}
+function tests(key){
+ const t=task,f=t.demo&&t.level===3,csv=t.demo&&t.level===2;
+ if(key==='fix')return [t.level?'已在旧版本复现，最小修复后原例和相邻用例均通过':'已重新核对来源和反例，修正结论或说明局限'];
+ if(key==='cross')return [
+  (pair(t)?'A 验 B':'入口 B')+' · '+(f?'回读 CSV，筛选 0 得到甲、丙，顺序一致':'按约定输入独立核对输出和顺序'),
+  (pair(t)?'B 验 A':'入口 A')+' · '+(f?'列表区分空筛选和零值，清空后恢复甲、乙、丙':'从边界输入反查调用方处理')];
+ if(key==='audit')return ['非作者从原需求另选反例，已独立验证'+(f?'清空后立即导出仍有甲、乙、丙':csv?'预览和回读保留 0、False 和引号':'边界行为'),
+   ...(t.risk?['已演练部分失败、停止条件和恢复原状，已核对数据完整性，未执行真实切换']:[])];
+ return t.level===0?['结论有来源，已说明适用版本、局限和不确定项']:t.level===1?['目标和相邻状态通过，已核对最终差异']:['同一版本的用户路径及必跑检查均通过','已核对最终差异、旧失败和未覆盖项，无未解阻断'];
+}
+function verify(){
+ if(checkpoint())return checkDialog(checkpoint());
+ const t=task,s=current(),key=t.issue?'fix':s.gate;
+ if(!key)return;
+ const proof=tests(key),cases=(t.cases||[]).filter(x=>x.key===key||key==='audit'&&(x.from===x.to||!pair(t)&&x.key==='cross')),repeat=cases.length>0;
+ popup((key==='fix'?action():labels[key])+' · v'+t.rev,`<p>${esc(details(s,t.at))}</p>
+ ${repeat?`<div class="subbox"><b>原发现者或替代复核人按原例重验</b>${cases.map(x=>actor(x.from)+' · '+esc(x.text)).join('<br>')}</div>`:''}
+ <form id="proof"><div class="subbox"><b>本地演练 · 逐项确认</b>${proof.map(x=>`<label class="check"><input type="checkbox" required>${x}</label>`).join('')}
+ ${repeat?'<label class="check"><input type="checkbox" required>非作者已在本版按原例复验全部反例</label>':''}
+ </div>
+ ${t.demo?'':'<label>验证依据<input name="evidence" required maxlength="150" placeholder="输入、预期与实际，或验证结果的位置"></label>'}
+ <button class="primary block" type="submit">${ic('check')}${key==='finish'?'完成演练':key==='fix'?'交回复验':'通过并继续'}</button></form>${pauseButton}
+ ${key==='fix'?'':`<button class="outline block" data-act="fail">${ic('alert')}发现反例，退回${t.level?'修复':'查证'}</button>`}`);
+ $('proof').onsubmit=e=>{
+  e.preventDefault();
+   if(t!==task||checkpoint()||current().gate!==s.gate||!!t.issue!==(key==='fix'))return;
+  const ev=e.target.elements.evidence;
+  if(ev&&!ev.value.trim()){ev.focus();return}
+  modal.close();
+  const result=(ev?.value.trim()||proof.join('、'));
+  const recipient=key==='finish'?[]:key==='audit'&&watched(t)?[5]:[build(t)[t.at+1]?.i];
+  note((key==='fix'?action():s.name)+'通过 · '+result,[...active(),...recipient]);
+  if(key==='fix'){delete t.issue;t.at++}
+  else{
+   t.proof[key]=t.rev;
+   if(key==='finish'){
+    if(watched(t)&&(t.proof.scope!==t.rev||t.proof.release!==t.rev)){
+     delete t.proof.finish;say('须先补齐本版监督依据');return refresh()
+    }
+    const missing=build(t).findIndex(step=>step.gate&&t.proof[step.gate]!==t.rev);
+    if(missing>=0){invalidate(missing);t.at=missing;say('有检查尚未通过')}
+    else t.done=true;
+   }else t.at++;
+  }
+  save();drawDesk(true);
+ };
+}
+function reject(){
+ const t=task,key=current().gate;
+ const example=t.demo?['候选库版本与引用文档不一致','加载失败时也显示了空列表文案','CSV 回读时 False 变成了空串',key==='cross'?'筛选 0 预期甲丙，CSV 却包含乙':'清空后立即导出预期甲乙丙，实际仍为甲丙'][t.level]:'';
+ popup('退回处理',`<form id="failure">${pair(t)?`<label>负责处理<select name="to"><option value="4">${actor(4)} · ${esc(scope(4))}</option><option value="2">${actor(2)} · ${esc(scope(2))}</option></select></label>`:''}
+ <label>反例、预期与实际<textarea name="reason" required maxlength="140" rows="3">${example}</textarea></label>
+ <p>本次演练会清除旧版通过标记。处理后须按原例复验，缺席时由另一非作者接替。</p>
+ <button type="submit" class="primary block">退回并重新验证</button></form>`);
+ $('failure').onsubmit=e=>{
+  e.preventDefault();const data=new FormData(e.target),text=data.get('reason').trim();
+  if(!text)return e.target.elements.reason.focus();
+  const to=pair(t)?Number(data.get('to')):author(t);
+  const from=key==='cross'&&pair(t)?(to===4?2:4):current().i;
+  note('退回 · '+text,[from,to]);
+  t.returns++;if(from===to)t.selfReview=true;
+  rewind();t.issue={text,key,from,to};
+  t.cases??=[];
+  if(!t.cases.some(x=>x.key===key&&x.from===from&&x.to===to&&x.text===text))t.cases.push(t.issue);
+  modal.close();save();drawDesk(true);
+ };
+}
+function pageTo(n){
+ const label=$('localMode');
+ if(label){label.innerHTML='<i></i>'+(n==='chain'&&!historyTask?(snapshot?'只读快照':'本机索引'):'本地演练');label.title='本机保存，不会启动代理或自动转发'}
+ pause();page=n;showNav();$('desk').hidden=n!=='desk';$('other').hidden=n==='desk';
+ if(n==='desk')drawDesk();
+ if(n==='chain')renderChain();
+ if(n==='crew')$('other').innerHTML=`<h1>角色分工</h1><p>六种职责按需启用。常规任务由负责人监督。高影响或累计两次退回时，独立监督员分两次核验。</p>
+ <div class="roster">${members.map((m,i)=>`<article class="member">${roleIcon(i)}<h2 class="row">${m.name}<span class="role">${m.role}</span></h2><p>${m.job}</p><button data-member="${i>=4?i+1:i}">分工与交接 ${ic('arrow')}</button></article>`).join('')}</div>`;
+ if(n==='log')$('other').innerHTML=`<div class="spread"><h1>演练记录</h1>${records.length?'<button class="outline" data-act="clear">清空记录</button>':''}</div>
+ <p>${volatile?'本次记录仅保存在当前页面。':'最近 30 个任务保存在当前浏览器。'}演练仅展示协作流程，不会运行代码或调用真实代理。</p>
+ ${records.length?records.map((t,j)=>`<article class="log"><span class="level">L${t.level}</span><div class="logTitle"><h3>${esc(t.title)}</h3><span class="muted small">${new Date(t.time).toLocaleString('zh-CN',{hour12:false})} · ${t.done?'演练结束':t.at+1+' / '+build(t).length+' 步'}${t.risk?' · 高影响':''}${Object.keys(t.switches).length||t.kept||t.trial?' · 已调整路径':''}</span></div><div class="logBtns"><button class="outline" data-info="${j}">详情</button><button class="primary" data-load="${j}">${t.done?'重新演练':'继续演练'}${ic('right')}</button></div></article>`).join(''):`<div class="empty">${ic('history')}<h3>还没有操作记录</h3><button class="primary" style="margin-top:20px" data-page="desk">前往工作台</button></div>`}`;
+ window.scrollTo(0,0);
+}
+const modal=$('modal');
+function popup(title,body){
+ if(timer){pause();panel()}
+ modal.innerHTML=`<div class="spread modalHead"><h2 id="modalTitle">${title}</h2><button data-act="close" class="iconbtn" aria-label="关闭">${ic('close')}</button></div><div class="modalBody">${body}</div>`;
+ if(!modal.open)modal.showModal();modal.scrollTop=0;
+}
+function duties(i,t=task){
+ if(i===5)return watched(t)?'执行前核查、终验前核查':'';
+ if(i===6)return t.question?'专项答疑':'';
+ return build(t).filter((s,k)=>owner(s,k,t)===i||s.partner===i).map(s=>s.name).join('、');
+}
+function character(i){
+ const n=kind(i),m=members[n],steps=duties(i);
+ const links=channels().map((e,j)=>[e.from,e.to].includes(i)?`<button class="outline block" data-relay="${j}">${actor(e.from)} ${e.both?'↔':'→'} ${actor(e.to)} · ${e.label}</button>`:'').join('');
+ popup(`<span class="row">${actor(i)}<span class="role">${m.role}</span></span>`,
+ `<div>${roleIcon(n)}</div><p>${m.job}</p><div class="subbox"><b>本次分工</b>${steps||'待命，本次无需参与。'}${pair(task)&&n===2?' · '+esc(scope(i)):''}<br>${m.limit}</div>
+ <div class="subbox"><b>交付与交接</b>${m.out}。${m.take}</div><div class="subbox"><b>本轮自检</b>${adapt[n]}</div>
+ <div class="splitActions">
+ <button class="outline" data-story="${i}">演练过程</button>
+ <button class="outline" data-rolebook="${i}">${ic('chat')}同角色会话</button></div>
+ ${links}${steps?`<button class="block outline" data-act="rolePrompt" data-i="${i}">${ic('copy')}复制角色指令</button>`:''}
+ ${i===2&&pair(task)?'<button class="block outline" data-member="4">查看开发者 B 的分工</button>':''}`);
+}
+const modeOptions=mode=>Object.entries(modes).map(([id,name])=>`<option value="${id}" ${id===mode?'selected':''}>${name}</option>`).join('');
+function plan(){
+ const t=task,g=checkpoint(),list=active(),adjust=!t.done&&!t.trial&&!t.hold&&!t.question;
+ const dual=t.level===3,stage=t.at===work(t)&&!t.issue;
+ const row=list.map(i=>actor(i)).join('、')||(t.done?'完成':'暂停');
+ popup('动态分工',`<p>v${t.rev}　${row}　·　累计退回 ${t.returns} 次</p>
+ <div class="subbox"><b>${status()}</b>${watched(t)?'独立监督员在执行前和终验前核验。其间释放名额，换人或减员保留监督要求。':'负责人常规检查。高影响或累计退回两次，自动加入独立监督员。'}
+ <div class="splitActions"><button class="textBtn" data-member="5">${ic('eye')}监督员</button><button class="textBtn" data-member="6">${ic('bulb')}领域专家</button></div></div>
+ ${dual?`<div class="subbox"><b>${modes[t.mode]} · A ${esc(scope(2))} / B ${esc(scope(4))}</b>
+ ${t.issue?'保留未决反例，直接交给当前写者。':pair(t)?'只安排已就绪的工作。交付后退出实施，互测时再只读参与。':'同根因只改一处，分析师单独复验两条路径。'}
+ ${adjust&&stage&&t.mode==='parallel'&&!g?`<div class="splitActions">${t.delivered?'<button class="outline" data-act="restorePair">恢复双路</button>':[2,4].map(i=>`<button class="outline" data-act="deliver" data-i="${i}">${i===2?'A':'B'} 已交付</button>`).join('')}</div>`:''}</div>`:
+ `<div class="subbox"><b>${routes[t.level]}</b>${build(t).map((s,k)=>actor(owner(s,k))+' · '+s.name).join('<br>')}</div>`}
+ ${adjust&&dual?`<label>按当前依赖调整<select id="mode">${modeOptions(t.mode)}</select></label>
+ <button data-act="replan" class="block outline" disabled>调整分工</button>`:''}
+ ${adjust?`<div class="splitActions"><button class="outline" data-act="ask">请领域专家</button>${t.risk?'':'<button class="outline" data-act="risk">升级为高影响</button>'}</div>
+ <p class="small">改分工或升级风险会保留同一任务、退回次数和反例，重新检查受影响的步骤。</p>`:
+ t.done?'':`<button class="primary block" data-act="next">${action()}</button>`}`);
+ if(adjust&&dual)$('mode').onchange=e=>modal.querySelector('[data-act="replan"]').disabled=e.target.value===t.mode;
+}
+function reassign(mode){
+ const t=task,k=t.at;
+ if(t.done||t.hold||t.question||t.trial)return;
+ if(mode==='risk')t.risk=true;
+ else{
+  t.mode=mode;delete t.switches[work(t)];
+  if(t.issue){
+   // Keep the original finding and its owner in the regression history.
+   const originalTo=t.issue.originalTo??t.issue.to;
+   t.issue={...t.issue,originalTo,to:pair(t)&&originalTo===4?4:2};
+  }
+ }
+ rewind();t.at=Math.min(k,t.at);
+ refresh(mode==='risk'?'升级为高影响，增加监督和回退演练':'确认停写并调整分工 · '+modes[mode]);
+}
+function deliver(i){
+ const t=task;
+ if(!pair(t)||t.at!==work(t)||t.issue||t.done||t.delivered||t.hold||t.trial||t.question||!active().includes(i))return;
+ t.delivered=i;refresh(actor(i)+' 已停写并交付，保留两路互测',[i,6-i]);
+}
+function evidenceForm(title,info,checks,submit,apply,field='',extra='',fields=''){
+ const t=task,rev=t.rev,at=t.at;
+ popup(title+' · v'+rev,`<p>${esc(info)}</p><form id="confirmStep">${fields}
+ ${checks.length?`<div class="subbox">${checks.map(s=>`<label class="check"><input type="checkbox" required>${esc(s)}</label>`).join('')}</div>`:''}
+ ${field?`<label>${field}<textarea name="evidence" rows="2" required maxlength="160" placeholder="请填写可复核的具体内容"></textarea></label>`:''}
+ <button class="primary block" type="submit">${submit}</button></form>${extra}`);
+ $('confirmStep').onsubmit=e=>{
+  e.preventDefault();
+  if(t!==task||t.rev!==rev||t.at!==at||t.done)return;
+  const input=e.target.elements.evidence,value=input?.value.trim();
+  if(input&&!value)return input.focus();
+  apply(value,e.target.elements);
+ };
+}
+function adjust(mode,i){
+ const t=task,ending=i!==undefined,expanding=mode==='parallel';
+ const stop='已收到停写回执，或环境已终止原写入任务并收回写权。失联不算停写';
+ const checks=[];
+ if(t.at>=work(t))checks.push(stop,'核对本版差异、运行中任务、未决项和下一项验证');
+ if(ending)checks.push('自测通过，已交付可复验的样例和结果');
+ else if(expanding)checks.push('有两项独立就绪工作，写入范围和运行资源隔离，并行收益超过协调成本');
+ else if(mode==='shared')checks.push('已确认共同根因，只需一个写者，保留两个入口的验证');
+ const label=ending?actor(i)+' 已交付':mode==='risk'?'升级为高影响':modes[mode];
+ evidenceForm(label,ending?'释放当前实施名额，互测时再只读参与。':'保留任务和未决问题。受影响的结论失效，按新版本重新验证。',checks,'确认并继续',()=>ending?deliver(i):reassign(mode),'',t.at>=work(t)?pauseAction(mode==='risk'?'riskHold':'hold'):'');
+}
+function pauseAction(action='hold'){
+ return `<button class="outline block" data-act="${action}">缺少证据，暂停</button>`;
+}
+const pauseButton=pauseAction();
+function stopPath(raiseRisk=false){
+ const t=task,held=active();
+ if(raiseRisk){t.risk=true;rewind();note('升级为高影响，尚未确认停写')}
+ t.hold=raiseRisk?'高影响任务停写交接':waiting[checkpoint()]?.[1]||(t.issue?'反例修复':current().name);
+ delete t.proof.scope;
+ delete t.proof.release;
+ refresh('暂停 · '+t.hold+' 缺少条件或证据',[...held,0]);
+}
+function askExpert(){
+ const t=task,ids=active();
+ const chooser=ids.length>1?`<label>提问人<select name="asker">${ids.map(i=>`<option value="${i}">${actor(i)}</option>`).join('')}</select></label>`:'';
+ evidenceForm('请领域专家','只读核实一个会改变下一步的问题，答复后释放名额。',[],'提交问题',(q,fields)=>{
+  t.question=q;t.asker=Number(fields.asker?.value??ids[0]);refresh('提问 · '+q,[t.asker,6]);
+ },'需要查清的问题','',chooser);
+}
+function checkDialog(g){
+ const t=task;
+ if(g==='serial')return adjust(null,2);
+ if(g==='hold')return evidenceForm('补充证据',t.hold+'仍待核查。补证后返回核验。',['恢复条件已满足，未扩大权限或写入范围',...(t.hold==='高影响任务停写交接'?['已收到停写回执或环境已终止任务并收回写权，已核对差异和未决项']:[])],'返回核验',ev=>{
+  delete t.hold;refresh('补充证据 · '+ev);
+ },'补充了什么，依据在哪里');
+ if(g==='expert')return evidenceForm('专项答疑',t.question,['只读答疑，指出适用条件，证据已交回提问者'],'交回答复并退出',ev=>{
+  const asker=t.asker;delete t.question;delete t.asker;refresh('领域专家答复并退出 · '+ev,[6,asker]);
+ },'结论与证据位置',pauseButton);
+ const checks=['监督员独立于负责人、全部作者和技术评审人，仅只读核验'];
+ if(g==='scope')checks.push('已核对授权范围和写入归属，无冲突','已明确停止、恢复条件和核验方法，监督不能授予权限');
+ else{
+  checks.push('已核对本版非作者独立评审和所有适用的互测证据');
+  if(t.cases?.length)checks.push('本版全部历史反例均由非作者复验');
+  if(t.risk)checks.push('已查验回退演练及数据完整性证据');
+ }
+ evidenceForm(waiting[g][1],details(current(),t.at),checks,'确认核验并退出',ev=>{
+  if(g==='release'){
+   const missing=build(t).findIndex(s=>s.gate&&s.gate!=='finish'&&t.proof[s.gate]!==t.rev);
+   if(missing>=0){invalidate(missing);t.at=missing;return refresh('缺少本版检查，退回复核')}
+  }
+  t.proof[g]=t.rev;refresh('监督员 · '+waiting[g][1]+'通过 · '+(ev||checks.slice(1).join('、')),[5,...active()]);
+ },t.demo?'':'核验人及依据位置',pauseButton);
+}
+function newTask(){
+ popup('新建演练任务',`<form id="taskform">
+ <label>任务名称<input name="title" autofocus placeholder="例如，修复分页重复加载" maxlength="55" required pattern=".*[^ ].*"></label>
+ <label>工作模式<select name="level">${routes.map((s,i)=>`<option value="${i}" ${i===2?'selected':''}>L${i}　${s}</option>`).join('')}</select></label>
+ <div id="parts" hidden><label>实现顺序<select name="mode">${modeOptions("serial")}</select></label><label>范围 A<input name="a" maxlength="32" placeholder="例如，列表"></label><label>范围 B<input name="b" maxlength="32" placeholder="例如，导出"></label></div>
+ <label>验收条件<textarea maxlength="128" rows="3" name="goal" placeholder="希望看到的结果、不能破坏的行为或限制"></textarea></label>
+ <label class="check"><input type="checkbox" name="risk">高影响任务，加入独立监督、复核与回退演练</label>
+ <p class="small">按所选模式生成演练步骤。可复制指令到所选工具 开始实际工作。</p>
+ <button class="primary block" type="submit">开始演练 ${ic('right')}</button></form>`);
+ $('taskform').elements.level.onchange=e=>$('parts').hidden=e.target.value!=='3';
+ $('taskform').onsubmit=e=>{
+  e.preventDefault();const d=new FormData(e.target),title=d.get('title').trim();if(!title){e.target.elements.title.focus();return}
+  modal.close();change(create({title,level:Number(d.get('level')),risk:d.has('risk'),mode:d.get('mode'),a:d.get('a').trim(),b:d.get('b').trim(),goal:d.get('goal').trim()}))
+ }
+}
+function pick(){
+ popup('切换示例任务',`<div class="choice">${demos.map((d,i)=>`<button class="option ${task.demo&&task.level===i?'pick':''}" data-demo="${i}"><span class="level">L${i}</span><span><b>${d.title}</b><small>${routes[i]}</small></span>${ic(task.demo&&task.level===i?'check':'arrow')}</button>`).join('')}</div><button class="outline block" data-act="new">${ic('plus')}新建自己的任务</button>`)
+}
+function inspect(){
+ const roles=[...new Set(active())];
+ popup('本轮自检 · '+current().name,`<p>新证据改变了哪个判断？若方法有效就继续，发现浪费时只调整一项。选择一个角色试用新方法。</p>
+ <div class="choice" style="margin-top:16px">${roles.map(i=>`<button class="option" data-act="retry" data-i="${i}">${roleIcon(kind(i))}<span><b>${actor(i)}</b><small>${adapt[kind(i)]}</small></span>${ic('arrow')}</button>`).join('')}</div>
+ <button class="outline block" data-act="close">沿用当前方法</button>`);
+}
+function improve(who){
+ const i=who??task.issue?.to??owner(current(),task.at),trial=actor(i)+' · '+adapt[kind(i)];
+ task.trial=trial;note('试验 · '+trial,[i]);
+ modal.close();pause();save();drawDesk(true);say('只调整本轮方法，用原样例比较');
+}
+function compare(){
+ popup('对比同一验收样例',`<p>${esc(task.trial)}</p>
+ <div class="subbox"><b>先看质量，再看时间与 token</b>相同版本、相同输入。若漏验、有新回归或看不出收益，恢复原方法。只影响本次演练。</div>
+ <button class="primary block" data-act="keep">覆盖不降且有收益，保留</button>
+ <button class="outline block" data-act="undo">无改善或证据不足，撤回</button>`);
+}
+function block(){
+ if(task.trial)return compare();
+ const can=owner(current(),task.at)===2&&!pair(task)&&!task.issue&&task.at===work(task);
+ popup('模拟阻塞',`<p><strong>${current().name}</strong> 阶段连续两轮没有新证据。先换实验，缺专项判断时请只读专家回答一个问题，拿到证据就结束。</p>
+ <div class="choice" style="margin-top:18px">
+ <button class="option" data-act="retry">${ic('search')}<span><b>改变验证方法</b><small>${adapt[kind(task.issue?.to??owner(current(),task.at))]}</small></span>${ic('arrow')}</button>
+ <button class="option" data-act="ask">${ic('bulb')}<span><b>请领域专家</b><small>只读核实一个关键判断，交还依据后退出。</small></span>${ic('arrow')}</button>
+ ${can?`<button class="option" data-act="handover">${ic('crew')}<span><b>将实现工作交给负责人</b><small>确认开发者已停止写入，再由负责人接手。</small></span>${ic('arrow')}</button>`:''}
+ <button class="option" data-act="hold">${ic('pause')}<span><b>暂停并保留进度</b><small>若缺少权限、验收条件或数据，待条件满足后再继续。</small></span>${ic('arrow')}</button>
+ </div>`);
+}
+function handover(){
+ popup('确认写入权交接',`<p>仅模拟移交本步骤的实现工作，保留未决问题和验证范围。</p>
+ <div class="subbox" style="margin-bottom:18px"><b>开发者 → 负责人</b>${esc(current().note)}</div>
+ <label class="check"><input type="checkbox" class="confirm">有停写回执，或环境已终止原写入任务并收回写权。失联不算停写</label><label class="check"><input type="checkbox" class="confirm">已核对版本、差异和下一项验证</label>
+ <button class="primary block" id="accept" data-act="take" disabled>确认接手</button>`);
+ modal.querySelectorAll('.confirm').forEach(el=>el.onchange=()=>$('accept').disabled=!!modal.querySelector('.confirm:not(:checked)'));
+}
+const instructions=['只读研究，给出依据、局限及反例。','单人最小修改，验证相邻行为。','先复现，证据直交作者。修复后独立复核。','先定样例，独占写入。按依赖实现，互测两处，再独立复核与集成。'];
+function command(i,client='Codex'){
+ const t=task,m=members[kind(i)];
+ const invoke=client==='Codex'?'$agent-ensemble ':client==='DSH'?'请使用项目技能 agent-ensemble（.agents/skills/agent-ensemble/SKILL.md）。':'';
+ const portable='保留用户改动。按就绪工作量增减人手，同一处只允许一个写者，换手前确认停写。相邻开发者只读互测，反例退回作者、非作者复验。高影响或同任务退回两次须有独立监督员，在执行前和终验前核验证据。缺能力或证据暂停相关工作，不得自称独立复核。';
+ return [invoke+t.title,client!=='Codex'&&portable,t.goal&&'验收　'+t.goal,instructions[t.level],
+  t.level===3&&`A ${scope(2)}，B ${scope(4)}。${modes[t.mode]}，仅在前置满足且资源独立时并行。`,
+  m&&`你是${actor(i)}，负责${duties(i)||'待命'}。${pair(t)&&kind(i)===2?'只写 '+scope(i)+'，互测时只读。':''}${m.limit}${m.take}`,
+  t.demo&&t.level===3&&'共同样例　按时间从新到旧，甲乙丙数量为 0、1、0。筛选 0 得甲丙，清空后恢复甲乙丙。',t.level===0&&'全程只读。',t.risk&&'另需非作者独立复核和回退演练，检查恢复完整性。未授权不执行不可逆操作。',
+  watched(t)&&'同任务累计退回 '+t.returns+' 次。独立监督员须在执行前及终验前另行核验，独立于负责人、作者和评审人。缺证暂停，演练不作真实依据。',
+  t.selfReview&&'本轮存在自验风险，原例另交非作者独立复验。',
+  '如已接入 Agent Ensemble MCP，先用 agent_ensemble_list 查重，按最新 rev 交接。',
+  t.question&&'待答问题　'+t.question,t.hold&&'暂停中，先补齐证据并复核　'+t.hold,
+  t.delivered&&t.at===work(t)&&actor(t.delivered)+' 已交付，核实停写后由 '+actor(6-t.delivered)+' 继续。保留两路互测。',
+  t.cases?.length&&'回归反例　'+[...new Set(t.cases.map(c=>c.text))].join(' / '),t.trial&&'本轮尝试　'+t.trial,t.kept?.[t.at]&&'本轮调整　'+t.kept[t.at],
+  t.switches[work(t)]==='take'&&'负责人接手实现前，须确认原作者停写并核对差异。','交接保留角色、可用会话标识、上游、版本、证据与下一步。只记录可见信息，缺少标识时勿虚构。'].filter(Boolean).join('\n');
+}
+async function copy(s,msg="已复制"){
+ let ok=false;
+ try{await navigator.clipboard.writeText(s);ok=true}catch{
+  const tmp=document.createElement('textarea');tmp.value=s;tmp.style='position:fixed;left:-9999px';(modal.open?modal:document.body).append(tmp);tmp.select();try{ok=document.execCommand('copy')}catch{}tmp.remove();
+ }
+ if(!ok){popup('手动复制指令','<textarea id="clipText" readonly rows="8">'+esc(s)+'</textarea>');$('clipText').select();return}
+ if(modal.open)modal.close();say(msg);
+}
+function guide(){
+ popup('使用指南',`<div class="help">
+ <div><h3>万籁有声 · Agent Ensemble</h3><p>“冥然兀坐，万籁有声。”中文名出自归有光《项脊轩志》。在工作台查看分工，进入「会话交接」追溯每个角色的发现和回应。</p></div>
+ <div><h3>独立组件</h3><p>在项目目录运行 <code>python3 agent-ensemble.pyz doctor</code> 检查客户端。用 <code>config codex</code>、<code>config dsh</code> 或 <code>config generic</code> 查看接入配置。连接后可直接在 Agent 中创建、领取和复核任务。用 <code>export 任务编号</code> 输出交接索引，在「会话交接」导入。</p></div>
+ <div><h3>本地演练</h3><p>关系图按任务展示分工，不会读取仓库、执行代码或启动真实代理。演练记录仅保存在本机浏览器。</p></div>
+ <div><h3>切换任务与角色</h3><p>点左上角任务名称选择 L0 至 L3 示例，或新建自己的任务。点选角色查看职责和写入权限，点连线上的文字查看双方交接内容。</p></div>
+ <div><h3>推进与接手</h3><p>点“动态分工”调整任务量、依赖或风险。交付后减员，新工作就绪可恢复双路。高影响或累计两次退回时，由独立监督员在执行和验收前核验。自动演练会停在检查项。反例直退作者，修后复验。点“本轮自检”随时调整一种方法。同一路线两轮无进展，可点“模拟阻塞”换验证方法。单人实施时可交接写入权。</p></div>
+ <div><h3>会话交接</h3><p>复制指令时选择 Codex、DSH 或通用。实际会话由工具创建，按上游登记或导入索引，即可追踪交接。演练单独保存。请勿输入敏感信息。</p></div></div>`)
+}
+
+// Keep conversation pointers separate from simulated tasks and their verification state.
+const indexKey='dev-flow-sessions-v1';
+let book=[],historyTask=null,filter='',client='Codex';
+function promptFor(i){
+ const clients=['Codex','DSH','通用'];
+ popup('复制指令',`<p>${esc(i==null?task.title:actor(i)+' · '+task.title)}</p>
+ <div class="choice" style="margin-top:16px">${clients.map((s,j)=>`<button class="option ${client===s?'pick':''}" data-client="${s}" ${i==null?'':'data-i="'+i+'"'}>${ic('copy')}<span><b>${s}</b><small>${['调用项目技能 agent-ensemble','DeepSeek Harness · 项目技能与简短备用规则','适用于其他工具，无需技能或专用命令'][j]}</small></span>${ic('arrow')}</button>`).join('')}</div>
+ <p class="small" style="margin-top:14px">只复制到剪贴板。实际运行后可在「会话交接」登记原会话。</p>`);
+}
+const uuid=/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+function originalLink(agent,ref){
+ if(agent==='Codex'&&uuid.test(ref))return 'codex://threads/'+ref;
+ if(!/^https?:\/\//i.test(ref))return '';
+ try{
+  const u=new URL(ref);
+  if(u.username||u.password||u.protocol!=='https:'&&!['localhost','127.0.0.1','[::1]'].includes(u.hostname))return '';
+  return u.href;
+ }catch{return ''}
+}
+function validated(rows){
+ if(!Array.isArray(rows)||rows.length>500)throw Error('请选择不超过 500 条的索引数组');
+ return rows.map((x,i)=>{
+  const field=(k,n)=>{
+   const v=typeof x?.[k]==='string'?x[k].trim():'';
+   if(!v||v.length>n)throw Error('第 '+(i+1)+' 条的 '+k+' 缺失或过长');
+   return v;
+  };
+  const role=field('role',24),agent=field('agent',24),title=field('title',70),note=field('note',800),parent=x.parent??0;
+  let ref=field('ref',600);
+  if(agent==='Codex')ref=ref.replace(/^codex:\/\/threads\/([a-f0-9-]+)\/?$/i,'$1');
+  if(!Number.isInteger(parent)||parent<0||parent>i)throw Error('第 '+(i+1)+' 条只能指向更早的交接');
+  if(!originalLink(agent,ref)&&(agent==='Codex'||!/^[-A-Za-z0-9_.@+~]{1,180}$/.test(ref)))throw Error('第 '+(i+1)+' 条请填写有效的会话 ID 或 HTTPS 链接');
+  return {role,agent,ref,title,note,parent};
+ });
+}
+if(snapshot)book=validated(snapshot);
+else try{book=validated(JSON.parse(localStorage.getItem(indexKey)||'[]'))}catch{}
+function persist(rows){
+ if(snapshot)return;
+ let clean;
+ try{clean=validated(rows);localStorage.setItem(indexKey,JSON.stringify(clean))}
+ catch(e){$('indexError').textContent=e.message||'本地保存失败，请先导出';return}
+ book=clean;showChain(null);
+}
+function showChain(t=null,who=''){
+ modal.close();historyTask=t;filter=who;pageTo('chain');
+}
+function drawEntry(x,i,rows){
+ const no=i+1,title=esc(x.title),parent=rows[x.parent-1];
+ const jump=(n,caption)=>`<button class="via" data-jump="${n}">${caption} #${pad(n)} ${esc(rows[n-1].role)}</button>`;
+ const links=rows.flatMap((e,k)=>e.parent===no?[jump(k+1,'后续')]:[]);
+ const url=originalLink(x.agent,x.ref);
+ return `<article class="entry" id="event${no}" tabindex="-1">
+ <div class="meta"><span class="ordinal">#${pad(no)}</span><b>${esc(x.role)}</b><span class="level">${esc(x.agent)}</span>
+ ${parent?jump(x.parent,'承接'):'<span class="muted">起点</span>'}</div>
+ <h3>${title}</h3><p>${esc(x.note)}</p>
+ <div class="meta">${url?`<a class="via" href="${esc(url)}" ${url.startsWith('http')?'target="_blank" rel="noopener noreferrer"':''}>打开原会话 ↗</a>`:x.agent==='DSH'?'<a class="via" href="dsh://open">打开 DSH ↗</a>':''}
+ <button class="via" data-ref="${i}" title="${esc(x.ref)}">${ic('copy')}复制${x.ref.startsWith('http')?'链接':'ID'}</button>
+ <button class="via" data-brief="${i}">复制交接</button>${snapshot?'':`<button class="via" data-follow="${no}">接续</button><button class="via" data-edit="${no}">编辑</button>`}</div>
+ ${links.length?`<div class="meta downstream">${links.join('')}</div>`:''}</article>`;
+}
+function renderChain(){
+ const t=historyTask,items=t?t.trail:book;
+ const by=e=>t?(typeof e==='string'?[]:e.roles):[e.role];
+ const names=[...new Set(items.flatMap(by))];
+ if(filter&&!names.includes(filter))names.push(filter);
+ const picker=(name,idx)=>`<button class="pickRole ${filter===name?'selected':''}" data-filter="${idx}">${esc(name||'全部角色')}<span>${name?items.filter(e=>by(e).includes(name)).length:items.length}</span></button>`;
+ const show=items.map((e,i)=>{
+  if(filter&&!by(e).includes(filter))return '';
+  if(!t)return drawEntry(e,i,items);
+  const old=typeof e==='string';
+  return `<article class="entry"><div class="meta"><span class="ordinal">#${pad(i+1)}</span><b>${old?'早期摘要':esc(e.roles.join(' → ')||'工作台')}</b><span class="level">${old?'演练':'演练 v'+e.rev}</span></div><p>${esc(old?e:e.body)}</p></article>`;
+ }).join('');
+ const count=new Set(book.map(x=>JSON.stringify([x.agent,x.ref]))).size;
+ $('other').innerHTML=`<div class="spread indexTitle"><h1>${snapshot?'交接快照':'会话交接'}</h1><div class="row">${snapshot?'<button class="outline" data-index="export">导出索引</button>':`
+ <button class="textBtn" data-index="import">导入</button><button class="textBtn" data-index="export" ${book.length?'':'disabled'}>导出</button>
+ <button class="primary" data-follow="0">${ic('plus')}登记会话</button>`}</div></div>
+ <div class="indexNav">${snapshot?'<strong>只读快照 · 导出时的交接记录</strong>':`<div class="indexTabs"><button class="${t?'':'selected'}" data-index="origin">会话索引</button><button class="${t?'selected':''}" data-index="demo">演练过程</button></div>`}
+ <span>${t?esc(t.title)+' · '+(t.truncated?'最近 120 条':'本地演练'):count+' 个会话 · '+items.length+' 条记录'}</span></div>
+ <div class="chain"><aside><div id="people">${picker('',-1)}${names.map(picker).join('')}</div>
+ <p class="small muted">${t?'仅展示演练操作。未记录的步骤不会补写。':snapshot?'来自组件的单次导出。查看新进展请重新生成快照。':'只在本机保存登记的摘要。原对话留在相应工具中。DSH 桌面版可复制 ID 后打开应用定位。'}</p></aside>
+ <div class="stream">${show||`<div class="empty">${ic('chat')}<h3>${t?'还没有相关演练记录':filter?'该角色还没有会话记录':'关联你的第一个会话'}</h3><p>${t?'执行步骤后，在这里查看交接。':'登记原会话后，点「接续」关联下一次交接。'}</p>
+ <button class="outline" ${t?'data-page="desk"':'data-follow="0"'}>${t?'回工作台':'登记主会话'}</button></div>`}</div></div>`;
+ $('people').querySelectorAll('button').forEach(b=>b.onclick=()=>{filter=names[+b.dataset.filter]||'';renderChain()});
+}
+function register(parent,edit=0){
+ const x=book[edit-1]||{agent:client,role:parent?'':filter||'负责人',ref:'',title:'',note:'',parent};
+ popup(edit?'编辑交接':parent?'接续会话':'登记会话',`<form id="register">
+ <label>上游<select name="parent"><option value="0">无上游，作为起点</option>${book.slice(0,edit?edit-1:book.length).map((r,i)=>`<option value="${i+1}" ${x.parent===i+1?'selected':''}>#${pad(i+1)} ${esc(r.role+' · '+r.title)}</option>`).join('')}</select></label>
+ <div class="row"><label style="flex:1">角色<input name="role" required maxlength="24" placeholder="例如，评审人" value="${esc(x.role)}"></label>
+ <label style="flex:1">工具<input name="agent" list="clients" required maxlength="24" value="${esc(x.agent)}"><datalist id="clients"><option>Codex</option><option>DSH</option><option>通用</option></datalist></label></div>
+ <label>会话 ID 或链接<input required name="ref" maxlength="600" value="${esc(x.ref)}" placeholder="本机 ID 或 HTTPS 会话地址"></label>
+ <label>任务 / 本次动作<input required name="title" maxlength="70" value="${esc(x.title)}" placeholder="例如，复验共享逻辑的两个入口"></label>
+ <label>过程摘要、依据与下一步<textarea required name="note" rows="3" maxlength="800">${esc(x.note)}</textarea></label>
+ <p class="small">相同工具及会话 ID 可再次登记。勿粘贴密钥、带凭据的链接或敏感日志。</p>
+ <p id="indexError" role="alert"></p><button class="primary block">保存记录</button></form>`);
+ $('register').onsubmit=e=>{
+  e.preventDefault();const y=Object.fromEntries(new FormData(e.target));y.parent=Number(y.parent);
+  const rows=book.slice();rows[edit?edit-1:rows.length]=y;persist(rows);
+  if(!modal.open)jumpTo(edit||rows.length);
+ };
+}
+function jumpTo(n){
+ if(filter){filter='';renderChain()}
+ const node=$('event'+n);
+ node?.scrollIntoView({block:'center'});node?.focus({preventScroll:true});
+}
+function transfer(importing){
+ popup(importing?'导入会话索引':'导出会话索引',`<p>${importing?'选择本机 JSON 或粘贴索引。合并时保留现有记录，重复项只保留一份。':'仅包含本地登记的摘要、标识和承接关系。跨工具使用前，请检查内容。'}</p>
+ ${importing?'<label>选择 JSON 文件<input type="file" id="indexFile" accept=".json,application/json"></label>':''}
+ <label>会话索引 JSON<textarea id="indexText" rows="7" ${importing?'':'readonly'} placeholder='[{"role":"负责人","agent":"Codex","ref":"会话ID","title":"任务","note":"摘要","parent":0}]'>${importing?'':esc(JSON.stringify(book,null,2))}</textarea></label>
+ <p id="indexError" role="alert"></p>
+ ${importing?'':'<button class="outline block" id="downloadIndex">保存 JSON 文件</button>'}<button class="primary block" id="indexGo">${importing?'合并到索引':'复制索引'}</button>`);
+ if(importing)$('indexFile').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  if(f.size>3000000)return $('indexError').textContent='文件超过 3 MB';
+  $('indexText').value=await f.text();
+ };
+ if(!importing)$('downloadIndex').onclick=()=>{
+  const a=document.createElement('a');
+  const url=URL.createObjectURL(new Blob([$('indexText').value],{type:'application/json'}));
+  a.href=url;a.download='万籁有声-会话索引.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+ };
+ $('indexGo').onclick=()=>{
+  if(!importing)return copy($('indexText').value);
+  try{persist(mergeBook(book,validated(JSON.parse($('indexText').value))))}
+  catch(e){$('indexError').textContent=e instanceof SyntaxError?'请检查 JSON 格式':e.message}
+ };
+}
+function mergeBook(base,incoming){
+ const rows=base.slice(),ids=[0],known=new Map(rows.map((x,i)=>[JSON.stringify(x),i+1]));
+ for(const x of incoming){
+  const item={...x,parent:ids[x.parent]},key=JSON.stringify(item);
+  if(!known.has(key))known.set(key,rows.push(item));
+  ids.push(known.get(key));
+ }
+ return rows;
+}
+function chainAction(d){
+ if(d.client){client=d.client;copy(command(d.i===undefined?undefined:+d.i,client),'已复制'+client+'指令')}
+ else if(d.rolebook!==undefined)showChain(null,actor(+d.rolebook));
+ else if(d.story!==undefined)showChain(task,actor(+d.story));
+ else if(d.past!==undefined)showChain(records[+d.past]);
+ else if(d.follow!==undefined)register(+d.follow);
+ else if(d.edit)register(0,+d.edit);
+ else if(d.ref!==undefined)copy(book[+d.ref].ref);
+ else if(d.brief!==undefined){
+  const entry=book[+d.brief];
+  copy([entry.title,'上游 · '+entry.role+' / '+entry.agent+' / #'+pad(+d.brief+1),entry.note,'请先核实版本、权限和未决项，再按分工继续。'].join('\n'),'已复制交接摘要，未复制会话地址');
+ }
+ else if(d.jump)jumpTo(+d.jump);
+ else if(d.index==='origin')showChain();
+ else if(d.index==='demo')showChain(task);
+ else if(d.index)transfer(d.index==='import');
+ else return false;
+ return true;
+}
+function click(e){
+ const el=e.target.closest('button');if(!el||el.disabled)return;
+ const d=el.dataset;
+ if(chainAction(d))return;
+ if(d.page==='chain'){showChain();return}
+ if(d.page){pageTo(d.page);return}
+ if(d.member!==undefined){character(+d.member);return}
+ if(d.relay!==undefined){relay(+d.relay);return}
+ if(d.demo!==undefined){modal.close();change(create(demos[+d.demo],true));return}
+ if(d.step!==undefined){if(task.done){say('本次已完成，可点“再次演练”开始新任务');return}pause();if(+d.step===task.at&&!task.done&&(checkpoint()||current().gate||task.issue||task.trial))go(task.at+1);else go(+d.step);return}
+ if(d.info!==undefined){
+  const t=records[+d.info];
+  popup('任务详情',`<h3 style="overflow-wrap:anywhere">${esc(t.title)}</h3><p style="overflow-wrap:anywhere">${esc(t.goal||routes[t.level])}</p><div class="subbox">${build(t).map((s,k)=>`<p>${pad(k+1)}　${s.name} · ${actor(owner(s,k,t),t)}${s.partner?' 与 '+actor(s.partner,t):''} ${t.switches[k]?'（'+(t.switches[k]==='take'?'接手':'换方法')+'）':''} ${k<t.at||t.done?'✓':k===t.at?'← 当前':''}</p>`).join('')}</div><div class="subbox"><b>v${t.rev} · 演练记录</b>${t.trail.map(x=>esc(lineOf(x))).join("<br>")||"还没有复验或方法调整记录。"}</div><button class="outline block" data-past="${d.info}">查看演练过程</button><button class="block primary" data-load="${d.info}">${t.done?'再次演练':'继续演练'}</button>`);return
+ }
+ if(d.load!==undefined){modal.close();const t=records[+d.load];change(t.done?create({...t},t.demo):t);return}
+ const a=d.act;if(!a)return;
+ if(['back','next','reset','wide'].includes(a))pause();
+ switch(a){
+ case 'guide':guide();break;
+ case 'inspect':inspect();break;
+ case 'plan':plan();break;
+ case 'replan':adjust($('mode').value);break;
+ case 'deliver':adjust(null,+d.i);break;
+ case 'restorePair':adjust('parallel');break;
+ case 'risk':adjust('risk');break;
+ case 'ask':askExpert();break;
+ case 'fail':reject();break;
+ case 'keep':case 'undo':{
+  if(a==='keep'){task.kept??={};task.kept[task.at]=task.trial}
+  note((a==='keep'?'本轮保留':'撤回方法')+' · '+task.trial,active());delete task.trial;modal.close();save();drawDesk(true);say(a==='keep'?'继续使用新方法':'已恢复原方法');break;
+ }
+ case 'close':modal.close();break;
+ case 'new':newTask();break;
+ case 'pick':pick();break;
+ case 'prompt':case 'rolePrompt':promptFor(a==='prompt'?undefined:+d.i);break;
+ case 'play':run();break;
+ case 'speed':speed=speed===1?1.5:speed===1.5?2:1;if(timer){pause();run()}else panel();break;
+ case 'reset':reset();break;
+ case 'next':if(modal.open)modal.close();if(wide){wide=false;drawDesk()}task.done?reset():go(task.at+1);break;
+ case 'back':if(wide){wide=false;drawDesk()}go(task.done?task.at:task.at-1);break;
+ case 'wide':wide=!wide;drawDesk();break;
+ case 'block':block();break;
+ case 'hold':case 'riskHold':stopPath(a==='riskHold');break;
+ case 'handover':handover();break;
+ case 'take':rewind();task.switches[task.at]='take';refresh('原作者停写，负责人核对差异后接手',[2,0]);say('写入权已交给负责人');break;
+ case 'retry':improve(d.i===undefined?undefined:Number(d.i));break;
+ case 'clear':popup('清空演练记录','<p>删除本地保存的演练记录和自建任务，恢复初始示例。</p><button class="block outline" data-act="erase">确认清空</button>');break;
+ case 'erase':try{localStorage.removeItem(code)}catch{}records=[];task=create(demos[3],true,1);modal.close();pageTo('log');break;
+ }
+ if(!modal.open&&page==='desk')$('desk').querySelector('button[data-act="'+a+'"]:not(:disabled)')?.focus({preventScroll:true});
+}
+modal.addEventListener('click',e=>{if(e.target===modal){const r=modal.getBoundingClientRect();if(e.clientY<r.top||e.clientY>r.bottom||e.clientX<r.left||e.clientX>r.right)modal.close()}});
+document.addEventListener('click',click);
+document.addEventListener('keydown',e=>{
+ if(page!=='desk'||modal.open||e.altKey||e.ctrlKey||e.metaKey)return;
+ if(e.key==='Escape'&&wide){wide=false;drawDesk()}
+ if(e.key==='ArrowRight'&&!task.done){pause();go(task.at+1)}
+ if(e.key==='ArrowLeft'&&(task.done||task.at)){pause();go(task.done?task.at:task.at-1)}
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&timer){pause();panel()}});
+document.querySelectorAll('[data-icon]').forEach(el=>el.insertAdjacentHTML('afterbegin',ic(el.dataset.icon)));
+pageTo(snapshot||location.hash==='#sessions'?'chain':'desk');new ResizeObserver(drawMap).observe($('scene'));
+</script>
+</body>
+</html>
