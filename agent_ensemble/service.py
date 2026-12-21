@@ -14,7 +14,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from workflow import TOOL_PREFIX, read, summary
+from workflow import TOOL_PREFIX, display_events, read, summary
 
 
 def _encode(data):
@@ -31,12 +31,12 @@ def _snapshot(board, task_id=None):
         db.execute("BEGIN")
         if task_id is not None:
             t = read(db, task_id)
-            return dict(summary(t), check=t["check"], lead=t["lead"], events=t["events"],
+            return dict(summary(t), check=t["check"], lead=t["lead"], events=list(display_events(t)),
                         upstream=t["upstream"])
         result = []
         for (data,) in db.execute("SELECT data FROM tasks ORDER BY id DESC"):
             task = json.loads(data)
-            last = task["events"][-1]
+            last = next(display_events(task, len(task["events"])-1))
             result.append(dict(summary(task), lead=task["lead"], updated=last["at"],
                                actor=last["agent"], role=last["role"]))
         return result
@@ -228,7 +228,11 @@ def _active(path):
 
 
 def _run(project, board, port, statefile, asset):
-    files = {"/": ("text/html", asset("agent_ensemble/console.html").encode()),
+    # 单文件演练和控制台共用同一套内嵌图标，不依赖外部字体或图片。
+    marker = "<!-- role-marks -->"
+    _, symbols, _ = asset("万籁有声.html").split(marker)
+    page = asset("agent_ensemble/console.html").replace(marker, symbols)
+    files = {"/": ("text/html", page.encode()),
              "/console.js": ("text/javascript", asset("agent_ensemble/console.js").encode()),
              "/icon.svg": ("image/svg+xml", asset("万籁有声.svg").encode())}
     with _lock(statefile.with_suffix(".lock")) as acquired:

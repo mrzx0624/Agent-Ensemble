@@ -82,7 +82,7 @@ def serve(tools, invoke):
             result = {
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": SERVER_ID, "title": TITLE, "version": "1.2.1"},
+                "serverInfo": {"name": SERVER_ID, "title": TITLE, "version": "1.2.2"},
             }
         elif method not in ("tools/list", "tools/call"):
             return _error(rid, -32601, "未知方法")

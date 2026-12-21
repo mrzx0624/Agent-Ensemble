@@ -84,7 +84,7 @@ def cli():
         "client", choices=["codex", "dsh", "generic"])
     for name, hint in [("create", "创建任务"), ("step", "推进任务")]:
         commands.add_parser(name, help=hint+"，JSON 参数或 - 从 stdin 读").add_argument("data")
-    recovery = commands.add_parser("recover", help="执行者失联时，负责人凭终止和收权证据解除占用")
+    recovery = commands.add_parser("recover", help="执行会话失联时，由统筹确认停写和收权后解除占用")
     recovery.add_argument("data", help="同 step，action 为 release，note 填证据")
     recovery.add_argument("--confirmed-stopped", required=True, action="store_true")
     for name, hint in [("list", "列任务或按 ID 看详情"), ("export", "导出交接 JSON"), ("report", "输出会话快照 HTML")]:

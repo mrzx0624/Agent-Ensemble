@@ -21,7 +21,7 @@ function icon(name){return `<svg class="ico" aria-hidden="true" viewBox="0 0 24 
 document.querySelectorAll('[data-icon]').forEach(x=>x.innerHTML=icon(x.dataset.icon));
 const stages={hold:'待监督',ready:'待领取',active:'执行中',stopping:'待停写',review:'待复核',audit:'待核验',accept:'待验收',done:'已完成'};
 const labels={create:'创建任务',claim:'领取任务',submit:'交付',release:'停写交接',approve:'复核通过',reject:'退回',inspect:'开工核验',audit:'终验核验',finish:'完成验收',flag:'升级风险',note:'补充记录'};
-const prompts={claim:'写明准备处理的内容和第一步验证。',submit:'记录交付版本、验证结果和未决项。',release:'确认已经停止写入，再交接当前进度与未决项。',approve:'用原例独立复验，记录版本和证据。',reject:'写明失败用例、实际结果与期望。',inspect:'核实范围、授权、停止与恢复条件。',audit:'核实非作者复验、回退演练及数据完整性。',finish:'记录集成验收的版本、证据和遗留风险。',flag:'将暂停本任务和未完成的子任务。请写明风险及停止条件。',note:'附上可见证据、结论或下一步。'};
+const prompts={claim:'写明准备处理的内容和第一步验证。',submit:'记录交付版本、验证结果和未决项。',release:'确认已经停止写入，再交接当前进度与未决项。',approve:'用原例独立复验，记录版本和证据。',reject:'写明失败用例、实际结果与期望。',inspect:'核实范围、授权、停止与恢复条件。',audit:'核实独立复验、回退演练及数据完整性。',finish:'记录集成验收的版本、证据和遗留风险。',flag:'将暂停本任务和未完成的子任务。请写明风险及停止条件。',note:'附上可见证据、结论或下一步。'};
 const levels=['只读取证','局部改动','独立复核','跨模块协作'];
 const checks=['review','audit','accept','hold','stopping'];
 const modal=$('modal');
@@ -71,7 +71,7 @@ function index(){
   const shown=tasks.filter(t=>tabs.find(x=>x[0]===filter)[2](t)&&('#'+t.id+' '+t.title+' '+(t.scope||'')).toLowerCase().includes(needle));
   $('taskList').innerHTML=shown.map(t=>`<button class="task ${t.id===selected?'active':''} ${t.parent?'child':''}" data-task="${t.id}" aria-current="${t.id===selected}">
     <span class="between"><span class="row small">#${t.id} · L${t.level} ${t.high?'<span class="blocked">高影响</span>':''}</span>${time(t.updated,true)}</span>
-    <strong>${esc(t.title)}</strong><span class="between">${badge(t.state)}<small class="clip">${esc(t.role)} · ${esc(t.actor)}</small></span>
+    <strong>${esc(t.title)}</strong><span class="between">${badge(t.state)}<small class="clip" title="${esc(t.actor)}">${esc(t.role)}</small></span>
   </button>`).join('')||`<div class="none"><p>${tasks.length?'没有符合条件的任务':'项目暂无任务'}</p>${tasks.length?button('clear','查看全部','link'):button('create','创建第一项任务','link','plus')}</div>`;
 }
 function welcome(){
@@ -104,12 +104,18 @@ function deliveryInfo(t){
     ${button('jump','交付 #'+t.delivery,'link','','data-seq="'+t.delivery+'"')}
     <code class="grow">${esc(t.artifact)}</code>${iconBtn('copyArtifact','复制产物版本','copy')}</div>`;
 }
+function roleIcon(role){
+  const name=role.split(' · ')[0];
+  if(/^[\u4e00-\u9fff]{2}$/.test(name)&&document.getElementById('mark-'+name)){
+    return `<svg class="avatar" viewBox="0 0 36 36" aria-hidden="true"><use href="#mark-${name}"/></svg>`;
+  }
+  return `<span class="avatar fallback" aria-hidden="true">${esc(Array.from(role)[0])}</span>`;
+}
 function record(e){
-  const shade=['approve','finish','submit'].includes(e.action)?'green':['reject','flag','audit','inspect'].includes(e.action)?'amber':'';
   const ref=esc(e.ref);
   const latest=e.seq===current.rev&&current.state!=='done';
   return `<div class="record" tabindex="-1" id="record-${e.seq}">
-    <span class="avatar ${shade}">${esc(Array.from(e.role)[0])}</span>
+    ${roleIcon(e.role)}
     <div class="grow">
       <div class="recordHead"><strong>${esc(e.role)}</strong><span class="muted">${labels[e.action]}</span>
       <span class="tag">${esc(e.agent)}</span>${latest?'<span class="latest">最新</span>':''}${time(e.at)}</div>
@@ -133,10 +139,10 @@ function sessions(t){
   return [...groups.values()];
 }
 function showSessions(t){
-  popup('参与会话',`<p>#${t.id} · ${esc(t.title)}。选择一条记录回到交接时间线。这里只展示已登记的内容。</p>
+  popup('参与会话',`<p>#${t.id} · ${esc(t.title)}。名字标示分工，核对身份请看客户端和会话 ID。点记录可回到时间线。</p>
     ${sessions(t).map(events=>{
       const first=events[0];
-      return `<section class="session"><div class="between"><strong>${esc([...new Set(events.map(e=>e.role))].join(' / '))}</strong>
+      return `<section class="session"><div class="between"><strong class="row">${roleIcon(first.role)}${esc([...new Set(events.map(e=>e.role))].join(' / '))}</strong>
         <span class="tag">${esc(first.agent)}</span></div>
         <code>${esc(first.ref)}</code>
         ${events.map(e=>button('locate',`<b>#${e.seq}</b><span class="clip">${esc(e.note)}</span>`,'link','','data-task-id="'+t.id+'" data-seq="'+e.seq+'"')).join('')}</section>`;
@@ -183,8 +189,8 @@ function draw(t){
     <div class="row">${iconBtn('handoff','复制交接','copy')+iconBtn('export','导出会话索引','download')}</div>
    </div>
    <h1 class="title">${esc(t.title)}</h1><p class="body">${esc(t.check)}</p>
-   <div class="facts"><span class="row">${icon('user')}负责人 ${pretty(t.lead)}</span>
-    ${t.owner?'<span class="row">'+icon('user')+'执行者 '+pretty(t.owner)+'</span>':''}
+   <div class="facts"><span class="row">${icon('user')}${esc(t.events[0].role)}　${pretty(t.lead)}</span>
+    ${t.owner?'<span class="row">'+icon('user')+esc([...t.events].reverse().find(e=>e.action==='claim')?.role||'当前执行')+'　'+pretty(t.owner)+'</span>':''}
     ${t.scope?'<span class="row">'+icon('folder')+esc(t.scope)+'</span>':''}
     <span>记录版本 ${t.rev}</span></div>
    ${deliveryInfo(t)}
@@ -391,7 +397,7 @@ function similarTitles(title){
 }
 function create(parent){
   const principal={agent:'Local',ref:signer};
-  popup(parent?'拆分任务':'新建任务',`<p>${parent?'上游 #'+parent.id+' · '+esc(parent.title):'负责人 · '+esc(signer)}</p>
+  popup(parent?'拆分任务':'新建任务',`<p>${parent?'上游 #'+parent.id+' · '+esc(parent.title):'云舟 · 统筹　'+esc(signer)}</p>
     <label>任务名称<input autofocus name="title" required maxlength="56" placeholder="例如，修复重连后的重复日志"></label>
     <div id="similar" aria-live="polite" hidden></div>
     <label>验收条件<textarea name="check" rows="3" maxlength="700" required placeholder="例如，重连后同一编号只显示一次。内容相同、编号不同的日志都要保留。"></textarea></label>

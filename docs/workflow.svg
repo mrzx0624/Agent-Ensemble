@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="262" viewBox="0 0 960 262" role="img" aria-labelledby="title desc">
   <title id="title">万籁有声的三条验收路径</title>
-  <desc id="desc">普通 L0、L1 任务交付后直接验收。L2、L3 增加非作者复核。高影响任务还要在开工前和终验前接受独立监督。</desc>
+  <desc id="desc">普通 L0、L1 任务交付后直接验收。L2、L3 增加独立复核，由未参与实现的会话完成。高影响任务还要在开工前和终验前接受独立监督。</desc>
   <rect x="1" y="1" width="958" height="260" rx="18" fill="#faf9fc" stroke="#e5e1ee"/>
   <path d="M24 87.5H936M24 174.5H936" stroke="#e7e4ee"/>
   <g font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif">
@@ -33,7 +33,7 @@
         <rect x="552" y="110" width="113" height="42" rx="10"/><rect x="552" y="197" width="113" height="42" rx="10"/>
       </g>
       <g fill="#584182">
-        <text x="609" y="137">非作者复核</text><text x="609" y="224">非作者复核</text>
+        <text x="609" y="137">独立复核</text><text x="609" y="224">独立复核</text>
       </g>
       <g fill="#fff2dc" stroke="#efdab6">
         <rect x="184" y="197" width="105" height="42" rx="10"/><rect x="691" y="197" width="113" height="42" rx="10"/>
@@ -46,7 +46,7 @@
         <rect x="830" y="197" width="110" height="42" rx="10"/>
       </g>
       <g fill="#18674f">
-        <text x="885" y="50">负责人验收</text><text x="885" y="137">负责人验收</text><text x="885" y="224">负责人验收</text>
+        <text x="885" y="50">统筹验收</text><text x="885" y="137">统筹验收</text><text x="885" y="224">统筹验收</text>
       </g>
     </g>
   </g>

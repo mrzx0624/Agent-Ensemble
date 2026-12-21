@@ -110,7 +110,7 @@ textarea{resize:vertical;min-height:86px}
 .steps li{display:flex;align-items:center;gap:7px;color:var(--dim);white-space:nowrap;font-size:13px}
 .steps li:not(:last-child){flex:1}
 .steps li:not(:last-child):after{content:"";height:1px;background:var(--line);flex:1;margin-left:4px}
-.steps b,.avatar{display:inline-flex;align-items:center;justify-content:center;border-radius:50%;width:22px;height:22px;background:#efedf4;font-size:11px;font-weight:560}
+.steps b{display:inline-flex;align-items:center;justify-content:center;border-radius:50%;width:22px;height:22px;background:#efedf4;font-size:11px;font-weight:560}
 .steps li.now{color:var(--accent);font-weight:630}
 .steps li.now b{background:var(--accent);color:white;box-shadow:0 0 0 4px #ebe5f6}
 .steps li.past{color:var(--good)}
@@ -124,9 +124,9 @@ textarea{resize:vertical;min-height:86px}
 .record:focus .note{background:var(--tint)}
 .record:not(:last-child):before{content:"";position:absolute;left:15px;top:36px;bottom:4px;background:var(--line);width:1px}
 .record:last-child{padding-bottom:5px}
-.avatar{width:31px;height:31px;flex:none;font-size:12px;color:var(--accent);background:var(--tint);border:1px solid #e8e2f6}
-.avatar.green{background:#e5f4ef;color:var(--good);border-color:#d9eee6}
-.avatar.amber{background:#fff3e5;color:var(--warn);border-color:#fae8d0}
+.avatar{display:block;width:32px;height:32px;flex:none}
+.avatar.fallback{display:inline-grid;place-items:center;font-size:13px;color:var(--accent);background:var(--tint);border-radius:10px}
+.session .avatar{width:26px;height:26px}
 .recordHead{display:flex;align-items:center;flex-wrap:wrap;gap:5px 9px;font-size:13px;min-height:30px}
 .recordHead strong{font-weight:600}
 .recordHead .latest{font-size:12px;color:var(--good)}
@@ -185,6 +185,7 @@ dialog p+p,#verifyHint{margin-top:6px}
 </style>
 </head>
 <body>
+<!-- role-marks -->
 <header>
  <div class="brand"><img src="/icon.svg" alt=""><b>万籁有声<small lang="en">Agent Ensemble</small></b></div>
  <button id="project" class="project row" data-do="help" title="项目与接入"><span data-icon="folder"></span><span class="clip" id="projectName">实时控制台</span></button>

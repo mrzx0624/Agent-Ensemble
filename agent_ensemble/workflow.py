@@ -10,15 +10,47 @@ SERVER_ID = "agent-ensemble"
 TOOL_PREFIX = SERVER_ID.replace("-", "_") + "_"
 
 ACTIONS = {
-    "create": ("创建任务", "负责人"), "claim": ("领取", "开发者"),
-    "release": ("停写交接", "开发者"), "submit": ("交付", "开发者"),
-    "approve": ("复核通过", "评审人"), "reject": ("退回", "评审人"),
-    "inspect": ("开工核验", "监督员"), "audit": ("终验核验", "监督员"),
-    "finish": ("验收", "负责人"), "note": ("交接", "协作者"), "flag": ("升级风险", "协作者"),
+    "create": ("创建任务", "统筹"), "claim": ("领取", "开发"),
+    "release": ("停写交接", "开发"), "submit": ("交付", "开发"),
+    "approve": ("复核通过", "评审"), "reject": ("退回", "评审"),
+    "inspect": ("开工核验", "监督"), "audit": ("终验核验", "监督"),
+    "finish": ("验收", "统筹"), "note": ("交接", "协作"), "flag": ("升级风险", "协作"),
 }
 NEXT = {"hold": ["inspect"], "ready": ["claim"], "active": ["submit", "release"],
         "review": ["approve", "reject"], "audit": ["audit", "reject"],
         "accept": ["finish", "reject"], "stopping": ["release"], "done": []}
+
+# 显示名不参与身份校验，只在读取时转换。兼容早期的角色标签。
+_ROLES = {
+    "负责人": "统筹", "分析师": "分析", "开发者": "开发", "评审人": "评审",
+    "监督员": "监督", "领域专家": "顾问", "协作者": "协作", "规划师": "规划",
+    "调度员": "调度", "验证员": "验证", "测试工程师": "测试",
+}
+_NAMES = {"统筹": "云舟", "分析": "知微", "评审": "明澈", "监督": "持衡", "顾问": "闻溪",
+          "规划": "云舟", "测试": "观澜", "调度": "系统", "验证": "系统"}
+_CODING = ("行简", "修远", "景初", "望舒")
+
+
+def display_events(task, start=0, count=None):
+    """同一任务内的开发会话按首次出现排序，翻页时仍使用同一个名字。"""
+    coding = {}
+    previous = {}
+    for i, e in enumerate(task["events"]):
+        if count is not None and i >= start + count:
+            break
+        role = _ROLES.get(e["role"], e["role"])
+        actor = (e["agent"].casefold(), e["ref"].casefold())
+        if role == "协作":
+            role = previous.get(actor, role)
+        previous[actor] = role
+        name = _NAMES.get(role)
+        if role in ("分析", "开发") and actor[0] == "local" and re.fullmatch(r"run-[a-f0-9]{16}", actor[1]):
+            role, name = "调度", "系统"
+        elif role == "开发":
+            index = coding.setdefault(actor, len(coding))
+            name = _CODING[index] if index < len(_CODING) else None
+        if i >= start:
+            yield dict(e, role=f"{name} · {role}" if name else role)
 
 
 def string(n, desc=""):
@@ -39,12 +71,12 @@ ACTOR = dict(agent=string(24, "Codex、DSH 或其他客户端名"),
 TOOLS = [
     tool("list", "每次列 20 个任务，after 为上一页末尾 ID。传 id 查详情和最近 8 条交接，after 改为交接序号。", [],
          id=integer(), after=integer(0)),
-    tool("create", "负责人创建任务。L0 研究、L1 局部、L2 独立复核、L3 跨模块。高影响用 high。",
+    tool("create", "由统筹创建任务。L0 研究、L1 局部、L2 独立复核、L3 跨模块。高影响用 high。",
          ["title", "check", "agent", "ref"], **ACTOR,
          title=string(56), check=string(700, "范围、成功条件、禁区"), level=integer(0, maximum=3),
          high=dict(type="boolean"), parent=integer(description="实施中父任务 ID，子任务独立验收")),
-    tool("step", "按最新 rev 推进。claim 领取任务，release 停写，submit 交付，approve 非作者复验，reject 退回，"
-         "inspect/audit 独立监督，finish 负责人终验，note 直接交接，flag 升级风险。仅登记可见依据。",
+    tool("step", "按最新 rev 推进。claim 领取任务，release 停写，submit 交付，approve 独立复验，reject 退回，"
+         "inspect/audit 独立监督，finish 由统筹验收，note 直接交接，flag 升级风险。仅登记可见依据。",
          ["id", "rev", "action", "agent", "ref", "note"], **ACTOR, id=integer(), rev=integer(),
          action=dict(type="string", enum=list(ACTIONS)[1:]), note=string(700, "版本、证据和下一步"),
          reply_to=integer(description="note 可指定承接的事件序号"), role=string(24, "note 的角色"),
@@ -94,8 +126,8 @@ def validate(name, args):
 
 def event(t, a, action, **metadata):
     _, role = ACTIONS[action]
-    if t["level"] == 0 and role == "开发者":
-        role = "分析师"
+    if t["level"] == 0 and action in ("claim", "submit", "release"):
+        role = "分析"
     rev = len(t["events"])
     if "sources" in a:
         require("reply_to" not in a, "请在 sources 与 reply_to 中选择一项")
@@ -159,7 +191,7 @@ def change(t, a, db, recover=False, *, contributor=False, independent=False):
     require(action == "claim" or "scope" not in a, "仅 claim 可设置独占范围")
     metadata = delivery_fields(t, a)
     if contributor:
-        require(state == "active", "仅执行中的任务可登记实际执行者")
+        require(state == "active", "仅在任务执行期间登记实际工作会话")
         metadata["contributor"] = True
     if contributor or action in ("inspect", "audit", "approve", "reject", "claim"):
         family = subtree(db, t["root"])
@@ -170,12 +202,12 @@ def change(t, a, db, recover=False, *, contributor=False, independent=False):
                 require(by_id[parent]["state"] not in ("hold", "stopping"), "上游任务须先停写并完成开工核验")
                 parent = by_id[parent]["parent"]
         if action not in ("inspect", "audit"):
-            require(all(actor not in m["supervisors"] for m in family), "监督员不能兼任任务树中的执行或评审")
+            require(all(actor not in m["supervisors"] for m in family), "监督不能兼任任务树中的执行或评审")
     if (contributor or action == "claim") and actor not in t["authors"]:
         t["authors"].append(actor)
     if action in ("inspect", "audit"):
         require(all(actor not in [m["lead"]]+m["authors"]+m["reviewers"] for m in family),
-                "监督员须独立于任务树中的负责人、作者和评审人")
+                "监督须独立于整个任务树中的统筹、实施和评审会话")
         if actor not in t["supervisors"]:
             t["supervisors"].append(actor)
         t["state"] = "ready" if action == "inspect" else "accept"
@@ -190,8 +222,8 @@ def change(t, a, db, recover=False, *, contributor=False, independent=False):
         t.update(owner=actor, state="active")
     elif action in ("submit", "release"):
         if recover:
-            require(actor == t["lead"] and action == "release", "仅负责人可依据外部停写证据收回范围")
-            a = dict(a, role="负责人", note="已确认终止并收回权限 · "+a["note"])
+            require(actor == t["lead"] and action == "release", "仅原统筹会话可依据外部停写证据收回范围")
+            a = dict(a, role="统筹", note="已确认终止并收回权限 · "+a["note"])
         else:
             require(actor == t["owner"], "只能由当前执行会话交付或确认停写")
         if action == "submit":
@@ -206,7 +238,7 @@ def change(t, a, db, recover=False, *, contributor=False, independent=False):
         t.update(owner=None, scope=None, state=state)
     elif action in ("approve", "reject"):
         if action == "approve" or actor != t["lead"]:
-            require(all(actor not in m["authors"] for m in subtree(db, t["id"])), "不可由作者复核")
+            require(all(actor not in m["authors"] for m in subtree(db, t["id"])), "参与实现的会话不能复核自己的工作")
             if actor not in t["reviewers"]:
                 t["reviewers"].append(actor)
         if action == "reject":
@@ -224,7 +256,7 @@ def change(t, a, db, recover=False, *, contributor=False, independent=False):
                 event(child, dict(a, note=f"上游 #{t['id']} 升级风险 · "+a["note"]), "flag")
                 save(db, child)
     elif action == "finish":
-        require(actor == t["lead"], "由原负责人终验")
+        require(actor == t["lead"], "请由原统筹会话验收")
         t["state"] = "done"
     event(t, a, action, **metadata)
 
@@ -249,7 +281,7 @@ class Board:
         a = validate(name, args)
         action = name.removeprefix(TOOL_PREFIX)
         require(not recover or a.get("action") == "release", "恢复操作只接受 release")
-        require(not contributor or a.get("action") == "note", "执行者登记只接受 note")
+        require(not contributor or a.get("action") == "note", "登记工作会话只接受 note")
         require(not independent or a.get("action") == "submit", "强制独立复核只接受 submit")
         if not self.path.exists():
             if action == "list" and "id" not in a:
@@ -269,14 +301,14 @@ class Board:
                 start = a.get("after", max(0, len(t["events"])-8))
                 children = db.execute("SELECT id,state FROM tasks WHERE parent=?", (t["id"],))
                 return dict(summary(t), check=t["check"], lead=t["lead"], children=dict(children),
-                            events=t["events"][start:start+8])
+                            events=list(display_events(t, start, 8)))
             if action == "create":
                 high = a.get("high", False)
                 lead = [a["agent"].casefold(), a["ref"].casefold()]
                 if "parent" in a:
                     parent = read(db, a["parent"])
                     require(parent["state"] == "active" and lead in (parent["lead"], parent["owner"]),
-                            "只能由实施中的父任务负责人或执行者拆分")
+                            "父任务执行期间，仅统筹或当前执行会话可拆分任务")
                     high |= parent["high"]
                 task_id = db.execute("INSERT INTO tasks DEFAULT VALUES").lastrowid
                 t = dict(id=task_id, parent=a.get("parent"), root=parent["root"] if "parent" in a else task_id,
@@ -296,7 +328,7 @@ class Board:
         with closing(sqlite3.connect(self.path)) as db:
             tasks = subtree(db, task_id)
         require(tasks, "任务不存在")
-        events = [(t, e) for t in tasks for e in t["events"]]
+        events = [(t, e) for t in tasks for e in display_events(t)]
         # 时钟回拨时仍确保同任务前序及父任务排在前面。
         times = {}
         for t, e in events:

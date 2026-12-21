@@ -45,6 +45,25 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.step("finish", "lead"), "done")
         self.assertEqual([e["parent"] for e in self.board.export(1)], [0, 1, 1, 3, 4])
 
+    def test_display_names_preserve_history_and_session_identity(self):
+        self.create(level=2)
+        self.step("claim")
+        self.step("note", "peer", role="开发者", contributor=True)
+        self.step("note", "peer")
+        self.step("note", "other", role="自定义", note="保留原文")
+        self.step("submit")
+        self.step("approve", "reviewer")
+        before = self.board.path.read_bytes()
+        events = self.detail()["events"]
+        self.assertEqual([e["role"] for e in events],
+                         ["云舟 · 统筹", "行简 · 开发", "修远 · 开发", "修远 · 开发",
+                          "自定义", "行简 · 开发", "明澈 · 评审"])
+        self.assertEqual((events[2]["ref"], events[4]["note"]), ("peer", "保留原文"))
+        page = self.board.invoke("agent_ensemble_list", {"id": 1, "after": 3})
+        self.assertEqual(page["events"], events[3:])
+        self.assertEqual([e["role"] for e in self.board.export(1)], [e["role"] for e in events])
+        self.assertEqual(self.board.path.read_bytes(), before)
+
     def test_multiple_sources(self):
         self.create()
         self.step("claim")
@@ -97,7 +116,7 @@ class WorkflowTest(unittest.TestCase):
         for _ in range(9):
             self.step("note", "peer", reply_to=4)
         self.assertTrue(proof.items() <= self.detail().items())
-        with self.assertRaisesRegex(ValueError, "作者"):
+        with self.assertRaisesRegex(ValueError, "不能复核"):
             self.step("approve", **proof)
         for action, who in (("approve", "reviewer"), ("audit", "watch"), ("finish", "lead")):
             rev = self.detail()["rev"]
@@ -163,7 +182,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(self.detail()["events"][-1]["contributor"])
         self.assertEqual(self.step("submit", artifact="v1", independent=True), "review")
         self.assertTrue(self.detail()["independent"])
-        with self.assertRaisesRegex(ValueError, "作者"):
+        with self.assertRaisesRegex(ValueError, "不能复核"):
             self.step("approve", "worker", delivery=4, artifact="v1")
         self.assertEqual(self.step("approve", "reviewer", delivery=4, artifact="v1"), "accept")
 
@@ -172,7 +191,7 @@ class WorkflowTest(unittest.TestCase):
         for _ in range(2):
             self.step("claim")
             self.step("submit")
-            with self.assertRaisesRegex(ValueError, "作者"):
+            with self.assertRaisesRegex(ValueError, "不能复核"):
                 self.step("approve")
             self.step("reject", "reviewer")
         self.assertEqual(self.detail()["state"], "hold")

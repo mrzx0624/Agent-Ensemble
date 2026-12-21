@@ -98,11 +98,11 @@ header{background:white;border-bottom:1px solid var(--line)}
 .node.problem{border-color:#d37548;box-shadow:0 0 0 3px #d3754817}
 .node:not(:disabled):hover,.node:focus-visible{color:var(--fg);box-shadow:0 3px 12px #30214d1b}
 .node:not(.live,.problem):hover{border-color:#afa9c1}
-.roleIcon{display:grid;place-items:center;background:var(--wash);width:39px;aspect-ratio:1;flex:none;border-radius:11px}
-.roleIcon .ico{width:56%;height:56%;stroke-width:1.85}
+.roleIcon{display:block;flex:none;width:39px;height:auto;aspect-ratio:1}
 .node .roleIcon{width:clamp(36px,min(5.7cqw,11.45cqh),48px)}
 .who{display:grid;text-align:left;gap:1px;min-width:0;flex:1}
 .who b{font-size:15px;font-weight:620;letter-spacing:.02em}
+.who em{color:var(--sub);letter-spacing:0;font-size:12px;font-weight:500;font-style:normal}
 .who small{font-size:12px;color:var(--sub);font-weight:450;overflow:hidden;text-overflow:ellipsis}
 .node .spot{position:absolute;right:11px;top:11px;width:7px;height:7px}
 .node.live .spot{box-shadow:0 0 0 3px var(--tint)}
@@ -165,12 +165,21 @@ button.primary{box-shadow:inset 0 1px 0 #ffffff1f,0 2px 4px #39246014}
 .wide #scene{margin:auto;width:min(100%,1000px)}
 .content{max-width:1080px;margin:clamp(30px,5.3vh,54px) auto 60px}
 .content>p{margin:9px 0 27px;line-height:1.8}
-.roster{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
-.member{padding:25px;display:grid;grid-template-columns:auto 1fr;align-items:center;gap:12px 18px}
-.member .roleIcon{width:52px;align-self:start;border-radius:13px;grid-row:1/4}
-.member p{line-height:1.8;align-self:start}
-.member .role,.meta .level{font-size:11.5px;font-weight:500}
-.member button{color:var(--accent);font-size:13px;justify-self:start;font-weight:550}
+.roster{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}
+.member{padding:21px 23px;display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto 1fr auto;align-items:center;gap:12px 14px;position:relative;transition:border-color .15s}
+.member:hover,.member:focus-within{border-color:#b6accf}
+.member .roleIcon{width:44px}
+.member h2{font-size:17px;letter-spacing:.04em}
+.member h2 span{font-size:13px;font-weight:500;color:var(--sub);letter-spacing:0}
+.member p{line-height:1.75;align-self:start;grid-column:1/-1;font-size:13px}
+.meta .level{font-size:11.5px;font-weight:500}
+.member button{color:var(--accent);font-size:13px;justify-self:start;font-weight:550;grid-column:1/-1;white-space:normal;overflow-wrap:anywhere;text-align:left}
+.member button:after{content:"";position:absolute;inset:0;border-radius:15px}
+@media(min-width:881px){
+ .member:first-child{grid-column:1/-1;grid-template-columns:auto auto 1fr auto;grid-template-rows:auto;background:linear-gradient(100deg,#fcfbff,white)}
+ .member:first-child p,.member:first-child button{grid-column:auto;align-self:center}
+ .member:first-child p{border-left:1px solid var(--line);padding-left:22px;margin-left:10px}
+}
 .log,.empty{padding:20px 24px;margin-bottom:10px;border-radius:12px}
 .log{gap:16px}
 .logTitle{flex:1;min-width:0;overflow-wrap:anywhere}
@@ -228,7 +237,7 @@ textarea{resize:vertical}
 }
 @container (max-width:640px){
  .node{width:126px;padding:0 9px;gap:8px;height:59px;border-radius:11px}
- .who b{font-size:14px}.node .roleIcon{width:34px;border-radius:9px}
+ .who b{font-size:14px}.who em{font-size:11px}.node .roleIcon{width:34px;border-radius:9px}
  .node .spot{top:8px;right:8px;width:6px;height:6px}
  .edge{padding:2px 6px;font-size:11px}
 }
@@ -246,8 +255,9 @@ textarea{resize:vertical}
  .step:last-child{min-height:36px}
  .mapFoot{padding-bottom:15px}
  .buttons button{height:38px}
+ .roster{grid-template-columns:repeat(2,minmax(0,1fr))}
  .member{padding:18px;gap:10px 14px}
- .member .roleIcon{width:51px}
+ .member .roleIcon{width:42px}
  .version{display:none}
 }
 @media(max-width:720px){
@@ -296,7 +306,7 @@ textarea{resize:vertical}
 @container (max-width:484px){
  .node{width:109px;height:55px;gap:6px;padding:0 8px;border-radius:10px}
  .node .roleIcon{width:32px;border-radius:9px}
- .who b{font-size:13px;letter-spacing:0}
+ .who b{font-size:12px;letter-spacing:0}.who em{font-size:10px;word-spacing:-1px}
  .who small{font-size:11px}
  .node .spot{right:6px;top:6px;width:5px;height:5px}
  .edge{font-size:10px;line-height:1.4;padding:2px 6px}
@@ -403,6 +413,8 @@ textarea{resize:vertical}
 .entry:focus{outline:0;background:#f8f6fc;box-shadow:inset 3px 0 var(--accent)}
 .meta{font-size:13px;color:var(--sub);gap:6px 15px}
 .meta b{color:var(--fg);font-size:14px}
+.meta .roleIcon,.splitActions .roleIcon{width:26px}
+.meta .identity{display:inline-flex;align-items:center;gap:7px}
 .ordinal{font-size:12px;font-variant-numeric:tabular-nums;color:var(--dim)}
 .entry h3{font-size:16px;line-height:1.5;margin-top:10px}
 .entry p{font-size:14px;line-height:1.8;color:#555260;white-space:pre-wrap;margin:6px 0 12px}
@@ -433,6 +445,85 @@ textarea{resize:vertical}
 </style>
 </head>
 <body>
+<!-- role-marks -->
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute;pointer-events:none">
+ <defs>
+  <symbol id="mark-云舟" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#ece9f7"/>
+   <g stroke="#5d5089" fill="none" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 6.8v13.5H9.5C14 16.2 16.6 11.5 18 6.8Z" fill="#d4cbea"/>
+    <path d="M21 11.4c2.8 2.2 4.5 5 5.4 8.9H21M7 23h22l-3.5 3.6c-4.2 1.6-10.8 1.6-15 0Z"/>
+   </g>
+  </symbol>
+  <symbol id="mark-知微" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#e6f0fa"/>
+   <g stroke="#416e98" fill="none" stroke-width="1.8" stroke-linecap="round">
+    <circle cx="16" cy="16" r="8.1"/><path d="m22 22 6 6"/>
+   </g>
+   <path d="M16 11c.7 3.5 1.5 4.3 5 5-3.5.7-4.3 1.5-5 5-.7-3.5-1.5-4.3-5-5 3.5-.7 4.3-1.5 5-5Z" fill="#5687ba"/>
+  </symbol>
+  <symbol id="mark-行简" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#f0eafb"/>
+   <g stroke="#75529d" stroke-width="1.65" fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="m8 28 3.7-13.2 9.5-3.6 4 4-3.7 9.3Z" fill="#e1d4f6"/>
+    <path d="m8 28 7.6-7.6m3.2-10.5 3.4-3.4 7.3 7.3-3.4 3.4Z"/>
+    <circle cx="17.2" cy="18.8" r="2.15" fill="#faf7ff"/>
+   </g>
+  </symbol>
+  <symbol id="mark-修远" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#e3f1ee"/>
+   <g stroke="#34766f" stroke-width="1.65" fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="m6.2 25.8 7-12.1 7.5 12.1H6.2Z" fill="#c8e5dc"/>
+    <path d="m16.8 19.1 5-9.1 8.2 15.8H20M19.2 14.7l2.6 1.8 2.4-1.7"/>
+   </g>
+   <circle cx="10.6" cy="9.4" r="2.2" fill="#5e9c90"/>
+  </symbol>
+  <symbol id="mark-明澈" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#e7f2e8"/>
+   <g stroke="#447854" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 18.5a9.4 9.4 0 1 1-7.7-10.2"/><path d="m12.3 17 4 4.1 7-7.1"/>
+   </g>
+   <path d="M26 5.9c.6 2.9 1.4 3.8 4.4 4.4-3 .6-3.8 1.5-4.4 4.4-.6-2.9-1.4-3.8-4.4-4.4 3-.6 3.8-1.5 4.4-4.4Z" fill="#5b9069"/>
+  </symbol>
+  <symbol id="mark-持衡" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#f8efdf"/>
+   <g stroke="#976c32" stroke-width="1.55" fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M18 7v20m-5 0h10M7 12l11-2 11 2M10 12l-4 9h8l-4-9Zm16 0-4 9h8l-4-9Z"/>
+    <path d="M6 21q4 6 8 0m8 0q4 6 8 0" fill="#f0d4a6"/>
+   </g>
+  </symbol>
+  <symbol id="mark-闻溪" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#f8eaf0"/>
+   <g stroke="#975872" stroke-width="1.65" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9.6 23.1a9.2 9.2 0 0 1-2.3-6.2C7.3 11.4 12 7.8 18 7.8s10.7 3.6 10.7 9.1S24 26.1 18 26.1c-1.2 0-2.4-.2-3.5-.5l-6 2.4Z"/>
+    <path d="M12.2 15.4c4-4.3 7.6 3.7 11.6-.5m-11.6 4.6c4-4.3 7.6 3.7 11.6-.5"/>
+   </g>
+  </symbol>
+  <symbol id="mark-观澜" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#e6f1f5"/>
+   <path d="M6.6 19h5l3.5-10 5.4 18 3.6-12 2.1 4h3.2" stroke="#417b91" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="mark-景初" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#faeddf"/>
+   <g stroke="#a25d38" stroke-width="1.65" fill="none" stroke-linecap="round">
+    <path d="M11 21a7 7 0 0 1 14 0" fill="#f5cda8"/>
+    <path d="M7 21h22M12 26h12M18 7v3M8 11l2.4 2.4M28 11l-2.4 2.4"/>
+   </g>
+  </symbol>
+  <symbol id="mark-望舒" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#e8ecf9"/>
+   <path d="M16.3 8a10 10 0 1 0 11.5 11.6A9 9 0 0 1 16.3 8Z" stroke="#525f99" fill="#d1daf5" stroke-width="1.7" stroke-linejoin="round"/>
+   <path d="M24 6.5q.7 4.1 4.5 4.5-3.8.6-4.5 4.5-.6-3.9-4.5-4.5 3.9-.4 4.5-4.5Z" fill="#656fa9"/>
+  </symbol>
+  <symbol id="mark-系统" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#eceef3"/>
+   <g stroke="#596477" stroke-width="1.65" fill="#fafbfc" stroke-linecap="round">
+    <path d="M8 11h20M8 18h20M8 25h20"/><circle cx="15" cy="11" r="2.4"/><circle cx="22" cy="18" r="2.4"/><circle cx="13" cy="25" r="2.4"/>
+   </g>
+  </symbol>
+ </defs>
+</svg>
+<!-- role-marks -->
 <header><div class="bar">
  <button class="brand" data-page="desk" aria-label="万籁有声 · Agent Ensemble 首页" title="万籁有声 · Agent Ensemble">
   <svg aria-hidden="true" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" fill="none">
@@ -498,14 +589,13 @@ const icons={
 const ic=n=>`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[n]}"/></svg>`;
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;");
 const members=[
- {name:"负责人",role:"分工验收",c:"#eeeff4",ink:"#51566a",icon:"branch",job:"明确验收目标，分配写入范围。遇到分歧，用同一输入做实验，最后统一集成和验收。",out:"任务边界、集成结果、未覆盖风险",limit:"管理共享文件，必要时接手实现。不会自动发布或扩大权限。",take:"先确认上一位写入者已停止，核对差异和未决项，再接手。"},
- {name:"分析师",role:"问题定位",c:"#eef3fb",ink:"#49699c",icon:"search",job:"沿调用链定位异常，核实版本和一手资料，用最小实验排除错误假设。",out:"复现条件、证据位置、仍未排除的解释",limit:"只读调查。找到能决定下一步的证据就返回。",take:"把复现步骤直接交给开发者，范围冲突或证据分歧再请负责人协调。"},
- {name:"开发者",role:"编码自测",c:"#f0ecfa",ink:"#5d4b89",icon:"code",job:"在约定范围内写最小补丁，复用原有测试，清理失败尝试留下的无关改动。",out:"改动位置、验证命令与结果、已知限制",limit:"只写分配到的文件。接口变化或写入冲突时先停手。",take:"与相关开发者交换样例，互测接口。换手先停写，再交差异和未决项。"},
- {name:"评审人",role:"独立复核",c:"#eaf4f1",ink:"#336f66",icon:"shield",job:"从原始需求独立构造反例，核对边界条件，区分原有失败和本次回归。",out:"触发输入、预期与实际结果、影响范围",limit:"只读复核。独立性不足时要明确说明验证缺口。",take:"反例直接退给作者。按同例复验后，将结论和缺口交给负责人。"},
- {name:"监督员",role:"流程监督",c:"#f9f2e7",ink:"#856231",icon:"eye",job:"高影响或累计两次退回时，开工前核范围、权限和停止条件，终验前核当前版本的证据。",out:"版本、暂停或放行依据、尚缺条件",limit:"只读，独立于负责人、作者和评审人。不能授予权限或代签评审。",take:"缺证先暂停。每次核验后留下依据即可退出，下次由符合独立性要求的监督员接替。"},
- {name:"领域专家",role:"专项答疑",c:"#f7edf3",ink:"#89516d",icon:"bulb",job:"只解决阻塞下一步的一项专业判断，用一手资料或最小实验说明结论的适用条件。",out:"结论、可复核依据、局限",limit:"只读，不接管实现，不代替评审或监督。",take:"证据直接交给提问者，答完退出。证据不足时保留阻塞。"}
+ {name:'云舟',role:'统筹',focus:'分工验收',job:'把目标拆成能验证的步骤，安排分工，在交付前检查集成结果。',out:'任务边界、集成结果、未覆盖风险',limit:'管理共享文件，必要时接手实现。不会自动发布或扩大权限。',take:'确认上一位同伴已停写，核对差异和未决项，再接手。'},
+ {name:'知微',role:'分析',focus:'定位问题',job:'沿调用链复现问题，用最小实验排除错误假设。',out:'复现条件、证据位置、仍未排除的解释',limit:'只读调查。找到能决定下一步的证据就返回。',take:'复现步骤直接交给负责修改的同伴，范围冲突或证据分歧再请云舟协调。'},
+ {name:'行简',role:'开发',focus:'编码自测',job:'用最小改动修复问题，先跑原来的失败用例，再测相邻边界。',out:'改动位置、验证命令与结果、已知限制',limit:'只写分配到的文件。接口变化或写入冲突时先停手。',take:'和同伴交换样例，交叉验证接口。换手先停写，再交差异和未决项。'},
+ {name:'明澈',role:'评审',focus:'独立复核',job:'从原始需求出发，独立设计反例，核对本次改动有没有引入回归。',out:'触发输入、预期与实际结果、影响范围',limit:'只读复核。参与过实现的会话不能评审自己的改动。',take:'反例直接退给负责修改的同伴。按同例复验后，将结论和缺口交给云舟。'},
+ {name:'持衡',role:'监督',focus:'风险核验',job:'在高影响任务或第二次退回时介入，开工前核对权限，终验前检查证据。',out:'版本、暂停或放行依据、尚缺条件',limit:'保持只读，独立于统筹、实施和评审会话。不能授予权限或代签评审。',take:'缺证先暂停。每次核验后即可退出，再次核验时仍需保持独立。'},
+ {name:'闻溪',role:'顾问',focus:'专项答疑',job:'回答一个阻碍进展的专业问题，用一手资料或实验说明适用边界。',out:'结论、可复核依据、局限',limit:'只读，不接管实现，不代替评审或监督。',take:'直接回复发起咨询的同伴，答完退出。证据不足时说明缺口。'}
 ];
-const roleIcon=i=>`<span class="roleIcon" style="--wash:${members[i].c};color:${members[i].ink}">${ic(members[i].icon)}</span>`;
 const routes=['只读调研','局部修改','故障排查','跨模块协作'];
 const demos=[
  {title:'调研前端图表库的选型',level:0,goal:'对比包体、可访问性和维护成本。只读，不改项目。'},
@@ -514,11 +604,31 @@ const demos=[
  {title:'修复重连后的重复日志',level:3,a:'日志流',b:'时间线',mode:'parallel',goal:'已收到 #41、#42，重连后重放 #42、#43。三条日志按序各显示一次，即使 #42 和 #43 内容相同也要保留两条。'}
 ];
 const code='agent-ensemble-demo-v2',previousCode='starport-demo-v1',pad=n=>String(n).padStart(2,'0');
-const modes={parallel:'A、B 并行',serial:'A 完成后再做 B',shared:'合并为一处修改'};
+const modes={parallel:'行简、修远并行',serial:'行简完成后交给修远',shared:'合并为一处修改'};
 const pair=t=>t.level===3&&t.mode!=='shared';
-const scope=(i,t=task)=>i===4?t.b||'入口 B':t.a||'入口 A';
+const scope=(i,t=task)=>i===4?t.b||'第二个入口':t.a||'第一个入口';
 const kind=i=>i===4?2:i>=5?i-1:i;
-const actor=(i,t=task)=>i===4?'开发者 B':pair(t)&&i===2?'开发者 A':members[kind(i)].name;
+const actor=i=>i===4?'修远':members[kind(i)].name;
+const badgeName=i=>actor(i)+' · '+members[kind(i)].role;
+const roleJob=i=>i===4?'有独立模块时接手第二路开发，与行简交换样例，互测接口。':members[kind(i)].job;
+const cast=[0,1,2,4,3,5,6];
+const previousRoles=['负责人','分析师','开发者 A','评审人','开发者 B','监督员','领域专家'];
+function displayRole(value){
+ const i=previousRoles.indexOf(value);
+ if(i>=0)return badgeName(i);
+ if(value==='开发者')return badgeName(2);
+ const match=cast.find(n=>value===actor(n));
+ if(match!==undefined)return badgeName(match);
+ return ({__proto__:null,'协作者':'协作','执行者':'执行','调度员':'系统 · 调度','规划师':'云舟 · 规划','验证员':'系统 · 验证','测试工程师':'观澜 · 测试'})[value]||value;
+}
+const roleMark=name=>`<svg class="roleIcon" viewBox="0 0 36 36" aria-hidden="true"><use href="#mark-${name}"/></svg>`;
+const roleIcon=i=>roleMark(actor(i));
+function roleIdentity(value){
+ const label=displayRole(value),name=label.split(' · ')[0];
+ const known=[...cast.map(actor),'观澜','系统','景初','望舒'].includes(name);
+ return `<b class="identity">${known?roleMark(name):''}${esc(label)}</b>`;
+}
+const graphName=i=>`<b>${actor(i)}<em> · ${members[kind(i)].role}</em></b>`;
 const watched=t=>!!t.risk||t.returns>=2;
 const needsAudit=t=>t.level>=2||watched(t)||t.selfReview;
 const work=t=>t.level===2?2:1;
@@ -539,16 +649,16 @@ function build(t){
  const path=[open];
  if(t.level===0)path.push(s(1,'查证资料','只读核对一手资料、版本与实际约束，找一个能推翻结论的例子。'));
  if(t.level===1)path.push(s(0,'直接修改',t.demo?'只改空态提示文案，保留加载中和失败分支。':'单人做最小修改，复用已有测试，对照相邻状态。'));
- if(t.level===2)path.push(s(1,'定位根因',exitCode?'对比运行中、退出码 0 和退出码 1，定位哪一步把 0 当成了未结束。':'构造最小复现，排除一种解释，将版本和证据直接交给开发者。'),
+ if(t.level===2)path.push(s(1,'定位根因',exitCode?'对比运行中、退出码 0 和退出码 1，定位哪一步把 0 当成了未结束。':'构造最小复现，排除一种解释，将版本和证据直接交给行简。'),
   s(2,'实施修改',exitCode?'仅在退出码缺失时显示「运行中」。补测正常退出、异常退出和未结束三种状态。':'在分配范围内修复，原例先失败再通过，验证相邻行为。'));
  if(t.level===3){
   const a=scope(2,t),b=scope(4,t),parallel=t.mode==='parallel';
-  const split=replay?'A 让日志流在重连时保留原编号，B 让时间线按编号去重。自测后交换样例。':`A 负责${a}，B 负责${b}。各自测试通过后，交换输入和结果。`;
-  path[0]=s(0,'约定接口',replay?'与分析师确认重放时沿用原编号。时间线按编号去重，保留内容相同但编号不同的日志。':'与分析师核对样例、兼容性、写入范围和依赖。'+(t.goal||''),null,1);
-  path.push(pair(t)?s(2,parallel?'并行实现':'按依赖实现',parallel?split:`A 验证${a}，B 先只读。收到通过的样例后，B 再改${b}。`,null,4):
+  const split=replay?'行简保留日志流的原编号，修远在时间线上按编号去重。自测后交换样例。':`行简负责${a}，修远负责${b}。各自测试通过后，交换输入和结果。`;
+  path[0]=s(0,'约定接口',replay?'与知微确认重放时沿用原编号。时间线按编号去重，保留内容相同但编号不同的日志。':'与知微核对样例、兼容性、写入范围和依赖。'+(t.goal||''),null,1);
+  path.push(pair(t)?s(2,parallel?'并行实现':'按依赖实现',parallel?split:`行简验证${a}，修远先只读。收到通过的样例后，修远再改${b}。`,null,4):
     s(2,'单人修复共享逻辑','两条路径共用同一根因。只改一处，分别在两个入口自测。'),
-   pair(t)?s(2,'交叉互测',replay?'A 检查时间线是否重复显示 #42，B 核对日志流是否保留了同内容的 #43。':'A 用自己的输入验 B，B 用边界输入验 A。只读互测，各自对照约定。','cross',4):
-    s(1,'跨入口复验','分析师以只读方式核对两个入口，对照原定预期，防止两边一起错。','cross'));
+   pair(t)?s(2,'交叉互测',replay?'行简检查时间线是否重复显示 #42，修远核对日志流是否保留了同内容的 #43。':'行简用自己的输入验证修远的改动，修远用边界输入反查。只读互测，各自对照约定。','cross',4):
+    s(1,'跨入口复验','知微以只读方式核对两个入口，对照原定预期，防止两边一起错。','cross'));
  }
  if(needsAudit(t))path.push(audit);
  path.push(t.level===0?s(0,'汇总结论','核对依据、局限和未验证项，不修改文件。','finish'):t.level===1?s(0,'自测验收',t.demo?'核对空态文案，确认加载和错误状态没变。':'检查目标和相邻边界，核对最终差异。','finish'):end);
@@ -556,18 +666,18 @@ function build(t){
 }
 function create(t,demo=false,start=0){
  const {level,title,goal,risk,mode='serial',a,b}=t;
- return {level,title,goal,risk,mode,a,b,demo,id:Date.now(),time:Date.now(),at:start,done:false,switches:{},returns:0,rev:1,proof:{},trail:start&&demo&&level===3?[{rev:1,roles:['负责人','分析师','开发者 A','开发者 B'],body:'样例已约定 · '+goal}]:[]};
+ return {level,title,goal,risk,mode,a,b,demo,id:Date.now(),time:Date.now(),at:start,done:false,switches:{},returns:0,rev:1,proof:{},trail:start&&demo&&level===3?[{rev:1,roles:[0,1,2,4].map(badgeName),body:'样例已约定 · '+goal}]:[]};
 }
 function restore(t){
  if(t.rev){
   // Only translate labels generated by older versions, never task inputs or evidence.
   const old=['星狐','夜枭','浣熊','雪兔'];
-  const rename=part=>part.replace(/^[^ ]+/,name=>members[old.indexOf(name)]?.name??name);
+  const rename=part=>part.replace(/^(开发者 [AB]|[^ ]+)/,name=>members[old.indexOf(name)]?.name??displayRole(name).split(' · ')[0]);
   if(t.trial)t.trial=rename(t.trial);
   if(t.kept)for(const k in t.kept)t.kept[k]=rename(t.kept[k]);
-  t.trail=t.trail.map(line=>typeof line!=='string'?line:line
+  t.trail=t.trail.map(line=>typeof line!=='string'?{...line,roles:line.roles.map(displayRole)}:line
    .replace(/^(v\d+ · (?:试验 · |本轮保留 · |撤回方法 · )?)([^·]+)(?= · )/,(_,prefix,roles)=>prefix+roles.split(' → ').map(rename).join(' → '))
-   .replace(/^(v\d+ · 原作者停写，)星狐核对差异后接手$/,'$1负责人核对差异后接手'));
+   .replace(/^(v\d+ · 原作者停写，)(?:星狐|负责人)核对差异后接手$/,'$1云舟核对差异后接手'));
   const legacy=t.returns===undefined;
   t.returns??=Math.max(0,t.rev-1);
   if(t.cases?.some(x=>x.from===x.to))t.selfReview=true;
@@ -615,9 +725,9 @@ const author=t=>owner(build(t)[work(t)],work(t),t);
 const waiting={
  hold:[0,'等待补证','缺少必要条件，当前路径已暂停。核对原因与补充证据后，仍需完成原检查。','补充证据'],
  scope:[5,'执行前核验','检查工作范围、权限、停止与恢复条件。缺少独立人员或依据时，暂停当前路径。','核验执行条件'],
- release:[5,'终验前核验','核对本版评审、反例复验及适用的恢复证据。通过后交给负责人验收。','核验验收依据'],
- expert:[6,'专项答疑','只读核实一个问题，依据交还提问者后退出。','提交答复'],
- serial:[2,'先完成 A','A 完成自测并交接样例后，才可启动 B。','A 已交付']
+ release:[5,'终验前核验','核对本版评审、反例复验及适用的恢复证据。通过后交给云舟验收。','核验验收依据'],
+ expert:[6,'专项答疑','只读核实一个问题，依据交回咨询会话后退出。','提交答复'],
+ serial:[2,'等待行简交付','行简自测通过并交接样例后，修远再开始。','行简已交付']
 };
 function checkpoint(t=task){
  if(t.done)return;
@@ -643,7 +753,7 @@ function status(t=task){
  if(g)return g==='hold'?'已暂停':actor(waiting[g][0],t)+' · '+waiting[g][1];
  if(t.issue)return (watched(t)?'独立监督':'退回 '+t.returns+' 次')+' · 待处理';
  if(t.delivered&&t.at===work(t))return actor(t.delivered,t)+' 已交付';
- return watched(t)?'独立监督 · '+(t.proof.release===t.rev?'已核验':t.proof.scope===t.rev?'待终验':'待核验'):'负责人监督';
+ return watched(t)?'独立监督 · '+(t.proof.release===t.rev?'已核验':t.proof.scope===t.rev?'待终验':'待核验'):'云舟统筹';
 }
 function channels(){
  const t=task,writer=author(t),two=pair(t),edges=[];
@@ -651,15 +761,15 @@ function channels(){
  const last=build(t).length-1,review=last-1;
  if(t.level!==1&&writer!==0)add(0,1,t.level===3?'定样例':'查证','给出目标、禁区和版本。只查能改变下一步的证据。',t.level===3?0:1,t.level===0&&!needsAudit(t));
  if(t.level>=2){
-  add(1,writer,'复现',t.demo?t.level===2?'进程退出码为 0，界面仍显示「运行中」。把复现命令和终端结果交给开发者。':'记录重连前后的事件编号，找出 #42 首次重复的位置。把日志片段交给开发者。':'直交版本、入口、最小复现和已排除项。',work(t));
+  add(1,writer,'复现',t.demo?t.level===2?'进程退出码为 0，界面仍显示「运行中」。把复现命令和终端结果交给行简。':'记录重连前后的事件编号，找出 #42 首次重复的位置。把日志片段交给行简。':'直交版本、入口、最小复现和已排除项。',work(t));
   if(two){
    const coding=t.at===1&&!t.issue;
    add(2,4,coding?(t.mode==='parallel'?'交换样例':'交付样例'):'互测',build(t)[coding?1:2].note,coding?1:2,!coding||t.mode==='parallel');
   }
  }
  if(needsAudit(t)){
-  add(two?4:writer,3,writer===0?'复核':'送审','提交当前版本和验证入口。评审人根据需求独立设计反例，失败时直接退回作者。',review,writer===0);
-  if(writer!==0)add(3,0,'结论','只汇总覆盖范围、剩余风险和阻断项，由负责人核对集成结果。',last);
+  add(two?4:writer,3,writer===0?'复核':'送审','提交当前版本和验证入口。明澈根据需求独立设计反例，失败时直接退回原实施会话。',review,writer===0);
+  if(writer!==0)add(3,0,'结论','只汇总覆盖范围、剩余风险和阻断项，由云舟核对集成结果。',last);
  }
  if(t.issue){
   const {from,to,text}=t.issue;
@@ -680,10 +790,10 @@ function exchange(e){
 }
 function relay(j){
  const e=channels()[j],{from,to,label,both}=e;
- const copyRole=i=>`<button class="outline" data-act="rolePrompt" data-i="${i}">${ic('copy')}复制 ${both&&pair(task)&&kind(i)===2?(i===2?'A':'B'):actor(i)} 的指令</button>`;
- popup('直接交接 · '+label,`<div class="row relay">${roleIcon(kind(from))}<b>${actor(from)}</b>${both?'↔':ic('right')}${roleIcon(kind(to))}<b>${actor(to)}</b></div>
+ const copyRole=i=>`<button class="outline" data-act="rolePrompt" data-i="${i}">${ic('copy')}复制 ${actor(i)} 的指令</button>`;
+ popup('直接交接 · '+label,`<div class="row relay">${roleIcon(from)}<b>${actor(from)}</b>${both?'↔':ic('right')}${roleIcon(to)}<b>${actor(to)}</b></div>
  <div class="subbox"><b>v${task.rev} · ${label}</b>${esc(exchange(e))}</div>
- <p class="small">只传版本、新证据和下一步。接口变更、资源冲突或同例实测仍有分歧时，再请负责人协调。</p>
+ <p class="small">只传版本、新证据和下一步。接口变更、资源冲突或同例实测仍有分歧时，再请云舟协调。</p>
  <div class="relayActions">${both?copyRole(from):''}${copyRole(to)}</div>`);
 }
 function drawMap(){
@@ -693,7 +803,7 @@ function drawMap(){
  if(focus>=5){
   const at=focus===5?0:task.asker??0;
   $('nodes').innerHTML=[at,focus].map((i,j)=>`<button class="node ${j?'live':''}" data-member="${i}" style="--x:${w<460?50:j?73:27}%;--y:${w<460?j?75:25:50}%">
-   ${roleIcon(kind(i))}<span class="who"><b>${actor(i)}</b><small>${members[kind(i)].role}</small></span><i class="spot ${j?'':'wait'}"></i></button>`).join('');
+   ${roleIcon(i)}<span class="who">${graphName(i)}<small>${members[kind(i)].focus}</small></span><i class="spot ${j?'':'wait'}"></i></button>`).join('');
   $('links').innerHTML=`<path class="wire live" d="M${w<460?w/2:w*.27} ${w<460?h/4:h/2} L${w<460?w/2:w*.73} ${w<460?h*.75:h/2}"/>`;
   $('edges').innerHTML=`<button class="edge live" data-act="next" style="--x:50%;--y:50%">${waiting[gate][1]}</button>`;
   return;
@@ -713,9 +823,9 @@ function drawMap(){
  const loc=(x,y)=>`--x:${x}px;--y:${y}px`;
  $('nodes').innerHTML=ids.map(i=>{
   const n=kind(i),m=members[n],busy=team.includes(i),returned=task.issue?.to===i;
-  const job=dual&&n===2?scope(i):m.role,desc=returned?'待修正':busy?'协作中':task.delivered===i&&task.at===work(task)?'已交付':'待命';
-  return `<button class="node ${returned?'problem':busy?'live':''}" data-member="${i}" style="${loc(...point(i))}" aria-label="${actor(i)}，${esc(job)}，${desc}。查看角色" title="${actor(i)} · ${esc(job)} · ${desc}">
-   ${roleIcon(n)}<span class="who"><b>${actor(i)}</b><small>${desc==='已交付'?desc:esc(job)}</small></span><i class="spot ${busy?'':'wait'}"></i>
+  const job=dual&&n===2?scope(i):m.focus,desc=returned?'待修正':busy?'协作中':task.delivered===i&&task.at===work(task)?'已交付':'待命';
+  return `<button class="node ${returned?'problem':busy?'live':''}" data-member="${i}" style="${loc(...point(i))}" aria-label="${badgeName(i)}，${esc(job)}，${desc}。查看角色" title="${badgeName(i)} · ${esc(job)} · ${desc}">
+   ${roleIcon(i)}<span class="who">${graphName(i)}<small>${desc==='已交付'?desc:esc(job)}</small></span><i class="spot ${busy?'':'wait'}"></i>
   </button>`;
  }).join('');
  const node=$('nodes').firstElementChild,dx=node.offsetWidth/2+4,dy=node.offsetHeight/2+4;
@@ -775,8 +885,8 @@ function details(step,k){
  if(task.trial)return task.trial;
  if(task.issue)return `${task.issue.from===task.issue.to?actor(task.issue.to):actor(task.issue.from)+' → '+actor(task.issue.to)} · ${task.issue.text}。按原例处理并自测。`;
  if(task.kept?.[k])return step.note+' 本轮调整 · '+task.kept[k];
- if(task.switches[k]==='take')return '原开发者已停止写入。负责人核对差异、排除项与剩余范围后接手，先运行最小验证。';
- if(g==='serial')return '先由 A 完成'+scope(2)+'并自测。B 等待样例，不占用执行名额。';
+ if(task.switches[k]==='take')return '行简已停写。云舟核对差异、排除项与剩余范围后接手，先运行最小验证。';
+ if(g==='serial')return '先由行简完成'+scope(2)+'并自测。修远等待样例，不占用执行名额。';
  if(task.delivered&&k===work(task))return actor(task.delivered)+' 已停写，'+actor(6-task.delivered)+' 继续处理'+scope(6-task.delivered)+'。交付后双方只读互测。';
  return step.note;
 }
@@ -826,7 +936,7 @@ function drawDesk(follow=false){
  $('soloRole').hidden=!one;
  if(one){
   const lead=active()[0]??0;
-  $('soloRole').innerHTML=roleIcon(kind(lead))+actor(lead)+' <small>'+(task.question?'专项答疑':'单人处理')+'</small>';
+  $('soloRole').innerHTML=roleIcon(lead)+badgeName(lead)+' <small>'+(task.question?'专项答疑':'单人处理')+'</small>';
   $('soloRole').dataset.member=lead;
  }
  $('desk').classList.toggle('wide',wide);
@@ -842,11 +952,21 @@ function pause(){clearInterval(timer);timer=0}
 const labels={cross:'交叉互测',audit:'提交复核',finish:'核对验收'};
 const action=()=>task.trial?'对比结果':checkpoint()?waiting[checkpoint()][3]:task.issue?(task.level?'修复自测':'重新查证'):labels[current().gate]||'下一步';
 function note(body,ids=[0]){
- const roles=[...new Set(ids.filter(i=>i!=null).map(i=>actor(i)))];
+ const roles=[...new Set(ids.filter(i=>i!=null).map(badgeName))];
  task.trail.push({rev:task.rev,roles,body});
  if(task.trail.length>120){task.trail.shift();task.truncated=true}
 }
-const lineOf=e=>typeof e==='string'?e:'v'+e.rev+' · '+e.roles.join(' → ')+' · '+e.body;
+// 只匹配旧版内置事件的固定文案，不替换自由输入的目标和证据。
+function eventText(e){
+ if(typeof e==='string')return e;
+ return e.body.replace(/^开发者 ([AB])(?= 已停写并交付，保留两路互测$)/,(_,id)=>actor(id==='A'?2:4))
+  .replace(/^原作者停写，负责人核对差异后接手$/,'原会话停写，云舟核对差异后接手')
+  .replace(/^领域专家答复并退出 · /,'闻溪答复并退出 · ')
+  .replace(/^监督员 · (执行前核验|终验前核验)通过 · /,'持衡 · $1通过 · ')
+  .replace(/^持衡 · (执行前核验|终验前核验)通过 · 监督员独立于负责人、全部作者和技术评审人，仅只读核验、/,'持衡 · $1通过 · 持衡独立于统筹、实施和评审会话，仅做只读核验、')
+  .replace(/^(试验|本轮保留|撤回方法) · ([^·]+) · /,(_,verb,name)=>verb+' · '+displayRole(name).split(' · ')[0]+' · ');
+}
+const lineOf=e=>typeof e==='string'?e:'v'+e.rev+' · '+e.roles.join(' → ')+' · '+eventText(e);
 function refresh(message,ids){
  pause();modal.close();if(message)note(message,ids);save();drawDesk(true);
 }
@@ -890,9 +1010,9 @@ function tests(key){
  const t=task,replay=t.demo&&t.level===3,exitCode=t.demo&&t.level===2;
  if(key==='fix')return [t.level?'已在旧版本复现，最小修复后原例和相邻用例均通过':'已重新核对来源和反例，修正结论或说明局限'];
  if(key==='cross')return [
-  (pair(t)?'A 验 B':'入口 B')+' · '+(replay?'时间线依次显示 #41、#42、#43，各出现一次':'按约定输入独立核对输出和顺序'),
-  (pair(t)?'B 验 A':'入口 A')+' · '+(replay?'日志流重放 #42 时编号不变，内容相同的 #43 也已送达':'从边界输入反查调用方处理')];
- if(key==='audit')return ['非作者已独立复验，'+(replay?'连续重连两次后，三条日志仍按序各出现一次':exitCode?'退出码 0、退出码 1 和运行中三种状态显示正确':'边界行为符合原需求'),
+  (pair(t)?'行简复验修远的改动':'第二个入口')+' · '+(replay?'时间线依次显示 #41、#42、#43，各出现一次':'按约定输入独立核对输出和顺序'),
+  (pair(t)?'修远复验行简的改动':'第一个入口')+' · '+(replay?'日志流重放 #42 时编号不变，内容相同的 #43 也已送达':'从边界输入反查调用方处理')];
+ if(key==='audit')return ['未参与实现的会话已独立复验，'+(replay?'连续重连两次后，三条日志仍按序各出现一次':exitCode?'退出码 0、退出码 1 和运行中三种状态显示正确':'边界行为符合原需求'),
    ...(t.risk?['已演练部分失败、停止条件和恢复原状，已核对数据完整性，未执行真实切换']:[])];
  return t.level===0?['结论有来源，已说明适用版本、局限和不确定项']:t.level===1?['目标和相邻状态通过，已核对最终差异']:['同一版本的用户路径及必跑检查均通过','已核对最终差异、旧失败和未覆盖项，无未解阻断'];
 }
@@ -902,9 +1022,9 @@ function verify(){
  if(!key)return;
  const proof=tests(key),cases=(t.cases||[]).filter(x=>x.key===key||key==='audit'&&(x.from===x.to||!pair(t)&&x.key==='cross')),repeat=cases.length>0;
  popup((key==='fix'?action():labels[key])+' · v'+t.rev,`<p>${esc(details(s,t.at))}</p>
- ${repeat?`<div class="subbox"><b>原发现者或替代复核人按原例重验</b>${cases.map(x=>actor(x.from)+' · '+esc(x.text)).join('<br>')}</div>`:''}
+ ${repeat?`<div class="subbox"><b>由发现问题的同伴或独立评审按原例重验</b>${cases.map(x=>actor(x.from)+' · '+esc(x.text)).join('<br>')}</div>`:''}
  <form id="proof"><div class="subbox"><b>本地演练 · 逐项确认</b>${proof.map(x=>`<label class="check"><input type="checkbox" required>${x}</label>`).join('')}
- ${repeat?'<label class="check"><input type="checkbox" required>非作者已在本版按原例复验全部反例</label>':''}
+ ${repeat?'<label class="check"><input type="checkbox" required>独立评审已在本版按原例复验全部反例</label>':''}
  </div>
  ${t.demo?'':'<label>验证依据<input name="evidence" required maxlength="150" placeholder="输入、预期与实际，或验证结果的位置"></label>'}
  <button class="primary block" type="submit">${ic('check')}${key==='finish'?'完成演练':key==='fix'?'交回复验':'通过并继续'}</button></form>${pauseButton}
@@ -938,7 +1058,7 @@ function reject(){
  const example=t.demo?['候选库版本与引用文档不一致','加载失败时显示了「暂无日志」，应显示错误提示','进程已正常结束，应显示退出码 0，实际仍显示「运行中」',key==='cross'?'重连后 #42 应只出现一次，时间线却显示了两次':'#43 与 #42 内容相同但编号不同，应保留两条，实际只剩 #42'][t.level]:'';
  popup('退回处理',`<form id="failure">${pair(t)?`<label>负责处理<select name="to"><option value="4">${actor(4)} · ${esc(scope(4))}</option><option value="2">${actor(2)} · ${esc(scope(2))}</option></select></label>`:''}
  <label>反例、预期与实际<textarea name="reason" required maxlength="140" rows="3">${example}</textarea></label>
- <p>本次演练会清除旧版通过标记。处理后须按原例复验，缺席时由另一非作者接替。</p>
+ <p>本次演练会清除旧版通过标记。处理后须按原例复验，缺席时请另一名未参与实现的同伴接替。</p>
  <button type="submit" class="primary block">退回并重新验证</button></form>`);
  $('failure').onsubmit=e=>{
   e.preventDefault();const data=new FormData(e.target),text=data.get('reason').trim();
@@ -959,8 +1079,12 @@ function pageTo(n){
  pause();page=n;showNav();$('desk').hidden=n!=='desk';$('other').hidden=n==='desk';
  if(n==='desk')drawDesk();
  if(n==='chain')renderChain();
- if(n==='crew')$('other').innerHTML=`<h1>角色分工</h1><p>六种职责按需启用。常规任务由负责人监督。高影响或累计两次退回时，独立监督员分两次核验。</p>
- <div class="roster">${members.map((m,i)=>`<article class="member">${roleIcon(i)}<h2 class="row">${m.name}<span class="role">${m.role}</span></h2><p>${m.job}</p><button data-member="${i>=4?i+1:i}">分工与交接 ${ic('arrow')}</button></article>`).join('')}</div>`;
+ if(n==='crew')$('other').innerHTML=`<h1>角色分工</h1><p>六种职责，按任务需要加入。名字标示分工，实际身份以客户端和会话 ID 为准。</p>
+ <div class="roster">${cast.map(i=>{
+  const m=members[kind(i)],part=pair(task)&&kind(i)===2?esc(scope(i)):'';
+  return `<article class="member">${roleIcon(i)}<h2>${actor(i)}<span> · ${m.role}</span></h2>
+   <p>${roleJob(i)}</p><button data-member="${i}">${part?'查看分工 · '+part:'分工与交接'} ${ic('arrow')}</button></article>`;
+ }).join('')}</div>`;
  if(n==='log')$('other').innerHTML=`<div class="spread"><h1>演练记录</h1>${records.length?'<button class="outline" data-act="clear">清空记录</button>':''}</div>
  <p>${volatile?'本次记录仅保存在当前页面。':'最近 30 个任务保存在当前浏览器。'}演练仅展示协作流程，不会运行代码或调用真实代理。</p>
  ${records.length?records.map((t,j)=>`<article class="log"><span class="level">L${t.level}</span><div class="logTitle"><h3>${esc(t.title)}</h3><span class="muted small">${new Date(t.time).toLocaleString('zh-CN',{hour12:false})} · ${t.done?'演练结束':t.at+1+' / '+build(t).length+' 步'}${t.risk?' · 高影响':''}${Object.keys(t.switches).length||t.kept||t.trial?' · 已调整路径':''}</span></div><div class="logBtns"><button class="outline" data-info="${j}">详情</button><button class="primary" data-load="${j}">${t.done?'重新演练':'继续演练'}${ic('right')}</button></div></article>`).join(''):`<div class="empty">${ic('history')}<h3>还没有操作记录</h3><button class="primary" style="margin-top:20px" data-page="desk">前往工作台</button></div>`}`;
@@ -980,14 +1104,14 @@ function duties(i,t=task){
 function character(i){
  const n=kind(i),m=members[n],steps=duties(i);
  const links=channels().map((e,j)=>[e.from,e.to].includes(i)?`<button class="outline block" data-relay="${j}">${actor(e.from)} ${e.both?'↔':'→'} ${actor(e.to)} · ${e.label}</button>`:'').join('');
- popup(`<span class="row">${actor(i)}<span class="role">${m.role}</span></span>`,
- `<div>${roleIcon(n)}</div><p>${m.job}</p><div class="subbox"><b>本次分工</b>${steps||'待命，本次无需参与。'}${pair(task)&&n===2?' · '+esc(scope(i)):''}<br>${m.limit}</div>
+ popup(`<span class="row">${roleIcon(i)}${badgeName(i)}</span>`,
+ `<p>${roleJob(i)}</p><div class="subbox"><b>本次分工</b>${steps||'待命，本次无需参与。'}${pair(task)&&n===2?' · '+esc(scope(i)):''}<br>${m.limit}</div>
  <div class="subbox"><b>交付与交接</b>${m.out}。${m.take}</div><div class="subbox"><b>本轮自检</b>${adapt[n]}</div>
  <div class="splitActions">
  <button class="outline" data-story="${i}">演练过程</button>
  <button class="outline" data-rolebook="${i}">${ic('chat')}同角色会话</button></div>
  ${links}${steps?`<button class="block outline" data-act="rolePrompt" data-i="${i}">${ic('copy')}复制角色指令</button>`:''}
- ${i===2&&pair(task)?'<button class="block outline" data-member="4">查看开发者 B 的分工</button>':''}`);
+ ${i===2&&pair(task)?'<button class="block outline" data-member="4">查看修远的分工</button>':''}`);
 }
 const modeOptions=mode=>Object.entries(modes).map(([id,name])=>`<option value="${id}" ${id===mode?'selected':''}>${name}</option>`).join('');
 function plan(){
@@ -995,15 +1119,15 @@ function plan(){
  const dual=t.level===3,stage=t.at===work(t)&&!t.issue;
  const row=list.map(i=>actor(i)).join('、')||(t.done?'完成':'暂停');
  popup('动态分工',`<p>v${t.rev}　${row}　·　累计退回 ${t.returns} 次</p>
- <div class="subbox"><b>${status()}</b>${watched(t)?'独立监督员在执行前和终验前核验。其间释放名额，换人或减员保留监督要求。':'负责人常规检查。高影响或累计退回两次，自动加入独立监督员。'}
- <div class="splitActions"><button class="textBtn" data-member="5">${ic('eye')}监督员</button><button class="textBtn" data-member="6">${ic('bulb')}领域专家</button></div></div>
- ${dual?`<div class="subbox"><b>${modes[t.mode]} · A ${esc(scope(2))} / B ${esc(scope(4))}</b>
- ${t.issue?'保留未决反例，直接交给当前写者。':pair(t)?'只安排已就绪的工作。交付后退出实施，互测时再只读参与。':'同根因只改一处，分析师单独复验两条路径。'}
- ${adjust&&stage&&t.mode==='parallel'&&!g?`<div class="splitActions">${t.delivered?'<button class="outline" data-act="restorePair">恢复双路</button>':[2,4].map(i=>`<button class="outline" data-act="deliver" data-i="${i}">${i===2?'A':'B'} 已交付</button>`).join('')}</div>`:''}</div>`:
+ <div class="subbox"><b>${status()}</b>${watched(t)?'持衡在执行前和终验前独立核验。其间释放名额，换人或减员保留监督要求。':'云舟负责常规检查。遇到高影响任务或累计退回两次，持衡加入监督。'}
+ <div class="splitActions"><button class="textBtn" data-member="5">${roleIcon(5)}持衡 · 监督</button><button class="textBtn" data-member="6">${roleIcon(6)}闻溪 · 顾问</button></div></div>
+ ${dual?`<div class="subbox"><b>${modes[t.mode]} · ${esc(scope(2))} / ${esc(scope(4))}</b>
+ ${t.issue?'保留未决反例，直接交给当前负责修改的同伴。':pair(t)?'只安排已就绪的工作。交付后退出实施，互测时再只读参与。':'同根因只改一处，知微单独复验两条路径。'}
+ ${adjust&&stage&&t.mode==='parallel'&&!g?`<div class="splitActions">${t.delivered?'<button class="outline" data-act="restorePair">恢复双路</button>':[2,4].map(i=>`<button class="outline" data-act="deliver" data-i="${i}">${actor(i)}已交付</button>`).join('')}</div>`:''}</div>`:
  `<div class="subbox"><b>${routes[t.level]}</b>${build(t).map((s,k)=>actor(owner(s,k))+' · '+s.name).join('<br>')}</div>`}
  ${adjust&&dual?`<label>按当前依赖调整<select id="mode">${modeOptions(t.mode)}</select></label>
  <button data-act="replan" class="block outline" disabled>调整分工</button>`:''}
- ${adjust?`<div class="splitActions"><button class="outline" data-act="ask">请领域专家</button>${t.risk?'':'<button class="outline" data-act="risk">升级为高影响</button>'}</div>
+ ${adjust?`<div class="splitActions"><button class="outline" data-act="ask">请教闻溪</button>${t.risk?'':'<button class="outline" data-act="risk">升级为高影响</button>'}</div>
  <p class="small">改分工或升级风险会保留同一任务、退回次数和反例，重新检查受影响的步骤。</p>`:
  t.done?'':`<button class="primary block" data-act="next">${action()}</button>`}`);
  if(adjust&&dual)$('mode').onchange=e=>modal.querySelector('[data-act="replan"]').disabled=e.target.value===t.mode;
@@ -1049,7 +1173,7 @@ function adjust(mode,i){
  if(t.at>=work(t))checks.push(stop,'核对本版差异、运行中任务、未决项和下一项验证');
  if(ending)checks.push('自测通过，已交付可复验的样例和结果');
  else if(expanding)checks.push('有两项独立就绪工作，写入范围和运行资源隔离，并行收益超过协调成本');
- else if(mode==='shared')checks.push('已确认共同根因，只需一个写者，保留两个入口的验证');
+ else if(mode==='shared')checks.push('已确认共同根因，只需一人修改，保留两个入口的验证');
  const label=ending?actor(i)+' 已交付':mode==='risk'?'升级为高影响':modes[mode];
  evidenceForm(label,ending?'释放当前实施名额，互测时再只读参与。':'保留任务和未决问题。受影响的结论失效，按新版本重新验证。',checks,'确认并继续',()=>ending?deliver(i):reassign(mode),'',t.at>=work(t)?pauseAction(mode==='risk'?'riskHold':'hold'):'');
 }
@@ -1068,7 +1192,7 @@ function stopPath(raiseRisk=false){
 function askExpert(){
  const t=task,ids=active();
  const chooser=ids.length>1?`<label>提问人<select name="asker">${ids.map(i=>`<option value="${i}">${actor(i)}</option>`).join('')}</select></label>`:'';
- evidenceForm('请领域专家','只读核实一个会改变下一步的问题，答复后释放名额。',[],'提交问题',(q,fields)=>{
+ evidenceForm('请教闻溪','只读核实一个会改变下一步的问题，答复后释放名额。',[],'提交问题',(q,fields)=>{
   t.question=q;t.asker=Number(fields.asker?.value??ids[0]);refresh('提问 · '+q,[t.asker,6]);
  },'需要查清的问题','',chooser);
 }
@@ -1078,14 +1202,14 @@ function checkDialog(g){
  if(g==='hold')return evidenceForm('补充证据',t.hold+'仍待核查。补证后返回核验。',['恢复条件已满足，未扩大权限或写入范围',...(t.hold==='高影响任务停写交接'?['已收到停写回执或环境已终止任务并收回写权，已核对差异和未决项']:[])],'返回核验',ev=>{
   delete t.hold;refresh('补充证据 · '+ev);
  },'补充了什么，依据在哪里');
- if(g==='expert')return evidenceForm('专项答疑',t.question,['只读答疑，指出适用条件，证据已交回提问者'],'交回答复并退出',ev=>{
-  const asker=t.asker;delete t.question;delete t.asker;refresh('领域专家答复并退出 · '+ev,[6,asker]);
+ if(g==='expert')return evidenceForm('专项答疑',t.question,['只读答疑，指出适用条件，已把证据交回咨询会话'],'交回答复并退出',ev=>{
+  const asker=t.asker;delete t.question;delete t.asker;refresh('闻溪答复并退出 · '+ev,[6,asker]);
  },'结论与证据位置',pauseButton);
- const checks=['监督员独立于负责人、全部作者和技术评审人，仅只读核验'];
+ const checks=['持衡独立于统筹、实施和评审会话，仅做只读核验'];
  if(g==='scope')checks.push('已核对授权范围和写入归属，无冲突','已明确停止、恢复条件和核验方法，监督不能授予权限');
  else{
-  checks.push('已核对本版非作者独立评审和所有适用的互测证据');
-  if(t.cases?.length)checks.push('本版全部历史反例均由非作者复验');
+  checks.push('已核对本版独立评审和所有适用的互测证据');
+  if(t.cases?.length)checks.push('本版全部历史反例均已独立复验');
   if(t.risk)checks.push('已查验回退演练及数据完整性证据');
  }
  evidenceForm(waiting[g][1],details(current(),t.at),checks,'确认核验并退出',ev=>{
@@ -1093,14 +1217,14 @@ function checkDialog(g){
    const missing=build(t).findIndex(s=>s.gate&&s.gate!=='finish'&&t.proof[s.gate]!==t.rev);
    if(missing>=0){invalidate(missing);t.at=missing;return refresh('缺少本版检查，退回复核')}
   }
-  t.proof[g]=t.rev;refresh('监督员 · '+waiting[g][1]+'通过 · '+(ev||checks.slice(1).join('、')),[5,...active()]);
+  t.proof[g]=t.rev;refresh('持衡 · '+waiting[g][1]+'通过 · '+(ev||checks.slice(1).join('、')),[5,...active()]);
  },t.demo?'':'核验人及依据位置',pauseButton);
 }
 function newTask(){
  popup('新建演练任务',`<form id="taskform">
  <label>任务名称<input name="title" autofocus placeholder="例如，修复重连后的重复日志" maxlength="55" required pattern=".*[^ ].*"></label>
  <label>工作模式<select name="level">${routes.map((s,i)=>`<option value="${i}" ${i===2?'selected':''}>L${i}　${s}</option>`).join('')}</select></label>
- <div id="parts" hidden><label>实现顺序<select name="mode">${modeOptions("serial")}</select></label><label>范围 A<input name="a" maxlength="32" placeholder="例如，日志流"></label><label>范围 B<input name="b" maxlength="32" placeholder="例如，时间线"></label></div>
+ <div id="parts" hidden><label>实现顺序<select name="mode">${modeOptions("serial")}</select></label><label>第一处范围<input name="a" maxlength="32" placeholder="例如，日志流"></label><label>第二处范围<input name="b" maxlength="32" placeholder="例如，时间线"></label></div>
  <label>验收条件<textarea maxlength="128" rows="3" name="goal" placeholder="例如，重连后每个编号只出现一次，同内容的不同日志都保留"></textarea></label>
  <label class="check"><input type="checkbox" name="risk">高影响任务，加入独立监督、复核与回退演练</label>
  <p class="small">按所选模式生成演练步骤。可复制指令到开发工具中开始实际工作。</p>
@@ -1117,12 +1241,14 @@ function pick(){
 function inspect(){
  const roles=[...new Set(active())];
  popup('本轮自检 · '+current().name,`<p>新证据改变了哪个判断？若方法有效就继续，发现浪费时只调整一项。选择一个角色试用新方法。</p>
- <div class="choice" style="margin-top:16px">${roles.map(i=>`<button class="option" data-act="retry" data-i="${i}">${roleIcon(kind(i))}<span><b>${actor(i)}</b><small>${adapt[kind(i)]}</small></span>${ic('arrow')}</button>`).join('')}</div>
+ <div class="choice" style="margin-top:16px">${roles.map(i=>`<button class="option" data-act="retry" data-i="${i}">${roleIcon(i)}<span><b>${actor(i)}</b><small>${adapt[kind(i)]}</small></span>${ic('arrow')}</button>`).join('')}</div>
  <button class="outline block" data-act="close">沿用当前方法</button>`);
 }
 function improve(who){
- const i=who??task.issue?.to??owner(current(),task.at),trial=actor(i)+' · '+adapt[kind(i)];
- task.trial=trial;note('试验 · '+trial,[i]);
+ const participants=active(),i=who??participants[0];
+ if(!participants.includes(i))return;
+ const trial=actor(i)+' · '+adapt[kind(i)];
+ task.trial=trial;task.trialRole=i;note('试验 · '+trial,[i]);
  modal.close();pause();save();drawDesk(true);say('只调整本轮方法，用原样例比较');
 }
 function compare(){
@@ -1133,38 +1259,40 @@ function compare(){
 }
 function block(){
  if(task.trial)return compare();
- const can=owner(current(),task.at)===2&&!pair(task)&&!task.issue&&task.at===work(task);
+ const i=active()[0];
+ if(i===undefined)return;
+ const can=i===2&&!pair(task)&&!task.issue&&task.at===work(task);
  popup('模拟阻塞',`<p><strong>${current().name}</strong> 阶段连续两轮没有新证据。先换实验，缺专项判断时请只读专家回答一个问题，拿到证据就结束。</p>
  <div class="choice" style="margin-top:18px">
- <button class="option" data-act="retry">${ic('search')}<span><b>改变验证方法</b><small>${adapt[kind(task.issue?.to??owner(current(),task.at))]}</small></span>${ic('arrow')}</button>
- <button class="option" data-act="ask">${ic('bulb')}<span><b>请领域专家</b><small>只读核实一个关键判断，交还依据后退出。</small></span>${ic('arrow')}</button>
- ${can?`<button class="option" data-act="handover">${ic('crew')}<span><b>将实现工作交给负责人</b><small>确认开发者已停止写入，再由负责人接手。</small></span>${ic('arrow')}</button>`:''}
+ <button class="option" data-act="retry">${roleIcon(i)}<span><b>改变验证方法</b><small>${actor(i)} · ${adapt[kind(i)]}</small></span>${ic('arrow')}</button>
+ <button class="option" data-act="ask">${roleIcon(6)}<span><b>请教闻溪</b><small>只读核实一个关键判断，交还依据后退出。</small></span>${ic('arrow')}</button>
+ ${can?`<button class="option" data-act="handover">${roleIcon(0)}<span><b>将实现工作交给云舟</b><small>确认行简已停写，再由云舟接手。</small></span>${ic('arrow')}</button>`:''}
  <button class="option" data-act="hold">${ic('pause')}<span><b>暂停并保留进度</b><small>若缺少权限、验收条件或数据，待条件满足后再继续。</small></span>${ic('arrow')}</button>
  </div>`);
 }
 function handover(){
  popup('确认写入权交接',`<p>仅模拟移交本步骤的实现工作，保留未决问题和验证范围。</p>
- <div class="subbox" style="margin-bottom:18px"><b>开发者 → 负责人</b>${esc(current().note)}</div>
+ <div class="subbox" style="margin-bottom:18px"><b>行简 → 云舟</b>${esc(current().note)}</div>
  <label class="check"><input type="checkbox" class="confirm">有停写回执，或环境已终止原写入任务并收回写权。失联不算停写</label><label class="check"><input type="checkbox" class="confirm">已核对版本、差异和下一项验证</label>
  <button class="primary block" id="accept" data-act="take" disabled>确认接手</button>`);
  modal.querySelectorAll('.confirm').forEach(el=>el.onchange=()=>$('accept').disabled=!!modal.querySelector('.confirm:not(:checked)'));
 }
-const instructions=['只读研究，给出依据、局限及反例。','单人最小修改，验证相邻行为。','先复现，证据直交作者。修复后独立复核。','先定样例，独占写入。按依赖实现，互测两处，再独立复核与集成。'];
+const instructions=['只读研究，给出依据、局限及反例。','单人最小修改，验证相邻行为。','先复现，证据直接交给负责修改的同伴。修复后独立复核。','先定样例，独占写入。按依赖实现，互测两处，再独立复核与集成。'];
 function command(i,client='Codex'){
  const t=task,m=members[kind(i)];
  const invoke=client==='Codex'?'$agent-ensemble ':client==='DSH'?'请使用项目技能 agent-ensemble（.agents/skills/agent-ensemble/SKILL.md）。':'';
- const portable='保留用户改动。按就绪工作量增减人手，同一处只允许一个写者，换手前确认停写。相邻开发者只读互测，反例退回作者、非作者复验。高影响或同任务退回两次须有独立监督员，在执行前和终验前核验证据。缺能力或证据暂停相关工作，不得自称独立复核。';
+ const portable='保留用户改动。按就绪工作量增减人手，同一处只允许一个会话写入，换手前确认停写。相邻模块之间只读互测，反例退回原实施会话，修正后交给未参与实现的会话复验。高影响或同任务退回两次须有独立监督，在执行前和终验前核验证据。缺能力或证据暂停相关工作，不得自称独立复核。';
  return [invoke+t.title,client!=='Codex'&&portable,t.goal&&'验收　'+t.goal,instructions[t.level],
-  t.level===3&&`A ${scope(2)}，B ${scope(4)}。${modes[t.mode]}，仅在前置满足且资源独立时并行。`,
-  m&&`你是${actor(i)}，负责${duties(i)||'待命'}。${pair(t)&&kind(i)===2?'只写 '+scope(i)+'，互测时只读。':''}${m.limit}${m.take}`,
-  t.level===0&&'全程只读。',t.risk&&'另需非作者独立复核和回退演练，检查恢复完整性。未授权不执行不可逆操作。',
-  watched(t)&&'同任务累计退回 '+t.returns+' 次。独立监督员须在执行前及终验前另行核验，独立于负责人、作者和评审人。缺证暂停，演练不作真实依据。',
-  t.selfReview&&'本轮存在自验风险，原例另交非作者独立复验。',
+  t.level===3&&(pair(t)?`行简负责${scope(2)}，修远负责${scope(4)}。`:`共用逻辑只改一次，分别验证${scope(2)}和${scope(4)}。`)+`${modes[t.mode]}，仅在前置满足且资源独立时并行。`,
+  m&&`你的分工是${badgeName(i)}，负责${duties(i)||'待命'}。${pair(t)&&kind(i)===2?'只写 '+scope(i)+'，互测时只读。':''}${m.limit}${m.take}`,
+  t.level===0&&'全程只读。',t.risk&&'另需独立复核和回退演练，检查恢复完整性。未授权不执行不可逆操作。',
+  watched(t)&&'同任务累计退回 '+t.returns+' 次。独立监督会话须在执行前及终验前另行核验，独立于统筹、实施和评审会话。缺证暂停，演练不作真实依据。',
+  t.selfReview&&'本轮存在自验风险，原例另交未参与实现的会话复验。',
   '如已接入 Agent Ensemble MCP，先用 agent_ensemble_list 查重，按最新 rev 交接。',
   t.question&&'待答问题　'+t.question,t.hold&&'暂停中，先补齐证据并复核　'+t.hold,
   t.delivered&&t.at===work(t)&&actor(t.delivered)+' 已交付，核实停写后由 '+actor(6-t.delivered)+' 继续。保留两路互测。',
   t.cases?.length&&'回归反例　'+[...new Set(t.cases.map(c=>c.text))].join(' / '),t.trial&&'本轮尝试　'+t.trial,t.kept?.[t.at]&&'本轮调整　'+t.kept[t.at],
-  t.switches[work(t)]==='take'&&'负责人接手实现前，须确认原作者停写并核对差异。','交接保留角色、可用会话标识、上游、版本、证据与下一步。只记录可见信息，缺少标识时勿虚构。'].filter(Boolean).join('\n');
+  t.switches[work(t)]==='take'&&'云舟接手实现前，须确认上一个会话已停写并核对差异。','交接保留角色、可用会话标识、上游、版本、证据与下一步。只记录可见信息，缺少标识时勿虚构。'].filter(Boolean).join('\n');
 }
 async function copy(s,msg="已复制"){
  let ok=false;
@@ -1180,7 +1308,7 @@ function guide(){
  <div><h3>独立组件</h3><p>在项目目录运行 <code>python3 agent-ensemble.pyz doctor</code> 检查客户端。用 <code>config codex</code>、<code>config dsh</code> 或 <code>config generic</code> 查看接入配置。连接后可直接在 Agent 中创建、领取和复核任务。用 <code>export 任务编号</code> 输出交接索引，在「会话交接」导入。</p></div>
  <div><h3>本地演练</h3><p>关系图按任务展示分工，不会读取仓库、执行代码或启动真实代理。演练记录仅保存在本机浏览器。</p></div>
  <div><h3>切换任务与角色</h3><p>点左上角任务名称选择 L0 至 L3 示例，或新建自己的任务。点选角色查看职责和写入权限，点连线上的文字查看双方交接内容。</p></div>
- <div><h3>推进与接手</h3><p>点“动态分工”调整任务量、依赖或风险。交付后减员，新工作就绪可恢复双路。高影响或累计两次退回时，由独立监督员在执行和验收前核验。自动演练会停在检查项。反例直退作者，修后复验。点“本轮自检”随时调整一种方法。同一路线两轮无进展，可点“模拟阻塞”换验证方法。单人实施时可交接写入权。</p></div>
+ <div><h3>推进与接手</h3><p>点“动态分工”调整任务量、依赖或风险。交付后减员，新工作就绪可恢复双路。高影响或累计两次退回时，由独立监督在执行和验收前核验。自动演练会停在检查项。反例直接退回原实施会话，修后复验。点“本轮自检”随时调整一种方法。同一路线两轮无进展，可点“模拟阻塞”换验证方法。单人实施时可交接写入权。</p></div>
  <div><h3>会话交接</h3><p>复制指令时选择 Codex、DSH 或通用。实际会话由工具创建，按上游登记或导入索引，即可追踪交接。演练单独保存。请勿输入敏感信息。</p></div></div>`)
 }
 
@@ -1241,11 +1369,11 @@ function showChain(t=null,who=''){
 const sourcesOf=x=>x.sources||(x.parent?[x.parent]:[]);
 function drawEntry(x,i,rows){
  const no=i+1,title=esc(x.title),parent=rows[x.parent-1];
- const jump=(n,caption)=>`<button class="via" data-jump="${n}">${caption} #${pad(n)} ${esc(rows[n-1].role)}</button>`;
+ const jump=(n,caption)=>`<button class="via" data-jump="${n}">${caption} #${pad(n)} ${esc(displayRole(rows[n-1].role))}</button>`;
  const links=rows.flatMap((e,k)=>sourcesOf(e).includes(no)?[jump(k+1,'后续')]:[]);
  const url=originalLink(x.agent,x.ref);
  return `<article class="entry" id="event${no}" tabindex="-1">
- <div class="meta"><span class="ordinal">#${pad(no)}</span><b>${esc(x.role)}</b><span class="level">${esc(x.agent)}</span>
+ <div class="meta"><span class="ordinal">#${pad(no)}</span>${roleIdentity(x.role)}<span class="level">${esc(x.agent)}</span>
  ${parent?sourcesOf(x).map(n=>jump(n,'承接')).join(''):'<span class="muted">起点</span>'}</div>
  <h3>${title}</h3><p>${esc(x.note)}</p>
  <div class="meta">${url?`<a class="via" href="${esc(url)}" ${url.startsWith('http')?'target="_blank" rel="noopener noreferrer"':''}>打开原会话 ↗</a>`:x.agent==='DSH'?'<a class="via" href="dsh://open">打开 DSH ↗</a>':''}
@@ -1255,7 +1383,7 @@ function drawEntry(x,i,rows){
 }
 function renderChain(){
  const t=historyTask,items=t?t.trail:book;
- const by=e=>t?(typeof e==='string'?[]:e.roles):[e.role];
+ const by=e=>t?(typeof e==='string'?[]:e.roles):[displayRole(e.role)];
  const names=[...new Set(items.flatMap(by))];
  if(filter&&!names.includes(filter))names.push(filter);
  const picker=(name,idx)=>`<button class="pickRole ${filter===name?'selected':''}" data-filter="${idx}">${esc(name||'全部角色')}<span>${name?items.filter(e=>by(e).includes(name)).length:items.length}</span></button>`;
@@ -1263,7 +1391,7 @@ function renderChain(){
   if(filter&&!by(e).includes(filter))return '';
   if(!t)return drawEntry(e,i,items);
   const old=typeof e==='string';
-  return `<article class="entry"><div class="meta"><span class="ordinal">#${pad(i+1)}</span><b>${old?'早期摘要':esc(e.roles.join(' → ')||'工作台')}</b><span class="level">${old?'演练':'演练 v'+e.rev}</span></div><p>${esc(old?e:e.body)}</p></article>`;
+  return `<article class="entry"><div class="meta"><span class="ordinal">#${pad(i+1)}</span>${old?'早期摘要':e.roles.map(roleIdentity).join(' → ')||'工作台'}<span class="level">${old?'演练':'演练 v'+e.rev}</span></div><p>${esc(eventText(e))}</p></article>`;
  }).join('');
  const count=new Set(book.map(x=>JSON.stringify([x.agent,x.ref]))).size;
  $('other').innerHTML=`<div class="spread indexTitle"><h1>${snapshot?'交接快照':'会话交接'}</h1><div class="row">${snapshot?'<button class="outline" data-index="export">导出索引</button>':`
@@ -1278,11 +1406,11 @@ function renderChain(){
  $('people').querySelectorAll('button').forEach(b=>b.onclick=()=>{filter=names[+b.dataset.filter]||'';renderChain()});
 }
 function register(parent,edit=0){
- const x=book[edit-1]||{agent:client,role:parent?'':filter||'负责人',ref:'',title:'',note:'',parent};
+ const x=book[edit-1]||{agent:client,role:parent?'':filter||badgeName(0),ref:'',title:'',note:'',parent};
  popup(edit?'编辑交接':parent?'接续会话':'登记会话',`<form id="register">
  ${x.sources?`<label>上游编号（用逗号分隔）<input name="sources" value="${x.sources.join(', ')}" required></label>`:
- `<label>上游<select name="parent"><option value="0">无上游，作为起点</option>${book.slice(0,edit?edit-1:book.length).map((r,i)=>`<option value="${i+1}" ${x.parent===i+1?'selected':''}>#${pad(i+1)} ${esc(r.role+' · '+r.title)}</option>`).join('')}</select></label>`}
- <div class="row"><label style="flex:1">角色<input name="role" required maxlength="24" placeholder="例如，评审人" value="${esc(x.role)}"></label>
+ `<label>上游<select name="parent"><option value="0">无上游，作为起点</option>${book.slice(0,edit?edit-1:book.length).map((r,i)=>`<option value="${i+1}" ${x.parent===i+1?'selected':''}>#${pad(i+1)} ${esc(displayRole(r.role)+' · '+r.title)}</option>`).join('')}</select></label>`}
+ <div class="row"><label style="flex:1">角色<input name="role" required maxlength="24" placeholder="例如，明澈 · 评审" value="${esc(displayRole(x.role))}"></label>
  <label style="flex:1">工具<input name="agent" list="clients" required maxlength="24" value="${esc(x.agent)}"><datalist id="clients"><option>Codex</option><option>DSH</option><option>通用</option></datalist></label></div>
  <label>会话 ID 或链接<input required name="ref" maxlength="600" value="${esc(x.ref)}" placeholder="本机 ID 或 HTTPS 会话地址"></label>
  <label>任务 / 本次动作<input required name="title" maxlength="70" value="${esc(x.title)}" placeholder="例如，复验共享逻辑的两个入口"></label>
@@ -1291,6 +1419,7 @@ function register(parent,edit=0){
  <p id="indexError" role="alert"></p><button class="primary block">保存记录</button></form>`);
  $('register').onsubmit=e=>{
   e.preventDefault();const y=Object.fromEntries(new FormData(e.target));
+  if(edit&&y.role===displayRole(x.role))y.role=x.role;
   if(y.sources){
    y.sources=y.sources.split(/[,，]/).map(Number);y.parent=y.sources[y.sources.length-1];
   }else y.parent=Number(y.parent);
@@ -1306,7 +1435,7 @@ function jumpTo(n){
 function transfer(importing){
  popup(importing?'导入会话索引':'导出会话索引',`<p>${importing?'选择本机 JSON 或粘贴索引。合并时保留现有记录，重复项只保留一份。':'仅包含本地登记的摘要、标识和承接关系。跨工具使用前，请检查内容。'}</p>
  ${importing?'<label>选择 JSON 文件<input type="file" id="indexFile" accept=".json,application/json"></label>':''}
- <label>会话索引 JSON<textarea id="indexText" rows="7" ${importing?'':'readonly'} placeholder='[{"role":"负责人","agent":"Codex","ref":"会话ID","title":"任务","note":"摘要","parent":0}]'>${importing?'':esc(JSON.stringify(book,null,2))}</textarea></label>
+ <label>会话索引 JSON<textarea id="indexText" rows="7" ${importing?'':'readonly'} placeholder='[{"role":"云舟 · 统筹","agent":"Codex","ref":"会话ID","title":"任务","note":"摘要","parent":0}]'>${importing?'':esc(JSON.stringify(book,null,2))}</textarea></label>
  <p id="indexError" role="alert"></p>
  ${importing?'':'<button class="outline block" id="downloadIndex">保存 JSON 文件</button>'}<button class="primary block" id="indexGo">${importing?'合并到索引':'复制索引'}</button>`);
  if(importing)$('indexFile').onchange=async e=>{
@@ -1341,15 +1470,15 @@ function mergeBook(base,incoming){
 }
 function chainAction(d){
  if(d.client){client=d.client;copy(command(d.i===undefined?undefined:+d.i,client),'已复制'+client+'指令')}
- else if(d.rolebook!==undefined)showChain(null,actor(+d.rolebook));
- else if(d.story!==undefined)showChain(task,actor(+d.story));
+ else if(d.rolebook!==undefined)showChain(null,badgeName(+d.rolebook));
+ else if(d.story!==undefined)showChain(task,badgeName(+d.story));
  else if(d.past!==undefined)showChain(records[+d.past]);
  else if(d.follow!==undefined)register(+d.follow);
  else if(d.edit)register(0,+d.edit);
  else if(d.ref!==undefined)copy(book[+d.ref].ref);
  else if(d.brief!==undefined){
   const entry=book[+d.brief];
-  copy([entry.title,'上游 · '+entry.role+' / '+entry.agent+' / #'+pad(+d.brief+1),entry.note,'请先核实版本、权限和未决项，再按分工继续。'].join('\n'),'已复制交接摘要，未复制会话地址');
+  copy([entry.title,'上游 · '+displayRole(entry.role)+' / '+entry.agent+' / #'+pad(+d.brief+1),entry.note,'请先核实版本、权限和未决项，再按分工继续。'].join('\n'),'已复制交接摘要，未复制会话地址');
  }
  else if(d.jump)jumpTo(+d.jump);
  else if(d.index==='origin')showChain();
@@ -1387,7 +1516,9 @@ function click(e){
  case 'fail':reject();break;
  case 'keep':case 'undo':{
   if(a==='keep'){task.kept??={};task.kept[task.at]=task.trial}
-  note((a==='keep'?'本轮保留':'撤回方法')+' · '+task.trial,active());delete task.trial;modal.close();save();drawDesk(true);say(a==='keep'?'继续使用新方法':'已恢复原方法');break;
+  const who=task.trialRole??active().find(i=>task.trial.startsWith(actor(i)+' · '));
+  note((a==='keep'?'本轮保留':'撤回方法')+' · '+task.trial,[who]);
+  delete task.trial;delete task.trialRole;modal.close();save();drawDesk(true);say(a==='keep'?'继续使用新方法':'已恢复原方法');break;
  }
  case 'close':modal.close();break;
  case 'new':newTask();break;
@@ -1402,7 +1533,7 @@ function click(e){
  case 'block':block();break;
  case 'hold':case 'riskHold':stopPath(a==='riskHold');break;
  case 'handover':handover();break;
- case 'take':rewind();task.switches[task.at]='take';refresh('原作者停写，负责人核对差异后接手',[2,0]);say('写入权已交给负责人');break;
+ case 'take':rewind();task.switches[task.at]='take';refresh('原会话停写，云舟核对差异后接手',[2,0]);say('写入权已交给云舟');break;
  case 'retry':improve(d.i===undefined?undefined:Number(d.i));break;
  case 'clear':popup('清空演练记录','<p>删除本地保存的演练记录和自建演练任务（含旧版），恢复初始示例。会话索引不受影响。</p><button class="block outline" data-act="erase">确认清空</button>');break;
  case 'erase':try{localStorage.removeItem(previousCode);localStorage.removeItem(code)}catch{}records=[];task=create(demos[3],true,1);modal.close();pageTo('log');break;

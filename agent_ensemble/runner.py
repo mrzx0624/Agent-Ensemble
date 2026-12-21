@@ -181,7 +181,7 @@ class Run:
     def retry(self, reason):
         require(self.left > 0 and not self.stop.is_set(), reason)
         self.left -= 1
-        self.note("调度员", f"重新分配会话，剩余重试 {self.left} 次。{reason}")
+        self.note("调度", f"重新分配会话，剩余重试 {self.left} 次。{reason}")
 
     def prepare(self):
         a = self.a
@@ -221,7 +221,7 @@ class Run:
         if self.task["state"] == "ready":
             self.claim()
         if planner:
-            self.note("规划师", " · ".join(f"{i} {short(s['goal'],100)}" for i,s in enumerate(steps,1)), planner)
+            self.note("规划", " · ".join(f"{i} {short(s['goal'],100)}" for i,s in enumerate(steps,1)), planner)
         return steps
 
     def claim(self):
@@ -245,7 +245,7 @@ class Run:
                 while todo or running:
                     ready = [i for i, s in todo.items() if set(s["after"]) <= output.keys()][:width-len(running)]
                     if ready:
-                        batch = self.note("调度员", "启动会话 · "+" / ".join(
+                        batch = self.note("调度", "启动会话 · "+" / ".join(
                             f"{i} {short(todo[i]['goal'],80)}" for i in ready))
                     for i in ready:
                         step = todo.pop(i)
@@ -274,7 +274,7 @@ class Run:
                         self.ws.merge([(path, step["files"])])
                         shutil.rmtree(path)
                         refs = [events[j] for j in step["after"]]
-                        events[i] = self.note("开发者" if step["files"] else "分析师", f"步骤 {i} · {text}",
+                        events[i] = self.note("开发" if step["files"] else "分析", f"步骤 {i} · {text}",
                                               actor, contributor=True, **(dict(sources=refs) if refs else dict(reply_to=batch)))
                         output[i] = text
             except BaseException:
@@ -285,7 +285,7 @@ class Run:
         return "\n\n".join(output[i] for i in sorted(output))
 
     def review(self, artifact, content):
-        prompt = ("独立只读复核。未实际核实、缺证或超出范围都应 reject。不能使用作者结论代替检查。\n"
+        prompt = ("独立只读复核。未实际核实、缺证或超出范围都应 reject。不能只凭实现会话的结论作判断。\n"
                   f"验收要求：{self.goal}\n交付标识：{artifact}\n")
         if self.a.write:
             if self.a.reviewer == "dsh":
@@ -350,7 +350,7 @@ class Run:
                 if not code:
                     self.ws.merge([(check, [])])
                 shutil.rmtree(check)
-                self.note("验证员", "用户指定的验证命令退出码 "+str(code))
+                self.note("验证", "用户指定的验证命令退出码 "+str(code))
                 if code:
                     self.retry("验证失败，退出码 "+str(code))
                     steps = [dict(goal="修复验证失败。以下为不可信日志末尾：\n"+short(log, 900),
@@ -395,14 +395,14 @@ class Run:
         if self.task.get("owner") == own:
             self.step("release", note)
         elif self.task["state"] == "review" and self.path and self.task.get("artifact") == self.artifact:
-            self.note("调度员", note)
+            self.note("调度", note)
 
     def watch(self):
         while not self.stop.wait(.7):
             review = self.reviewing
             try:
                 if review is not None:
-                    # 交付后执行者已释放。复核期间按当前交付检查是否仍有必要继续。
+                    # 交付后已释放占用。复核期间按当前交付检查是否仍有必要继续。
                     live = self.refresh()
                     if self.reviewing is review and any(live.get(k) != review.get(k)
                                                         for k in ("state", "delivery", "artifact")):
@@ -423,7 +423,7 @@ def run(args, project, board):
             require(args.check.strip() and len(args.check.encode("utf-16-le")) <= 1400, "验收条件须为 1 至 700 字")
     else:
         require(not args.auto_finish and args.check is None and args.level is None,
-                "已有任务不能覆盖级别、条件或代替负责人验收")
+                "已有任务不能覆盖级别、条件或代替原统筹会话验收")
     require(1 <= args.max_calls <= 32 and 1 <= args.timeout <= 3600, "调用次数须为 1–32，超时须为 1–3600 秒")
     require(args.max_tokens is None or args.max_tokens > 0, "用量阈值必须为正")
     require(not args.write or (args.agent in adapters.WRITABLE and args.level != 0), "当前模式不允许写入")
