@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="262" viewBox="0 0 960 262" role="img" aria-labelledby="title desc">
+  <title id="title">万籁有声的三条验收路径</title>
+  <desc id="desc">普通 L0、L1 任务交付后直接验收。L2、L3 增加非作者复核。高影响任务还要在开工前和终验前接受独立监督。</desc>
+  <rect x="1" y="1" width="958" height="260" rx="18" fill="#faf9fc" stroke="#e5e1ee"/>
+  <path d="M24 87.5H936M24 174.5H936" stroke="#e7e4ee"/>
+  <g font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <g fill="#302a41" font-weight="650" font-size="20">
+      <text x="28" y="39">L0 · L1</text>
+      <text x="28" y="126">L2 · L3</text>
+      <text x="28" y="213">高影响</text>
+    </g>
+    <g fill="#655e75" font-size="15">
+      <text x="28" y="63">首次交付，低风险</text>
+      <text x="28" y="150">独立复核或跨模块</text>
+      <text x="28" y="237">含累计退回两次</text>
+    </g>
+    <g stroke="#aba2bd" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M174 44H824m-6-5 6 5-6 5 M174 131H824m-6-5 6 5-6 5 M289 218H824m-6-5 6 5-6 5"/>
+      <path d="M303 39l6 5-6 5m0 77 6 5-6 5m0 77 6 5-6 5 M419 39l6 5-6 5m0 77 6 5-6 5m0 77 6 5-6 5 M540 126l6 5-6 5m0 77 6 5-6 5 M679 213l6 5-6 5"/>
+    </g>
+    <g text-anchor="middle" font-size="17" font-weight="550">
+      <g fill="#fff" stroke="#d7d2e2">
+        <rect x="315" y="23" width="90" height="42" rx="10"/><rect x="431" y="23" width="95" height="42" rx="10"/>
+        <rect x="315" y="110" width="90" height="42" rx="10"/><rect x="431" y="110" width="95" height="42" rx="10"/>
+        <rect x="315" y="197" width="90" height="42" rx="10"/><rect x="431" y="197" width="95" height="42" rx="10"/>
+      </g>
+      <g fill="#423c53">
+        <text x="360" y="50">领取</text><text x="478" y="50">交付</text>
+        <text x="360" y="137">领取</text><text x="478" y="137">交付</text>
+        <text x="360" y="224">领取</text><text x="478" y="224">交付</text>
+      </g>
+      <g fill="#eee9f9" stroke="#dacef1">
+        <rect x="552" y="110" width="113" height="42" rx="10"/><rect x="552" y="197" width="113" height="42" rx="10"/>
+      </g>
+      <g fill="#584182">
+        <text x="609" y="137">非作者复核</text><text x="609" y="224">非作者复核</text>
+      </g>
+      <g fill="#fff2dc" stroke="#efdab6">
+        <rect x="184" y="197" width="105" height="42" rx="10"/><rect x="691" y="197" width="113" height="42" rx="10"/>
+      </g>
+      <g fill="#865111">
+        <text x="237" y="224">开工核验</text><text x="748" y="224">终验核验</text>
+      </g>
+      <g fill="#e3f4ed" stroke="#bee2d6">
+        <rect x="830" y="23" width="110" height="42" rx="10"/><rect x="830" y="110" width="110" height="42" rx="10"/>
+        <rect x="830" y="197" width="110" height="42" rx="10"/>
+      </g>
+      <g fill="#18674f">
+        <text x="885" y="50">负责人验收</text><text x="885" y="137">负责人验收</text><text x="885" y="224">负责人验收</text>
+      </g>
+    </g>
+  </g>
+</svg>
