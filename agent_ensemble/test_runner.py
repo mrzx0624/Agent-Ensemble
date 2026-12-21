@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import threading
 import unittest
 import uuid
 from pathlib import Path
+from contextlib import closing
 from unittest.mock import patch
 
 import runner
@@ -31,7 +33,8 @@ def plan(*steps, high=False):
 
 def review(prompt, verdict="pass"):
     artifact = re.search(r"sha256:[0-9a-f]{64}", prompt)[0]
-    return answer(json.dumps(dict(decision=verdict, artifact=artifact, evidence="独立复验记录")))
+    checks = [dict(id=1, method="独立核对 sample 文件和差异", expected="fixed", observed="fixed", passed=True)]
+    return answer(json.dumps(dict(decision=verdict, artifact=artifact, evidence="独立复验记录", checks=checks, gaps=[])))
 
 
 @unittest.skipUnless(os.name == "posix", "自动运行需要 POSIX")
@@ -77,6 +80,238 @@ class RunTest(unittest.TestCase):
         self.assertEqual(Path(result["path"]).read_text(), "报告\n")
         self.assertEqual((result["calls"], result["tokens"]), (1, 10))
         self.assertFalse(self.call.call_args.kwargs["write"])
+
+    def test_notes_do_not_invalidate_live_work_or_review(self):
+        def worker(agent, path, prompt, timeout, **kw):
+            for i in range(9):
+                self.board.invoke("agent_ensemble_step", dict(id=1, action="note", rev=self.info()["rev"],
+                                  agent="Local", ref="other", note=f"补充 {i}"))
+            return review(prompt) if "独立只读复核" in prompt else answer("报告")
+        self.call.side_effect = worker
+        r = self.start("--level", "2", "--auto-finish")
+        self.assertEqual((r["calls"], r["state"]), (2, "done"))
+        self.assertEqual(sum(e["note"].startswith("补充 ") for e in self.board.export(1)), 18)
+
+    def test_missing_contradictory_or_incomplete_checks_stop_auto_finish(self):
+        def bad(agent, path, prompt, timeout, **kw):
+            if "独立只读复核" not in prompt:
+                return answer("报告")
+            payload = json.loads(review(prompt)["text"])
+            payload.update(change)
+            return answer(json.dumps(payload))
+        self.call.side_effect = bad
+        for n, change in enumerate((dict(checks=None, evidence="已检查"), dict(gaps=["未覆盖异常"]),
+                                    dict(evidence="未复现，缺少验证环境"),
+                                    dict(checks=[dict(id=1, method="执行脚本", observed="未执行测试", passed=True)]),
+                                    dict(checks=[dict(id=1, method="执行脚本", observed="返回码为 0", passed=False)]),
+                                    dict()), 1):
+            with self.assertRaisesRegex(ValueError, "复核"):
+                self.start("--level", "2", "--check", "复现\n给出输出" if not change else "复现", "--auto-finish")
+            self.assertEqual(self.info(n)["state"], "review")
+
+    def test_unmetered_client_rejected_before_call(self):
+        for flag in ("--reviewer", "--agent", "--allow-fallback"):
+            with self.assertRaisesRegex(ValueError, "max-calls"):
+                self.start("--level", "2", flag, "dsh", "--max-tokens", "50")
+        self.call.assert_not_called()
+        self.assertFalse(self.board.path.exists())
+
+    def test_review_matches_observations_and_allows_negative_cases(self):
+        item = dict(id=1, method="重放三次，核对事件列表", expected="未复现原故障", observed="未复现原故障", passed=True)
+        data = dict(decision="pass", artifact="v", gaps=[], checks=[item])
+        self.assertEqual(runner.review_result(data, "v", ["重放"])[0], "pass")
+        for expected, observed in [("0", "1"), ("0", "5 项测试均失败"), ("5 项测试均失败", "5 项测试均失败"),
+                                   ("没有运行测试", "没有运行测试")]:
+            item.update(expected=expected, observed=observed)
+            with self.assertRaisesRegex(ValueError, "复核"):
+                runner.review_result(data, "v", ["重放"])
+
+    def test_long_review_retains_last_observation_on_same_delivery(self):
+        def worker(agent, path, prompt, timeout, **kw):
+            if "独立只读复核" not in prompt:
+                return answer("报告")
+            data = json.loads(review(prompt)["text"])
+            data["checks"][0]["method"] = "检查日志记录"*110
+            data["checks"].append(dict(id=2, method="核对保留条目", expected="共 17 项", observed="共 17 项", passed=True))
+            return answer(json.dumps(data))
+        self.call.side_effect = worker
+        self.start("--level", "2", "--check", "定位日志\n核对条目", "--auto-finish")
+        approval, finish = self.info()["events"][-2:]
+        self.assertEqual((approval["action"], finish["action"]), ("approve", "finish"))
+        self.assertIn("2. 核对保留条目 → 共 17 项", approval["review_detail"])
+        self.assertNotIn("review_detail", finish)
+        self.assertLessEqual(len(approval["note"]), 700)
+
+    def test_resume_after_switch_reuses_receipt_and_budget(self):
+        self.call.side_effect = [plan(step("定位"), step("核查", after=[1])), answer("已定位入口"), ValueError("中断")]
+        with self.assertRaisesRegex(ValueError, "中断"):
+            self.start("--level", "3", "--retries", "0", "--max-calls", "5")
+        self.assertTrue(self.info()["resumable"])
+        def follow(agent, path, prompt, timeout, **kw):
+            if "独立只读复核" in prompt:
+                self.assertEqual(agent, "codex")
+                return review(prompt)
+            self.assertEqual(agent, "dsh")
+            self.assertIn("已定位入口", prompt)
+            return dict(answer("已核查", None), agent="DSH")
+        self.call.side_effect = follow
+        r = self.start("1", "--resume", "--agent", "dsh", "--reviewer", "codex")
+        self.assertEqual((r["state"], r["calls"], r["unknown_calls"]), ("accept", 5, 2))
+        self.assertEqual(self.call.call_count, 5)
+        self.assertEqual(Path(r["path"]).read_text(), "已定位入口\n\n已核查\n")
+        self.assertFalse(self.info().get("resumable"))
+
+    def test_restore_patch_only_to_isolated_copy(self):
+        def partial(agent, path, prompt, timeout, **kw):
+            if "只读规划" in prompt:
+                return plan(step("改动", ["sample"]), step("检查", after=[1]))
+            if kw["write"]:
+                (path/"sample").write_text("fixed")
+                return answer("修改完成")
+            raise ValueError("连接中断")
+        self.call.side_effect = partial
+        with self.assertRaisesRegex(ValueError, "连接中断"):
+            self.start(*self.edit, "--retries", "0")
+        self.assertEqual(self.info()["resume_mode"], "write")
+        with self.assertRaisesRegex(ValueError, "验证命令"):
+            self.start("1", "--resume", "--write", "--verify", "false")
+        self.assertEqual(self.call.call_count, 3)
+        def check(agent, path, prompt, timeout, **kw):
+            self.assertFalse(kw["write"])
+            self.assertEqual((path/"sample").read_text(), "fixed")
+            return review(prompt) if "独立只读复核" in prompt else answer("重新验证")
+        self.call.side_effect = check
+        result = self.start("1", "--resume", *self.edit)
+        self.assertEqual((result["calls"], result["state"]), (5, "accept"))
+        self.git("apply", "--check", result["path"])
+
+    def test_resume_interrupted_review_does_not_resubmit(self):
+        self.call.side_effect = [answer("独立调查"), answer("无法解析")]
+        with self.assertRaisesRegex(ValueError, "JSON"):
+            self.start("--level", "2", "--auto-finish")
+        before = self.info()
+        self.assertTrue(before["resumable"])
+        self.call.side_effect = [answer("再次中断")]
+        with self.assertRaisesRegex(ValueError, "JSON"):
+            self.start("1", "--resume")
+        self.assertTrue(self.info()["resumable"])
+        self.call.side_effect = lambda a, p, prompt, *args, **kw: review(prompt)
+        r = self.start("1", "--resume")
+        self.assertEqual((r["state"], r["calls"]), ("accept", 4))
+        self.assertEqual(runner.Practice(self.board.path).summary()["known_tokens"], 40)
+        self.assertEqual((r["artifact"], r["delivery"]), (before["artifact"], before["delivery"]))
+        self.assertEqual(sum(e["title"].startswith("交付") for e in self.board.export(1)), 1)
+
+    def test_rejected_bytes_remain_rejected_after_resume(self):
+        self.call.side_effect = [answer("同一报告"), answer("坏格式")]
+        with self.assertRaisesRegex(ValueError, "JSON"):
+            self.start("--level", "2")
+        def repeat(agent, path, prompt, timeout, **kw):
+            return review(prompt, "reject") if "独立只读复核" in prompt else answer("同一报告")
+        self.call.side_effect = repeat
+        with self.assertRaisesRegex(ValueError, "重复交付"):
+            self.start("1", "--resume")
+        self.assertEqual(self.info()["state"], "ready")
+
+    def test_refuse_mismatched_task_and_meter(self):
+        self.call.side_effect = [answer("报告甲"), answer("复核中止"), answer("报告乙"), answer("复核中止")]
+        for goal in ("任务甲", "任务乙"):
+            with self.assertRaisesRegex(ValueError, "JSON"):
+                self.start("--goal", goal, "--level", "2")
+        with closing(sqlite3.connect(self.board.path)) as db, db:
+            db.execute("UPDATE run_progress SET (data,patch,digest)=(SELECT data,patch,digest FROM run_progress WHERE task=2) WHERE task=1")
+            db.execute("UPDATE run_progress SET meter='{}' WHERE task=2")
+        for task in ("1", "2"):
+            with self.assertRaisesRegex(ValueError, "断点"):
+                self.start(task, "--resume")
+        self.assertEqual(self.call.call_count, 4)
+
+    def test_long_failure_log_resumes_correction(self):
+        def build(agent, path, prompt, timeout, **kw):
+            if "只读规划" in prompt:
+                return plan(step("修改", ["sample"]))
+            if "验证失败" in prompt:
+                raise ValueError("临时故障")
+            (path/"sample").write_text("wrong")
+            return answer("完成")
+        self.call.side_effect = build
+        with patch("runner.verify", return_value=(1, "x"*600+"尾部")), self.assertRaisesRegex(ValueError, "临时故障"):
+            self.start(*self.edit)
+        def fix(agent, path, prompt, timeout, **kw):
+            if "独立只读复核" in prompt:
+                return review(prompt)
+            self.assertIn("尾部", prompt)
+            (path/"sample").write_text("fixed")
+            return answer("已修改")
+        self.call.side_effect = fix
+        self.assertEqual(self.start("1", "--resume", *self.edit)["state"], "accept")
+
+    def test_cannot_resume_changed_delivery_or_expired_version(self):
+        self.call.side_effect = [answer("独立调查"), answer("无效复核")]
+        with self.assertRaisesRegex(ValueError, "JSON"):
+            self.start("--level", "2")
+        item = self.info()
+        folder = self.board.path.with_suffix(".runs")/"1"
+        next(folder.glob("*.md")).write_text("结果已变")
+        with self.assertRaisesRegex(ValueError, "交付文件已改变"):
+            self.start("1", "--resume")
+        self.assertEqual(self.call.call_count, 2)
+        self.board.invoke("agent_ensemble_step", dict(id=1, action="reject", rev=self.info()["rev"],
+                          delivery=item["delivery"], artifact=item["artifact"], agent="Local", ref="lead", note="换版"))
+        self.assertFalse(self.info().get("resumable"))
+        with self.assertRaisesRegex(ValueError, "无可用断点"):
+            self.start("1", "--resume")
+
+    def test_meter_and_baseline_cannot_be_bypassed_on_resume(self):
+        self.call.side_effect = [answer("分析"), answer("复核中断")]
+        with self.assertRaisesRegex(ValueError, "JSON"):
+            self.start("--level", "2", "--max-tokens", "1000", "--max-calls", "3")
+        with self.assertRaisesRegex(ValueError, "DSH"):
+            self.start("1", "--resume", "--reviewer", "dsh")
+        self.git("commit", "--allow-empty", "-qm", "other")
+        with self.assertRaisesRegex(ValueError, "基线"):
+            self.start("1", "--resume")
+        self.assertEqual(self.call.call_count, 2)
+
+    def test_alert_and_feedback_do_not_create_extra_calls(self):
+        def analysis(agent, path, prompt, timeout, **kw):
+            if "独立只读复核" in prompt:
+                return review(prompt)
+            kw["on_alert"]("静默提醒")
+            return answer("分析结果")
+        self.call.side_effect = analysis
+        self.start("--level", "2")
+        self.assertTrue(any("静默提醒" in e["note"] for e in self.info()["events"]))
+        profile = runner.Practice(self.board.path)
+        self.assertEqual(profile.summary()["known_tokens"], 20)
+        self.assertTrue(profile.hint("read-2", "分析"))
+        self.assertEqual(self.call.call_count, 2)
+
+    @patch("adapters.doctor", return_value={"codex": "/bin/codex", "dsh": "/bin/dsh"})
+    def test_adaptive_routing_is_opt_in_and_explicit_review_wins(self, doctor):
+        history = runner.Practice(self.board.path)
+        for role in ("分析", "评审"):
+            for i, agent in enumerate(["codex","dsh","codex","dsh"], 20):
+                history.store(i, "read-2", role, agent, "", "pass" if agent=="dsh" else "fail", None, 1)
+        def worker(agent, path, prompt, timeout, **kw):
+            if "独立只读复核" in prompt:
+                return review(prompt)
+            return dict(answer("分析结果"), agent=agent)
+        self.call.side_effect = worker
+        with patch.dict(os.environ, DEEPSEEK_API_KEY="fixture"):
+            self.start("--level", "2", "--allow-fallback", "dsh", "--reviewer", "codex")
+        with patch.dict(os.environ, DEEPSEEK_API_KEY=""):
+            self.start("--level", "2", "--allow-fallback", "dsh")
+        self.start("--level", "2")
+        self.assertEqual([c.args[0] for c in self.call.call_args_list], ["dsh"]+["codex"]*5)
+
+    def test_resume_preserves_nondefault_call_cap(self):
+        self.call.side_effect = [answer("分析")] + [answer("无效复核") for _ in range(8)]
+        for i in range(8):
+            with self.assertRaisesRegex(ValueError, "JSON"):
+                self.start(*(("1", "--resume") if i else ("--level", "2", "--max-calls", "10")))
+        self.call.side_effect = lambda agent, path, prompt, *a, **kw: review(prompt)
+        self.assertEqual(self.start("1", "--resume")["calls"], 10)
 
     def test_parallel_then_dependent_then_independent(self):
         barrier = threading.Barrier(2, timeout=5)

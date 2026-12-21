@@ -4,8 +4,11 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
+from progress import resume_info
 
 TITLE = "万籁有声 · Agent Ensemble"
+LEVELS = ("只读调研", "局部修改", "独立复核", "跨模块协作")
+LEVEL_HELP = "只读调研 (0) 不写入，局部修改 (1) 范围明确，独立复核 (2) 须另开会话验证，跨模块协作 (3) 拆分后集成复核"
 SERVER_ID = "agent-ensemble"
 TOOL_PREFIX = SERVER_ID.replace("-", "_") + "_"
 
@@ -27,7 +30,7 @@ _ROLES = {
     "调度员": "调度", "验证员": "验证", "测试工程师": "测试",
 }
 _NAMES = {"统筹": "云舟", "分析": "知微", "评审": "明澈", "监督": "持衡", "顾问": "闻溪",
-          "规划": "云舟", "测试": "观澜", "调度": "系统", "验证": "系统"}
+          "规划": "云舟", "测试": "观澜", "调度": "系统", "验证": "系统", "提醒": "系统"}
 _CODING = ("行简", "修远", "景初", "望舒")
 
 
@@ -71,7 +74,7 @@ ACTOR = dict(agent=string(24, "Codex、DSH 或其他客户端名"),
 TOOLS = [
     tool("list", "每次列 20 个任务，after 为上一页末尾 ID。传 id 查详情和最近 8 条交接，after 改为交接序号。", [],
          id=integer(), after=integer(0)),
-    tool("create", "由统筹创建任务。L0 研究、L1 局部、L2 独立复核、L3 跨模块。高影响用 high。",
+    tool("create", "由统筹创建任务。"+LEVEL_HELP+"。高影响单独设 high，各档均需监督。",
          ["title", "check", "agent", "ref"], **ACTOR,
          title=string(56), check=string(700, "范围、成功条件、禁区"), level=integer(0, maximum=3),
          high=dict(type="boolean"), parent=integer(description="实施中父任务 ID，子任务独立验收")),
@@ -170,6 +173,9 @@ def delivery_fields(t, a):
         require("delivery" not in fields, "交付序号由系统生成")
         require("artifact" in fields or not t.get("requires_artifact"), "返工交付须填写 artifact")
         if fields:
+            if fields["artifact"].startswith("sha256:"):
+                require(not any(e["action"] == "reject" and e.get("artifact") == fields["artifact"]
+                                for e in t["events"]), "返工没有进展，不能重复交付已退回的内容")
             fields["delivery"] = len(t["events"])+1
             t["requires_artifact"] = True
     elif a["action"] in ("approve", "audit", "finish", "reject"):
@@ -219,10 +225,12 @@ def change(t, a, db, recover=False, *, contributor=False, independent=False):
             if holder:
                 raise ValueError(f"范围已被领取，占用任务 #{holder[0]}")
             t["scope"] = scope
+            metadata["scope"] = scope
         t.update(owner=actor, state="active")
     elif action in ("submit", "release"):
         if recover:
             require(actor == t["lead"] and action == "release", "仅原统筹会话可依据外部停写证据收回范围")
+            metadata["recovered"] = True
             a = dict(a, role="统筹", note="已确认终止并收回权限 · "+a["note"])
         else:
             require(actor == t["owner"], "只能由当前执行会话交付或确认停写")
@@ -261,10 +269,16 @@ def change(t, a, db, recover=False, *, contributor=False, independent=False):
     event(t, a, action, **metadata)
 
 
+def control_rev(t):
+    """只有普通留言不影响正在进行的操作。领取、登记实施会话和变更交付均使旧操作失效。"""
+    return next(e["seq"] for e in reversed(t["events"]) if e["action"] != "note" or e.get("contributor"))
+
+
 def summary(t):
     out = {k: t[k] for k in ("id", "title", "parent", "state", "level", "high", "returns", "scope", "owner")}
     out.update({k: True for k in ("requires_artifact", "independent") if t.get(k)})
-    return dict(out, rev=len(t["events"]), next=NEXT[t["state"]], **current_delivery(t))
+    return dict(out, rev=len(t["events"]), control_rev=control_rev(t), level_name=LEVELS[t["level"]],
+                next=NEXT[t["state"]], **current_delivery(t))
 
 
 def read(db, task_id):
@@ -277,12 +291,14 @@ class Board:
     def __init__(self, path):
         self.path = path
 
-    def invoke(self, name, args, *, recover=False, contributor=False, independent=False):
+    def invoke(self, name, args, *, recover=False, contributor=False, independent=False, follow_notes=False,
+               review_detail=None):
         a = validate(name, args)
         action = name.removeprefix(TOOL_PREFIX)
         require(not recover or a.get("action") == "release", "恢复操作只接受 release")
         require(not contributor or a.get("action") == "note", "登记工作会话只接受 note")
         require(not independent or a.get("action") == "submit", "强制独立复核只接受 submit")
+        require(review_detail is None or a.get("action") in ("approve", "reject"), "仅复核可补充完整证据")
         if not self.path.exists():
             if action == "list" and "id" not in a:
                 return {"tasks": []}
@@ -300,7 +316,7 @@ class Board:
                 t = read(db, a["id"])
                 start = a.get("after", max(0, len(t["events"])-8))
                 children = db.execute("SELECT id,state FROM tasks WHERE parent=?", (t["id"],))
-                return dict(summary(t), check=t["check"], lead=t["lead"], children=dict(children),
+                return dict(summary(t), **resume_info(db, t), check=t["check"], lead=t["lead"], children=dict(children),
                             events=list(display_events(t, start, 8)))
             if action == "create":
                 high = a.get("high", False)
@@ -319,7 +335,16 @@ class Board:
                 event(t, a, "create")
             else:
                 t = read(db, a["id"])
+                # 仅本机执行器可在事务内跨过普通留言。外部调用仍须提交完整的最新 rev。
+                if follow_notes:
+                    if a["action"] != "release":
+                        require(not db.execute("SELECT 1 FROM tasks WHERE parent=?", (t["id"],)).fetchone(),
+                                "已拆分子任务，停止自主执行")
+                    if control_rev(t) <= a["rev"] <= len(t["events"]):
+                        a["rev"] = len(t["events"])
                 change(t, a, db, recover, contributor=contributor, independent=independent)
+                if review_detail is not None:
+                    t["events"][-1]["review_detail"] = review_detail
             save(db, t)
             return summary(t)
 

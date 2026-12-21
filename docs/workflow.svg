@@ -1,18 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="262" viewBox="0 0 960 262" role="img" aria-labelledby="title desc">
   <title id="title">万籁有声的三条验收路径</title>
-  <desc id="desc">普通 L0、L1 任务交付后直接验收。L2、L3 增加独立复核，由未参与实现的会话完成。高影响任务还要在开工前和终验前接受独立监督。</desc>
+  <desc id="desc">只读调研和局部修改的常规首次交付可直接验收。独立复核、跨模块协作、返工交付和自主执行生成的补丁须先由未参与实现的会话复验。高影响或累计退回两次还要在开工前和终验前接受独立监督。</desc>
   <rect x="1" y="1" width="958" height="260" rx="18" fill="#faf9fc" stroke="#e5e1ee"/>
   <path d="M24 87.5H936M24 174.5H936" stroke="#e7e4ee"/>
   <g font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif">
-    <g fill="#302a41" font-weight="650" font-size="20">
-      <text x="28" y="39">L0 · L1</text>
-      <text x="28" y="126">L2 · L3</text>
-      <text x="28" y="213">高影响</text>
+    <g fill="#302a41" font-weight="600" font-size="17">
+      <text x="28" y="37">只读调研</text>
+      <text x="28" y="63">局部修改</text>
+      <text x="28" y="124">独立复核</text>
+      <text x="28" y="150">跨模块协作</text>
+      <text x="28" y="212">独立监督</text>
     </g>
-    <g fill="#655e75" font-size="15">
-      <text x="28" y="63">首次交付，低风险</text>
-      <text x="28" y="150">独立复核或跨模块</text>
-      <text x="28" y="237">含累计退回两次</text>
+    <g fill="#655e75" font-size="14">
+      <text x="132" y="37">L0</text><text x="132" y="63">L1</text>
+      <text x="132" y="124">L2</text><text x="132" y="150">L3</text>
+      <text x="242" y="35" text-anchor="middle">常规首次交付</text>
+      <text x="242" y="122" text-anchor="middle">含返工和自动补丁</text>
+      <text x="28" y="237">高影响或累计退回两次</text>
     </g>
     <g stroke="#aba2bd" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round">
       <path d="M174 44H824m-6-5 6 5-6 5 M174 131H824m-6-5 6 5-6 5 M289 218H824m-6-5 6 5-6 5"/>

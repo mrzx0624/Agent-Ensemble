@@ -182,6 +182,7 @@ button.primary{box-shadow:inset 0 1px 0 #ffffff1f,0 2px 4px #39246014}
 }
 .log,.empty{padding:20px 24px;margin-bottom:10px;border-radius:12px}
 .log{gap:16px}
+.log>.level,.option>.level{min-width:104px;justify-content:space-between}
 .logTitle{flex:1;min-width:0;overflow-wrap:anywhere}
 .logTitle span{display:block;margin-top:4px}
 .empty{text-align:center;padding:55px 10px;color:var(--sub)}
@@ -215,7 +216,21 @@ dialog::backdrop{background:#21193247;backdrop-filter:blur(3px)}
 .option small{font-size:13px;color:var(--sub);margin-top:3px}
 .option.pick .level,.option:hover .level{color:var(--accent);background:#ede8f8}
 label{display:block;font-weight:550;margin:0 0 15px}
-input:not([type="checkbox"]),textarea,select{font-size:14px;font-weight:400;display:block;width:100%;padding:9px 11px;min-height:40px;border:1px solid #dbd9e6;background:white;margin-top:6px;border-radius:8px}
+input:not([type=checkbox],[type=radio]),textarea,select{font-size:14px;font-weight:400;display:block;width:100%;padding:9px 11px;min-height:40px;border:1px solid #dbd9e6;background:white;margin-top:6px;border-radius:8px}
+.tiers{margin:0 0 15px}
+.tiers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;border:0;padding:0;min-width:0}
+.tiers legend{padding:0 0 6px;font-weight:550}
+.tiers label{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:4px 7px;margin:0;padding:9px 11px;cursor:pointer;font-size:14px;border:1px solid var(--line);border-radius:9px}
+.tiers label:hover{border-color:#bfb3d9}
+.tiers label:has(:checked){background:var(--tint);border-color:#ae9ccd;color:var(--accent)}
+.tiers input[type=radio]{width:14px;height:14px;min-height:0;margin:0;padding:0;accent-color:var(--accent);cursor:pointer}
+.tiers input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tiers small{color:var(--sub);font-size:12px;font-weight:400}
+.tiers small:last-child{grid-column:1/-1;align-self:start}
+.tierCode{font-size:11px;font-weight:450;color:var(--sub)}
+@media(max-width:395px){.tiers label{padding:9px;column-gap:5px;font-size:13px}}
+#taskform .check{margin-bottom:2px}
+#taskform .check+p{margin-left:25px;font-size:12px}
 select{cursor:pointer}
 textarea{resize:vertical}
 .check{display:flex;align-items:flex-start;gap:9px;cursor:pointer;font-size:14px;line-height:1.65;font-weight:400}
@@ -596,7 +611,11 @@ const members=[
  {name:'持衡',role:'监督',focus:'风险核验',job:'在高影响任务或第二次退回时介入，开工前核对权限，终验前检查证据。',out:'版本、暂停或放行依据、尚缺条件',limit:'保持只读，独立于统筹、实施和评审会话。不能授予权限或代签评审。',take:'缺证先暂停。每次核验后即可退出，再次核验时仍需保持独立。'},
  {name:'闻溪',role:'顾问',focus:'专项答疑',job:'回答一个阻碍进展的专业问题，用一手资料或实验说明适用边界。',out:'结论、可复核依据、局限',limit:'只读，不接管实现，不代替评审或监督。',take:'直接回复发起咨询的同伴，答完退出。证据不足时说明缺口。'}
 ];
-const routes=['只读调研','局部修改','故障排查','跨模块协作'];
+const levels=['只读调研','局部修改','独立复核','跨模块协作'];
+const levelHints=['查资料、找原因，不改文件','范围明确，改动后可自测','有回归风险，另开会话复验','按依赖分工，互测后再复核'];
+const levelBadge=i=>`${levels[i]} <span class="tierCode">L${i}</span>`;
+const levelPicker=selected=>`<fieldset class="tiers"><legend>协作方式</legend>${levels.map((name,i)=>
+ `<label><input type="radio" name="level" value="${i}" ${i===selected?'checked':''}>${name}<small>L${i}</small><small>${levelHints[i]}</small></label>`).join('')}</fieldset>`;
 const demos=[
  {title:'调研前端图表库的选型',level:0,goal:'对比包体、可访问性和维护成本。只读，不改项目。'},
  {title:'修正空日志提示',level:1,goal:'仅在加载成功且没有记录时显示「暂无日志」，保留加载和错误提示。'},
@@ -927,7 +946,7 @@ function panel(){
 function drawDesk(follow=false){
  $('pick').innerHTML=`<span>${esc(task.title)}</span>${ic('down')}`;
  $('pick').title='切换演练任务';
- $('type').innerHTML=`<span class="level">L${task.level} · ${routes[task.level]}</span>${task.risk?'<span class="risk">高影响</span>':''}`;
+ $('type').innerHTML=`<span class="level" title="${levelHints[task.level]}">${levelBadge(task.level)}</span>${task.risk?'<span class="risk">高影响</span>':''}`;
  $('goal').textContent=task.goal||build(task)[0].note;
  const one=solo(task);
  $('desk').classList.toggle('solo',one);
@@ -1087,7 +1106,7 @@ function pageTo(n){
  }).join('')}</div>`;
  if(n==='log')$('other').innerHTML=`<div class="spread"><h1>演练记录</h1>${records.length?'<button class="outline" data-act="clear">清空记录</button>':''}</div>
  <p>${volatile?'本次记录仅保存在当前页面。':'最近 30 个任务保存在当前浏览器。'}演练仅展示协作流程，不会运行代码或调用真实代理。</p>
- ${records.length?records.map((t,j)=>`<article class="log"><span class="level">L${t.level}</span><div class="logTitle"><h3>${esc(t.title)}</h3><span class="muted small">${new Date(t.time).toLocaleString('zh-CN',{hour12:false})} · ${t.done?'演练结束':t.at+1+' / '+build(t).length+' 步'}${t.risk?' · 高影响':''}${Object.keys(t.switches).length||t.kept||t.trial?' · 已调整路径':''}</span></div><div class="logBtns"><button class="outline" data-info="${j}">详情</button><button class="primary" data-load="${j}">${t.done?'重新演练':'继续演练'}${ic('right')}</button></div></article>`).join(''):`<div class="empty">${ic('history')}<h3>还没有操作记录</h3><button class="primary" style="margin-top:20px" data-page="desk">前往工作台</button></div>`}`;
+ ${records.length?records.map((t,j)=>`<article class="log"><span class="level" title="${levelHints[t.level]}">${levelBadge(t.level)}</span><div class="logTitle"><h3>${esc(t.title)}</h3><span class="muted small">${new Date(t.time).toLocaleString('zh-CN',{hour12:false})} · ${t.done?'演练结束':t.at+1+' / '+build(t).length+' 步'}${t.risk?' · 高影响':''}${Object.keys(t.switches).length||t.kept||t.trial?' · 已调整路径':''}</span></div><div class="logBtns"><button class="outline" data-info="${j}">详情</button><button class="primary" data-load="${j}">${t.done?'重新演练':'继续演练'}${ic('right')}</button></div></article>`).join(''):`<div class="empty">${ic('history')}<h3>还没有操作记录</h3><button class="primary" style="margin-top:20px" data-page="desk">前往工作台</button></div>`}`;
  window.scrollTo(0,0);
 }
 const modal=$('modal');
@@ -1124,7 +1143,7 @@ function plan(){
  ${dual?`<div class="subbox"><b>${modes[t.mode]} · ${esc(scope(2))} / ${esc(scope(4))}</b>
  ${t.issue?'保留未决反例，直接交给当前负责修改的同伴。':pair(t)?'只安排已就绪的工作。交付后退出实施，互测时再只读参与。':'同根因只改一处，知微单独复验两条路径。'}
  ${adjust&&stage&&t.mode==='parallel'&&!g?`<div class="splitActions">${t.delivered?'<button class="outline" data-act="restorePair">恢复双路</button>':[2,4].map(i=>`<button class="outline" data-act="deliver" data-i="${i}">${actor(i)}已交付</button>`).join('')}</div>`:''}</div>`:
- `<div class="subbox"><b>${routes[t.level]}</b>${build(t).map((s,k)=>actor(owner(s,k))+' · '+s.name).join('<br>')}</div>`}
+ `<div class="subbox"><b>${levelBadge(t.level)}</b>${build(t).map((s,k)=>actor(owner(s,k))+' · '+s.name).join('<br>')}</div>`}
  ${adjust&&dual?`<label>按当前依赖调整<select id="mode">${modeOptions(t.mode)}</select></label>
  <button data-act="replan" class="block outline" disabled>调整分工</button>`:''}
  ${adjust?`<div class="splitActions"><button class="outline" data-act="ask">请教闻溪</button>${t.risk?'':'<button class="outline" data-act="risk">升级为高影响</button>'}</div>
@@ -1222,21 +1241,27 @@ function checkDialog(g){
 }
 function newTask(){
  popup('新建演练任务',`<form id="taskform">
- <label>任务名称<input name="title" autofocus placeholder="例如，修复重连后的重复日志" maxlength="55" required pattern=".*[^ ].*"></label>
- <label>工作模式<select name="level">${routes.map((s,i)=>`<option value="${i}" ${i===2?'selected':''}>L${i}　${s}</option>`).join('')}</select></label>
+ <label>任务名称<input name="title" autofocus placeholder="例如，${demos[2].title}" maxlength="55" required pattern=".*[^ ].*"></label>
+ ${levelPicker(2)}
  <div id="parts" hidden><label>实现顺序<select name="mode">${modeOptions("serial")}</select></label><label>第一处范围<input name="a" maxlength="32" placeholder="例如，日志流"></label><label>第二处范围<input name="b" maxlength="32" placeholder="例如，时间线"></label></div>
- <label>验收条件<textarea maxlength="128" rows="3" name="goal" placeholder="例如，重连后每个编号只出现一次，同内容的不同日志都保留"></textarea></label>
- <label class="check"><input type="checkbox" name="risk">高影响任务，加入独立监督、复核与回退演练</label>
- <p class="small">按所选模式生成演练步骤。可复制指令到开发工具中开始实际工作。</p>
+ <label>验收条件<textarea maxlength="128" rows="3" name="goal" placeholder="例如，${demos[2].goal}"></textarea></label>
+ <label class="check"><input type="checkbox" name="risk">高影响 · 增加独立监督和回退演练</label>
+ <p>涉及权限、生产数据或难以回退时勾选。开工和验收前都要核验。</p>
  <button class="primary block" type="submit">开始演练 ${ic('right')}</button></form>`);
- $('taskform').elements.level.onchange=e=>$('parts').hidden=e.target.value!=='3';
+ $('taskform').onchange=e=>{
+  if(e.target.name!=='level')return;
+  const demo=demos[e.target.value],fields=$('taskform').elements;
+  fields.title.placeholder='例如，'+demo.title;
+  fields.goal.placeholder='例如，'+demo.goal;
+  $('parts').hidden=demo.level!==3;
+ };
  $('taskform').onsubmit=e=>{
   e.preventDefault();const d=new FormData(e.target),title=d.get('title').trim();if(!title){e.target.elements.title.focus();return}
   modal.close();change(create({title,level:Number(d.get('level')),risk:d.has('risk'),mode:d.get('mode'),a:d.get('a').trim(),b:d.get('b').trim(),goal:d.get('goal').trim()}))
  }
 }
 function pick(){
- popup('切换示例任务',`<div class="choice">${demos.map((d,i)=>`<button class="option ${task.demo&&task.level===i?'pick':''}" data-demo="${i}"><span class="level">L${i}</span><span><b>${d.title}</b><small>${routes[i]}</small></span>${ic(task.demo&&task.level===i?'check':'arrow')}</button>`).join('')}</div><button class="outline block" data-act="new">${ic('plus')}新建自己的任务</button>`)
+ popup('切换示例任务',`<div class="choice">${demos.map((d,i)=>`<button class="option ${task.demo&&task.level===i?'pick':''}" data-demo="${i}"><span class="level">${levelBadge(i)}</span><span><b>${d.title}</b><small>${levelHints[i]}</small></span>${ic(task.demo&&task.level===i?'check':'arrow')}</button>`).join('')}</div><button class="outline block" data-act="new">${ic('plus')}新建自己的任务</button>`)
 }
 function inspect(){
  const roles=[...new Set(active())];
@@ -1307,7 +1332,8 @@ function guide(){
  <div><h3>万籁有声 · Agent Ensemble</h3><p>“冥然兀坐，万籁有声。”中文名出自归有光《项脊轩志》。在工作台查看分工，进入「会话交接」追溯每个角色的发现和回应。</p></div>
  <div><h3>独立组件</h3><p>在项目目录运行 <code>python3 agent-ensemble.pyz doctor</code> 检查客户端。用 <code>config codex</code>、<code>config dsh</code> 或 <code>config generic</code> 查看接入配置。连接后可直接在 Agent 中创建、领取和复核任务。用 <code>export 任务编号</code> 输出交接索引，在「会话交接」导入。</p></div>
  <div><h3>本地演练</h3><p>关系图按任务展示分工，不会读取仓库、执行代码或启动真实代理。演练记录仅保存在本机浏览器。</p></div>
- <div><h3>切换任务与角色</h3><p>点左上角任务名称选择 L0 至 L3 示例，或新建自己的任务。点选角色查看职责和写入权限，点连线上的文字查看双方交接内容。</p></div>
+ <div><h3>如何选择协作方式</h3>${levels.map((name,i)=>`<p><strong>${name} · L${i}</strong>　${levelHints[i]}。</p>`).join('')}</div>
+ <div><h3>切换任务与角色</h3><p>点左上角任务名称选择示例，或新建自己的任务。点选角色查看职责和写入权限，点连线上的文字查看双方交接内容。</p></div>
  <div><h3>推进与接手</h3><p>点“动态分工”调整任务量、依赖或风险。交付后减员，新工作就绪可恢复双路。高影响或累计两次退回时，由独立监督在执行和验收前核验。自动演练会停在检查项。反例直接退回原实施会话，修后复验。点“本轮自检”随时调整一种方法。同一路线两轮无进展，可点“模拟阻塞”换验证方法。单人实施时可交接写入权。</p></div>
  <div><h3>会话交接</h3><p>复制指令时选择 Codex、DSH 或通用。实际会话由工具创建，按上游登记或导入索引，即可追踪交接。演练单独保存。请勿输入敏感信息。</p></div></div>`)
 }
@@ -1499,7 +1525,7 @@ function click(e){
  if(d.step!==undefined){if(task.done){say('本次已完成，可点“再次演练”开始新任务');return}pause();if(+d.step===task.at&&!task.done&&(checkpoint()||current().gate||task.issue||task.trial))go(task.at+1);else go(+d.step);return}
  if(d.info!==undefined){
   const t=records[+d.info];
-  popup('任务详情',`<h3 style="overflow-wrap:anywhere">${esc(t.title)}</h3><p style="overflow-wrap:anywhere">${esc(t.goal||routes[t.level])}</p><div class="subbox">${build(t).map((s,k)=>`<p>${pad(k+1)}　${s.name} · ${actor(owner(s,k,t),t)}${s.partner?' 与 '+actor(s.partner,t):''} ${t.switches[k]?'（'+(t.switches[k]==='take'?'接手':'换方法')+'）':''} ${k<t.at||t.done?'✓':k===t.at?'← 当前':''}</p>`).join('')}</div><div class="subbox"><b>v${t.rev} · 演练记录</b>${t.trail.map(x=>esc(lineOf(x))).join("<br>")||"还没有复验或方法调整记录。"}</div><button class="outline block" data-past="${d.info}">查看演练过程</button><button class="block primary" data-load="${d.info}">${t.done?'再次演练':'继续演练'}</button>`);return
+  popup('任务详情',`<h3 style="overflow-wrap:anywhere">${esc(t.title)}</h3><p class="small">${levelBadge(t.level)} · ${levelHints[t.level]}</p><p style="overflow-wrap:anywhere">${esc(t.goal||"")}</p><div class="subbox">${build(t).map((s,k)=>`<p>${pad(k+1)}　${s.name} · ${actor(owner(s,k,t),t)}${s.partner?' 与 '+actor(s.partner,t):''} ${t.switches[k]?'（'+(t.switches[k]==='take'?'接手':'换方法')+'）':''} ${k<t.at||t.done?'✓':k===t.at?'← 当前':''}</p>`).join('')}</div><div class="subbox"><b>v${t.rev} · 演练记录</b>${t.trail.map(x=>esc(lineOf(x))).join("<br>")||"还没有复验或方法调整记录。"}</div><button class="outline block" data-past="${d.info}">查看演练过程</button><button class="block primary" data-load="${d.info}">${t.done?'再次演练':'继续演练'}</button>`);return
  }
  if(d.load!==undefined){modal.close();const t=records[+d.load];change(t.done?create({...t},t.demo):t);return}
  const a=d.act;if(!a)return;

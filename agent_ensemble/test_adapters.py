@@ -1,4 +1,5 @@
 """临时 CLI 进程，不访问账户或启动模型。"""
+import json
 import os
 from pathlib import Path
 import sys
@@ -17,6 +18,32 @@ from pathlib import Path
 
 def emit(kind, **fields):
     print(json.dumps(dict(type=kind, **fields)), flush=True)
+
+def monitor(dsh):
+    if prompt == "silence":
+        sys.stderr.write("x" * 262144)
+        sys.stderr.flush()
+        # 只有结束前发出的提醒才能让模拟客户端继续。
+        for n in (1, 2):
+            while not Path("alert" + str(n)).exists():
+                time.sleep(.01)
+            if n == 1:
+                emit("text", text="继续检查")
+    if prompt not in ("repeat", "progress"):
+        return
+    for i in range(12):
+        command = "private-" + "x" * 300 + str(i // 6 if prompt == "repeat" else i // 4)
+        result = "private-output" if prompt == "repeat" else str(i)
+        if dsh:
+            emit("status", phase="step_start", step=i)
+            emit("tool_call", callId=str(i), tool="read", input={"path":command})
+            emit("tool_result", callId=str(i), status="completed", result=result)
+            emit("thinking", text="...")
+        else:
+            item = dict(type="command_execution", id=str(i), command=command)
+            emit("item.started", item=item)
+            emit("item.completed", item=dict(item, exit_code=0, aggregated_output=result))
+            emit("item.completed", item={"type":"reasoning","text":"..."})
 
 args = sys.argv[1:]
 assert args[-1] == "-" and os.environ["AGENT_ENSEMBLE_ASK_ACTIVE"] == "1"
@@ -42,6 +69,7 @@ if args[0] == "headless":
     disabled = {p["id"] for p in json.loads(overlay.read_bytes()) if p["disabled"]}
     assert {"tool-subagent","tool-workflow","tool-bash"} <= disabled
     emit("session",sessionId=ref)
+    monitor(True)
     emit("final",sessionId=ref,reason={"kind":"completed"},text=prompt)
 else:
     if prompt != "ask":
@@ -53,6 +81,7 @@ else:
     assert args[args.index("--sandbox")+1] == ("workspace-write" if prompt=="edit" else "read-only")
     emit("thread.started",thread_id=ref)
     emit("turn.started")
+    monitor(False)
     emit("item.completed",item={"type":"agent_message","text":prompt})
     if prompt != "partial":
         emit("turn.completed",usage={"input_tokens":45,"cached_input_tokens":20,"output_tokens":5})
@@ -75,6 +104,7 @@ class AdapterTest(unittest.TestCase):
         self.addCleanup(mock.stop)
 
     def test_modes_sessions_and_usage(self):
+        self.assertEqual(adapters.METERED, {"codex"})
         with patch.dict(os.environ, CODEX_THREAD_ID="parent", DSH_HOME="inherited"):
             edit = adapters.run_agent("codex", self.path, "edit", 5, write=True)
             review = adapters.run_agent("codex", self.path, "复核", 5)
@@ -86,6 +116,50 @@ class AdapterTest(unittest.TestCase):
         self.assertIsNone(other["tokens"])
         self.assertEqual(set(adapters.ask("codex", self.path, "ask", 5)), {"agent", "ref", "text"})
 
+    def test_alerts_only_for_repeated_work_without_progress(self):
+        for agent in ("codex", "dsh"):
+            for prompt, count in (("repeat", 2), ("progress", 0)):
+                with self.subTest(agent=agent, prompt=prompt):
+                    alerts = []
+                    result = adapters.run_agent(agent, self.path, prompt, 5, on_alert=alerts.append)
+                    self.assertEqual(result["text"], prompt)
+                    self.assertEqual(len(alerts), count)
+                    for alert in alerts:
+                        self.assertIn("重复", alert)
+                        self.assertNotIn("private", alert)
+
+    def test_silence_is_advisory_and_rearms_after_progress(self):
+        alerts = []
+
+        def notify(message):
+            alerts.append(message)
+            (self.path / ("alert" + str(len(alerts)))).touch()
+
+        result = adapters.run_agent("dsh", self.path, "silence", 5, on_alert=notify, stall_seconds=.2)
+        self.assertEqual(result["text"], "silence")
+        self.assertEqual(len(alerts), 2)
+        self.assertTrue(all("静默" in m for m in alerts))
+
+    def test_split_events_replay_and_retest_after_edit(self):
+        alerts = []
+        monitor = adapters._Progress(alerts.append, 0)
+        for i in (1, 1, 2, 3, 4, 5, 6, 7):
+            if i == 4:
+                monitor.feed(b'{"type":"item.completed","item":{"type":"file_change","status":"completed"}}\n')
+            event = dict(type="item.completed", item=dict(type="command_execution", id=str(i),
+                                                          command="测试", aggregated_output="结果"))
+            line = (json.dumps(event, ensure_ascii=False) + "\n").encode()
+            for byte in line:
+                monitor.feed(bytes([byte]))
+            self.assertEqual(len(alerts), int(i == 7))
+
+    def test_alert_failure_preserves_answer(self):
+        def broken(message):
+            raise OSError("提醒写入失败")
+
+        result = adapters.run_agent("codex", self.path, "repeat", 5, on_alert=broken)
+        self.assertEqual(result["tokens"], 50)
+
     def test_fail_closed(self):
         with self.assertRaises(ValueError):
             adapters.run_agent("dsh", self.path, "edit", 5, write=True)
@@ -94,8 +168,10 @@ class AdapterTest(unittest.TestCase):
         for prompt in ("partial", "error"):
             with self.assertRaises(ValueError):
                 adapters.run_agent("codex", self.path, prompt, 5)
+        alerts = []
         with patch.object(adapters, "_MAX_OUTPUT", 1024), self.assertRaisesRegex(ValueError, "输出"):
-            adapters.run_agent("codex", self.path, "large", 5)
+            adapters.run_agent("codex", self.path, "large", 5, on_alert=alerts.append)
+        self.assertEqual(alerts, [])
         (self.path / ".codex").mkdir()
         (self.path / ".codex/config.toml").touch()
         with self.assertRaisesRegex(ValueError, "项目配置"):
@@ -110,10 +186,13 @@ class AdapterTest(unittest.TestCase):
         timer = threading.Timer(0.3, event.set)
         timer.start()
         self.addCleanup(timer.cancel)
+        alerts = []
         with self.assertRaisesRegex(ValueError, "取消"):
-            adapters.run_agent("codex", self.path, "cancel", 5, cancel=event)
+            adapters.run_agent("codex", self.path, "cancel", 5, cancel=event, on_alert=alerts.append)
+        self.assertEqual(alerts, [])
         with self.assertRaisesRegex(ValueError, "超时"):
-            adapters.run_agent("codex", self.path, "timeout", 1)
+            adapters.run_agent("codex", self.path, "timeout", 1, on_alert=alerts.append, stall_seconds=.1)
+        self.assertEqual(len(alerts), 1)
         with (self.path / "running").open("rb") as lease:
             for _ in range(100):
                 try:

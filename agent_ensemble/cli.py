@@ -33,7 +33,8 @@ def pack(target):
         raise ValueError("请在源码目录打包")
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(SOURCE/"cli.py", "__main__.py")
-        for filename in ("stdio_mcp.py", "adapters.py", "workflow.py", "service.py", "runner.py", "workspace.py"):
+        for filename in ("stdio_mcp.py", "adapters.py", "workflow.py", "service.py", "runner.py", "workspace.py",
+                         "progress.py", "practice.py"):
             archive.write(SOURCE/filename, filename)
         for filename in (PAGE, SKILL, "Agent开发工作流.md", "LICENSE", "万籁有声.svg",
                          "agent_ensemble/console.html", "agent_ensemble/console.js"):
@@ -70,6 +71,7 @@ def cli():
     import runner
     runner.options(commands.add_parser("run", help="显式在独立 Git 副本中调度本机 Agent，会调用模型"))
     commands.add_parser("doctor", help="本地路径诊断，不调用模型")
+    commands.add_parser("insights", help="本项目按分工统计的验收、用量、方法试用与回退记录")
     for name, hint in [("start", "启动或复用项目后台"), ("serve", "前台运行实时控制台")]:
         srv = commands.add_parser(name, help=hint)
         srv.add_argument("--port", type=int, default=0, help="本机端口，默认自动选择")
@@ -104,6 +106,9 @@ def cli():
     board = Board(database_path(project))
     if a.cmd == "run":
         return runner.run(a, project, board)
+    if a.cmd == "insights":
+        from practice import Practice
+        return Practice(board.path).summary()
     if a.cmd in ("start", "serve", "status", "stop"):
         from service import service
         return service(a, project, board, ENTRY, asset)

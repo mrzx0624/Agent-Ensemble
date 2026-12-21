@@ -79,6 +79,8 @@ textarea{resize:vertical;min-height:86px}
 .task.active{background:var(--tint);border-color:#e8e1f5}
 .task strong{font-size:14px;font-weight:580;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .task .row{gap:7px}
+.task .row.small{flex-wrap:wrap;row-gap:0}
+.task time{white-space:nowrap}
 .task.child strong:before{content:"↳ ";color:var(--dim)}
 .state,.tag{font-size:12px;color:var(--sub);display:inline-flex;align-items:center;gap:6px;font-weight:530;white-space:nowrap}
 .state .dot{height:6px;width:6px}
@@ -153,6 +155,14 @@ dialog p{font-size:13px;overflow-wrap:anywhere}
 dialog details,#similar{border-radius:9px;padding:10px 12px;background:var(--bg);margin-top:12px;font-size:13px}
 dialog summary{color:var(--accent);cursor:pointer;font-weight:550}
 dialog details p{margin-top:8px}
+#insightBody{margin-top:14px;overflow-wrap:anywhere}
+.metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}
+.metrics div{padding:10px 12px;background:var(--bg);border-radius:10px}
+.metrics strong{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+.method{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.method h3{margin:0 0 5px}
+.method small{font-weight:400}
+.method .group{margin-top:5px}
 .session{border-top:1px solid var(--line);margin-top:15px;padding-top:14px;overflow-wrap:anywhere}
 .session code{font-size:12px;color:var(--sub)}
 .session button,#similar button{display:flex;justify-content:flex-start;max-width:100%;padding:7px 0;gap:10px}
@@ -162,6 +172,21 @@ label{font-weight:550;display:block;font-size:13px;margin-top:14px}
 label :is(input,select,textarea){font-size:14px;font-weight:400;margin-top:6px}
 .checkbox{display:flex;align-items:center;gap:6px;font-weight:500}
 .checkbox input{width:16px;height:16px;flex:none;margin:0;accent-color:var(--accent)}
+.tiers{margin:14px 0 0;font-size:13px}
+.tiers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;border:0;padding:0;min-width:0}
+.tiers legend{padding:0 0 6px;font-weight:550}
+.tiers label{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:4px 7px;margin:0;padding:9px 11px;cursor:pointer;font-size:14px;border:1px solid var(--line);border-radius:9px}
+.tiers label:hover{border-color:#bfb3d9}
+.tiers label:has(:checked){background:var(--tint);border-color:#ae9ccd;color:var(--accent)}
+.tiers input[type=radio]{width:14px;height:14px;min-height:0;margin:0;padding:0;accent-color:var(--accent);cursor:pointer}
+.tiers input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tiers small{color:var(--sub);font-size:12px;font-weight:400}
+.tiers small:last-child{grid-column:1/-1;align-self:start}
+.tierCode{font-size:11px;font-weight:450;color:var(--sub)}
+@media(max-width:395px){.tiers label{padding:9px;column-gap:5px;font-size:13px}}
+.checkbox+p{margin:3px 0 0 22px;font-size:12px}
+dialog .checkbox:has(+p){align-items:baseline}
+dialog input:disabled,dialog select:disabled{color:var(--sub);background:var(--bg)}
 .foot{margin-top:22px;display:flex;gap:9px;justify-content:flex-end}
 #error{color:var(--red);font-size:13px;margin-top:10px;white-space:pre-wrap}
 #message{position:fixed;z-index:3;bottom:28px;left:50%;transform:translateX(-50%);padding:10px 18px;background:#302940;color:white;border-radius:10px;font-size:13px;overflow-wrap:anywhere;max-width:90%}
@@ -181,6 +206,7 @@ dialog p+p,#verifyHint{margin-top:6px}
  .mobileProject{display:block!important;font-size:12px;color:var(--sub);margin:0 0 9px}.facts{gap:7px 12px}.avatar{width:27px;height:27px}.record{gap:9px}.record:not(:last-child):before{left:13px}
 }
 @media(max-width:440px){#help{display:none}#connection{font-size:11px}header{gap:6px}.brand{gap:5px}#new{font-size:12px;padding:0 8px}#actions .btn,#actions .primary{padding:0 9px}.overline{gap:7px}}
+@media(max-width:365px){#status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -191,6 +217,7 @@ dialog p+p,#verifyHint{margin-top:6px}
  <button id="project" class="project row" data-do="help" title="项目与接入"><span data-icon="folder"></span><span class="clip" id="projectName">实时控制台</span></button>
  <div class="grow"></div>
  <button id="connection" class="row" data-do="reconnect" title="重新连接" aria-live="polite"><i></i><span id="status">连接中</span></button>
+ <button id="insights" class="icon" data-do="insights" title="协作成效" aria-label="协作成效" data-icon="chart" disabled></button>
  <button id="help" class="icon" data-do="help" title="使用指南" aria-label="使用指南" data-icon="help"></button>
  <button id="new" class="primary" data-do="create" disabled><span data-icon="plus"></span>新建任务</button>
 </header>
@@ -199,7 +226,7 @@ dialog p+p,#verifyHint{margin-top:6px}
   <div class="sidebarHead">
    <div id="mobileProject" class="mobileProject clip" hidden></div>
    <div class="between"><div class="row"><h2>任务</h2><span class="total" id="total">0</span></div><button class="icon" data-do="refresh" aria-label="刷新" title="刷新" data-icon="refresh"></button></div>
-   <div class="search"><span data-icon="search"></span><input id="search" type="search" aria-label="查找任务" placeholder="搜索任务名称或编号"></div>
+   <div class="search"><span data-icon="search"></span><input id="search" type="search" aria-label="查找任务" placeholder="搜索名称、编号或协作方式"></div>
    <div class="tabs" id="tabs"></div>
   </div>
   <div id="taskList"></div>

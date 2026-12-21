@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from workflow import TOOL_PREFIX, display_events, read, summary
+from progress import resume_info
 
 
 def _encode(data):
@@ -31,7 +32,7 @@ def _snapshot(board, task_id=None):
         db.execute("BEGIN")
         if task_id is not None:
             t = read(db, task_id)
-            return dict(summary(t), check=t["check"], lead=t["lead"], events=list(display_events(t)),
+            return dict(summary(t), **resume_info(db, t), check=t["check"], lead=t["lead"], events=list(display_events(t)),
                         upstream=t["upstream"])
         result = []
         for (data,) in db.execute("SELECT data FROM tasks ORDER BY id DESC"):
@@ -136,6 +137,9 @@ class Request(BaseHTTPRequestHandler):
             return self._send({"running": False})
         if get and path == "/api/events":
             return self._stream()
+        if get and path == "/api/insights":
+            from practice import Practice
+            return self._send(Practice(srv.board.path).summary())
         if get and path == "/api/state":
             return self._send(dict(project=str(srv.project), instance=srv.instance, tasks=_snapshot(srv.board)))
         if get and path.startswith("/api/tasks/"):

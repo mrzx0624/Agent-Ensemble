@@ -218,6 +218,20 @@ class Workspace:
                             if p not in consumed and unaffected(pair[1])}
 
     @_guard
+    def restore(self, patch, allowed):
+        """只在新副本重放补丁，重新检查实际路径、文件类型、独占范围和最终字节。"""
+        if not patch:
+            return
+        if not allowed or len(patch) > _LIMIT:
+            raise ValueError("断点补丁超出允许范围")
+        fork = self.fork(scope=allowed)
+        _git(fork, "apply", "--binary", "--whitespace=nowarn", "-", data=patch)
+        self.merge([(fork, allowed)])
+        shutil.rmtree(fork)
+        if self.patch() != patch:
+            raise ValueError("断点重放与原补丁不一致")
+
+    @_guard
     def patch(self) -> bytes:
         self._check_base()
         return self._patch
