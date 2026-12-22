@@ -4,6 +4,8 @@ import hashlib
 import json
 import sqlite3
 
+PROMPT_VERIFY = "git diff --check --no-ext-diff --no-textconv HEAD --"
+
 
 def resume_info(db, task):
     if task["high"] or task["state"] not in ("ready", "review"):
@@ -38,8 +40,12 @@ def resume_info(db, task):
             return {}
         if not isinstance(settings, dict):
             return {}
-        return dict(resumable=True, resume_mode=mode, resume_tokens=cap, resume_rigorous=bool(settings.get("rigorous")),
-                    resume_reserve=settings.get("reservation"))
+        result = dict(resumable=True, resume_mode=mode, resume_tokens=cap, resume_rigorous=bool(settings.get("rigorous")),
+                      resume_reserve=settings.get("reservation"))
+        # 只回填本机内置的固定检查，绝不从断点恢复任意命令文本。
+        if mode == "write" and settings.get("verify") == command_id(PROMPT_VERIFY.split()):
+            result["resume_verify"] = PROMPT_VERIFY
+        return result
     return {}
 
 

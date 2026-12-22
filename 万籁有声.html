@@ -553,7 +553,7 @@ textarea{resize:vertical}
  </button>
  <nav id="nav" aria-label="页面"></nav>
  <div class="tools row">
-  <span id="localMode" class="mode" title="仅演练。实际运行请到控制台手动选择 Agent"><i></i>本地演练</span>
+  <span id="localMode" class="mode" title="仅演练。实际运行请到控制台发起任务"><i></i>本地演练</span>
   <button class="iconbtn" title="使用指南" aria-label="使用指南" data-act="guide" data-icon="help"></button>
   <button class="new" data-act="new" data-icon="plus">新建任务</button>
  </div>
@@ -1273,26 +1273,27 @@ function checkDialog(g){
 }
 function newTask(){
  popup('新建演练任务',`<form id="taskform">
- <label>任务名称<input name="title" autofocus placeholder="例如，${demos[2].title}" maxlength="55" required pattern=".*[^ ].*"></label>
- <label>验收条件<textarea maxlength="128" rows="3" name="goal" placeholder="例如，${demos[2].goal}"></textarea></label>
+ <label>想完成什么？<textarea name="prompt" autofocus required maxlength="4000" rows="4" placeholder="例如，${demos[2].title}。${demos[2].goal}"></textarea></label>
  <label class="check"><input type="checkbox" name="risk">高影响 · 增加独立监督和回退演练</label>
  <p>涉及权限、生产数据或难以回退时勾选。开工和验收前都要核验。</p>
- <div class="subbox" role="status" id="routePreview">输入任务后，将根据目标、验收条件和风险自动安排协作。</div>
+ <div class="subbox" role="status" id="routePreview">输入需求后自动安排协作，具体预期可直接写在需求中。</div>
  <div id="parts" hidden><label>第一处范围（可选）<input name="a" maxlength="32" placeholder="例如，日志流"></label><label>第二处范围（可选）<input name="b" maxlength="32" placeholder="例如，时间线"></label></div>
- <p class="small">本页只演练流程。实际运行请到控制台手动选择 Agent。</p>
+ <p class="small">本页只演练流程。实际运行请到控制台发起任务。</p>
  <button class="primary block" type="submit">开始演练 ${ic('right')}</button></form>`);
  const form=$('taskform'),fields=form.elements,preview=$('routePreview'),empty=preview.textContent;
- const route=()=>inferRoute(fields.title.value.trim(),fields.goal.value.trim(),fields.risk.checked);
+ const route=()=>inferRoute(fields.prompt.value.trim(),'',fields.risk.checked);
  form.oninput=()=>{
-  if(!fields.title.value.trim()){preview.textContent=empty;$('parts').hidden=true;return}
+  if(!fields.prompt.value.trim()){preview.textContent=empty;$('parts').hidden=true;return}
   const {level,reason}=route();
   preview.innerHTML=`<b>自动分工 · ${levels[level]}</b>${esc(reason)}`;
   $('parts').hidden=level!==3;
  };
  form.onsubmit=e=>{
-  e.preventDefault();const title=fields.title.value.trim();if(!title){fields.title.focus();return}
+  e.preventDefault();const goal=fields.prompt.value.trim();if(!goal){fields.prompt.focus();return}
+  const first=goal.split(/[。！？；;!?\n]/,1)[0].trim()||goal;
+  const title=first.length>56?first.slice(0,55).replace(/[\uD800-\uDBFF]$/,'')+'…':first;
   const {level}=route(),parts=level===3?{a:fields.a.value.trim(),b:fields.b.value.trim()}:{};
-  modal.close();change(create({title,level,risk:fields.risk.checked,goal:fields.goal.value.trim(),...parts}))
+  modal.close();change(create({title,level,risk:fields.risk.checked,goal,...parts}))
  }
 }
 function pick(){
@@ -1366,8 +1367,8 @@ function guide(){
  popup('使用指南',`<div class="help">
  <div><h3>万籁有声 · Agent Ensemble</h3><p>“冥然兀坐，万籁有声。”中文名出自归有光《项脊轩志》。在工作台查看分工，进入「会话交接」追溯每个角色的发现和回应。</p></div>
  <div><h3>独立组件</h3><p>在项目目录运行 <code>python3 agent-ensemble.pyz doctor</code> 检查客户端。用 <code>config codex</code>、<code>config dsh</code> 或 <code>config generic</code> 查看接入配置。连接后可直接在 Agent 中创建、领取和复核任务。用 <code>export 任务编号</code> 输出交接索引，在「会话交接」导入。</p></div>
- <div><h3>本地演练</h3><p>本页不读取仓库、执行代码或连接 Agent。演练记录仅保存在本机浏览器。实际运行请到控制台手动选择 Agent。</p></div>
- <div><h3>如何自动分工</h3><p>新建演练时，系统根据任务名称、验收条件和风险自动安排协作。</p>${levels.map((name,i)=>`<p><strong>${name}</strong>　${levelHints[i]}。</p>`).join('')}</div>
+ <div><h3>本地演练</h3><p>本页不读取仓库、执行代码或连接 Agent。演练记录仅保存在本机浏览器。实际运行请到控制台发起任务。</p></div>
+ <div><h3>如何自动分工</h3><p>新建演练时，只需写下需求，系统会根据完整描述和风险安排协作。</p>${levels.map((name,i)=>`<p><strong>${name}</strong>　${levelHints[i]}。</p>`).join('')}</div>
  <div><h3>切换任务与角色</h3><p>点左上角任务名称选择示例，或新建自己的任务。点选角色查看职责和写入权限，点连线上的文字查看双方交接内容。</p></div>
  <div><h3>推进与接手</h3><p>点“动态分工”调整任务量、依赖或风险。交付后减员，新工作就绪可恢复双路。高影响或累计两次退回时，由独立监督在执行和验收前核验。自动演练会停在检查项。反例直接退回原实施会话，修后复验。点“本轮自检”随时调整一种方法。同一路线两轮无进展，可点“模拟阻塞”换验证方法。单人实施时可交接写入权。</p></div>
  <div><h3>会话交接</h3><p>复制指令时选择 Codex、DSH 或通用。实际会话由工具创建，按上游登记或导入索引，即可追踪交接。演练单独保存。请勿输入敏感信息。</p></div></div>`)

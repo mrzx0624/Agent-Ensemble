@@ -18,7 +18,9 @@
 
 **模型与强度**　自主执行只在你选定的客户端内调整。每次开新会话前按职责、复杂度、返工和预算重新判断。展开交接记录，查看请求值、调整原因、客户端回报和 Token。复核或重做时优先核实对应步骤的证据，强度提高本身不能证明结果正确。详见[分配规则](docs/engines.md#模型与推理强度)。
 
-**自主执行**　每次执行或续作都由你指定 Agent。独立复核默认使用同一客户端的新会话，另选客户端用 `--reviewer`。在干净的 Git 仓库根目录运行 `python3 /路径/agent-ensemble.pyz run --goal "定位问题并列出复现步骤" --agent codex`，默认只读。控制台可预览命令，在终端执行才会调用模型并可能产生费用。生成候选补丁还需指定 `--write` 与 `--verify "可信的验证命令"`。验证只在单独的断网副本中执行。执行进程不能读取相邻目录。隔离不可用时停止。独立复核通过后，由统筹决定是否合入。详见 [预算、隔离与验收](README.md#自主执行)。
+**一句话发起**　在 Mac 或 Web 写下需求，点「开始执行」。从 Codex 或 DSH 工作空间打开时默认使用对应 Agent，手动打开目录首次需选择。原始需求和自动整理的验收条件都可在详情查看。默认只读。Codex 可选「候选补丁」，系统在隔离副本检查差异并独立复核，最终由统筹验收。后台使用启动环境中的 API 密钥，调用可能产生费用。选择「仅登记」不会调用模型。
+
+**终端执行**　在干净的 Git 仓库根目录运行 `python3 /路径/agent-ensemble.pyz run --goal "定位问题并列出复现步骤" --agent codex`。独立复核默认使用同一客户端的新会话，另选客户端用 `--reviewer`。生成候选补丁还需指定 `--write` 与 `--verify "可信的验证命令"`。验证只在单独的断网副本中执行。隔离不可用时停止。详见[预算、隔离与验收](README.md#自主执行)。
 
 **其他执行器**　按[接入协议](docs/engines.md)指定项目外的可信程序用于只读分析或复核。程序在只读副本中运行，不能联网或继承客户端凭据。续作时重新指定，不能自动切换到它。升级单文件包请先[核对基线与目标](docs/updates.md)，保留原包以便回退。
 
@@ -41,7 +43,7 @@ python3 agent-ensemble.pyz config generic
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md) | 把 `config dsh` 输出保存为 YAML 补丁，启动时用 `dsh headless --patch /绝对路径/agent-ensemble.yml` 加载。若找不到 dsh，用 doctor 给出的路径 | 本机 0.3.0-rc.2 加载配置，内置 MCP 客户端探测和 SDK 领取、交付、自审拦截 |
 | 其他 Agent | 将 `config generic` 生成的服务项合入支持 stdio MCP 的客户端，保留已有条目。协议或配置格式不同的客户端可直接运行命令行 | 通用协议测试通过，其他具体客户端待验证 |
 
-**协作方式**　接入后先调 `agent_ensemble_list` 查重，传 `id` 查看条件、当前版本和最新 8 条事件，`after` 用于增量读取。统筹会话用 `agent_ensemble_create` 提供目标和验收条件，系统自动分工。所有人用 `agent_ensemble_step` 提交当前 `rev`、会话 ID 和简短证据。其他会话改过记录时须刷新。工具只操作任务记录，不能启动模型或执行任意命令。
+**协作方式**　接入后先调 `agent_ensemble_list` 查重，传 `id` 查看条件、当前版本和最新 8 条事件，`after` 用于增量读取。统筹会话用 `agent_ensemble_create` 传入 `prompt` 和会话身份，或沿用 `title` 与 `check`，系统自动分工。所有人用 `agent_ensemble_step` 提交当前 `rev`、会话 ID 和简短证据。其他会话改过记录时须刷新。工具只操作任务记录，不能启动模型或执行任意命令。
 
 ```sh
 python3 agent-ensemble.pyz create '{"title":"保留退出码 0","check":"进程未结束时不显示退出码，结束后如实显示 0 或 1","agent":"Local","ref":"lead"}'

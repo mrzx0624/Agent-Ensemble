@@ -185,7 +185,11 @@ def cli():
         return Practice(board.path).summary()
     if a.cmd in ("start", "serve", "status", "stop"):
         from service import service
-        return service(a, project, board, ENTRY, asset)
+        result = service(a, project, board, ENTRY, asset)
+        if a.cmd == "start" and getattr(a, "open", False):
+            # 仅标明这一次打开工作空间的来源，不污染共用服务和其他窗口。
+            result["url"] += "&agent="+a.agent
+        return result
     if a.cmd == "mcp":
         return serve_project(project, board, a.root_key)
     if a.cmd == "config":

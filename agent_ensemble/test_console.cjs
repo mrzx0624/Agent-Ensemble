@@ -32,6 +32,23 @@ const routes=rehearsal.split('// automatic-routing')[1];
 const source=fs.readFileSync(path.join(__dirname,'console.js'),'utf8');
 assert.doesNotMatch(rehearsal+source,/name="level"|levelPicker|默认协作方式/);
 run(source.replace('// automatic-routing',routes));
+// 同一服务的新链接必须重新判断来源，只有原标签页刷新沿用选择。
+const stored=new Map();
+const sessionStorage={getItem:k=>stored.get(k)??null,setItem:(k,v)=>stored.set(k,v)};
+function fromLink(hash,id='first'){
+  let cleared=false;
+  const state=vm.createContext({...context,location:{hash},sessionStorage,history:{replaceState:()=>cleared=true}});
+  vm.runInContext(source.replace(/\nconnect\(\);\s*$/,''),state);
+  assert.equal(cleared,!!hash);
+  return vm.runInContext(`enterProject('${id}');tabAgent`,state);
+}
+assert.equal(fromLink('#token=t&agent=codex'),'codex');
+assert.equal(fromLink(''),'codex');
+assert.equal(fromLink('','second'),'');
+assert.equal(fromLink('#token=t&agent=dsh'),'dsh');
+assert.equal(fromLink('#token=t'),'');
+for(const link of ['#token=t&agent=external','#token=t&agent=other','#token=t&agent=dsh&agent=codex','#agent=codex'])
+  assert.equal(fromLink(link),'');
 const snapshotLine=run(`(()=>{
   ${rehearsal.slice(rehearsal.indexOf('const uuid='),rehearsal.indexOf('if(snapshot)book='))}
   ${rehearsal.slice(rehearsal.indexOf('function sessionModel('),rehearsal.indexOf('function drawEntry('))}
@@ -138,6 +155,10 @@ assert.equal(preview(),'');
 input('agent',{value:'codex'});
 input('verify',{value:'make test'});
 assert.match(preview(),/--agent codex --resume --write/);
+run("current.resume_verify='git diff --check --no-ext-diff --no-textconv HEAD --';runDialog('codex')");
+assert.equal(elements.verify.readOnly,true);
+assert.match(preview(),/--verify 'git diff --check --no-ext-diff --no-textconv HEAD --'/);
+run('delete current.resume_verify');
 const resumeField=elements.resume;
 delete elements.resume;
 run("current.resumable=false;runDialog()");
@@ -268,6 +289,14 @@ assert.match(unsafe,/&lt;prev&gt;.*&lt;m&gt; · &lt;e&gt;/);
 assert.match(unsafe,/&lt;r&gt;.*&lt;a&gt; · &lt;f&gt;/);
 run("current.state='ready';delete current.team;draw(current)");
 assert.doesNotMatch(node('content').innerHTML,/当前分工/);
+run("current.prompt='需求<raw>';draw(current)");
+assert.match(node('content').innerHTML,/原始需求[\s\S]*需求&lt;raw&gt;[\s\S]*验收条件/);
+assert.doesNotMatch(node('content').innerHTML,/<raw>/);
+elements.resume.checked=false;
+run("tabAgent='codex';runDialog()");
+assert.equal(elements.agent.value,'codex');
+assert.match(preview(),/--agent codex/);
+run("tabAgent=''");
 
 // 多选使用重复的字段名，提交时要保留所有编号。用内存表单截获请求，无需启动服务。
 async function submitFields(){
@@ -302,4 +331,78 @@ async function submitFields(){
   assert.equal(payload,null);
   assert.match(node('error').textContent,/12/);
 }
-submitFields().then(()=>console.log('PASS console · state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));
+async function quickTasks(){
+  const prompt={},agent={},mode={querySelector:()=>option},option={},error={},notice={};
+  const controls={'[type=submit]':{setAttribute:noop},'.promptHint':{},'.promptError':error,'[data-do="manual"]':{}};
+  const send=controls['[type=submit]'],requests=[];
+  let respond,selected,hotkeys=0;
+  const quick={elements:{prompt,agent,mode},isConnected:true,requestSubmit:()=>hotkeys++,
+    querySelector:q=>controls[q]||{focus:noop}};
+  node('modal').querySelector=()=>quick;
+  context.crypto=require('node:crypto').webcrypto;
+  context.apiCall=async(name,payload)=>{
+    assert.equal(name,'prompt');requests.push(payload);
+    if(respond)return respond();
+    return {id:23,state:'ready',started:!!payload.agent};
+  };
+  context.select=id=>selected=id;
+  context.notify=message=>notice.last=message;
+  run(`api=apiCall;sync=select;toast=notify;loaded=true;rootKey='a'.repeat(24);
+       enterProject('manual');preferences.calls='6';promptDialog()`);
+  assert.match(node('modal').innerHTML,/name="prompt"/);
+  assert.doesNotMatch(node('modal').innerHTML,/name="title"|name="check"|name="verify"/);
+  const submit=()=>quick.onsubmit({preventDefault:noop});
+  prompt.value='  排查重连\n保留原始记录  ';quick.oninput();
+  assert.equal(send.disabled,true);
+  await submit();
+  assert.equal(requests.length,0);
+  agent.value='codex';quick.oninput();
+  assert.equal(send.disabled,false);
+  for(const keys of [{metaKey:true},{ctrlKey:true},{ctrlKey:true,isComposing:true},{}])
+    prompt.onkeydown({key:'Enter',preventDefault:noop,...keys});
+  assert.equal(hotkeys,2);
+  mode.value='patch';quick.oninput();
+  respond=()=>{throw Object.assign(Error('后台缺少密钥'),{status:400})};
+  await submit();
+  assert.match(error.textContent,/后台缺少密钥.*仅登记/);
+  assert.equal(requests[0].prompt,prompt.value.trim());
+  assert.match(requests[0].requestId,/^[a-f0-9]{32}$/);
+  assert.equal(requests[0].mode,'patch');
+  assert.equal(requests[0].calls,6);
+  assert.equal(requests[0].rootKey,'a'.repeat(24));
+  assert.equal('check' in requests[0]||'title' in requests[0]||'verify' in requests[0],false);
+  respond=null;
+  await Promise.all([submit(),submit()]);
+  assert.equal(requests.length,2);
+  assert.equal(requests[0].requestId,requests[1].requestId);
+  assert.equal(selected,23);
+  run('promptDialog()');
+  assert.equal(agent.value,'codex');
+  assert.equal(mode.value,'read');
+  assert.equal(prompt.value,'');
+  prompt.value='查询日志';agent.value='dsh';mode.value='patch';quick.oninput();
+  assert.equal(option.disabled,true);
+  await submit();
+  assert.equal(requests[2].agent,'dsh');
+  assert.equal(requests[2].mode,'read');
+  assert.notEqual(requests[1].requestId,requests[2].requestId);
+  run('promptDialog()');
+  prompt.value='发布';mode.value='hold';quick.oninput();
+  respond=()=>({id:27,state:'hold',started:false,reason:'等待独立监督'});
+  await submit();
+  assert.equal(requests[3].agent,'');
+  assert.equal(requests[3].high,true);
+  assert.equal(notice.last,'等待独立监督');
+  run('promptDialog()');
+  prompt.value='只登记';mode.value='save';quick.oninput();
+  run("rootKey='b'.repeat(24)");
+  await submit();
+  assert.match(error.textContent,/目录/);
+  assert.equal(requests.length,4);
+  run("rootKey='a'.repeat(24)");
+  respond=null;await submit();
+  assert.equal(requests[4].agent,'');
+  assert.equal(requests[4].high,false);
+  assert.equal('calls' in requests[4],false);
+}
+submitFields().then(quickTasks).then(()=>console.log('PASS console · workspace agent, prompt, retry, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));

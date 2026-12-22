@@ -39,6 +39,29 @@ class WorkflowTest(unittest.TestCase):
         return self.board.invoke("agent_ensemble_step", args, recover=recover,
                                  contributor=contributor, independent=independent)["state"]
 
+    def test_prompt_preserves_context_and_infers_only_missing_fields(self):
+        def create(text, **extra):
+            args = dict(agent="Local", ref="lead", prompt=text, **extra)
+            return self.board.invoke("agent_ensemble_create", args)
+
+        original = "请帮我修复重连后的重复日志。\n" + "上下文🧭"*165 + "\n验收标准：\n- 相同编号只出现一次\n- 保留不同编号"
+        result = create(original)
+        self.assertEqual((result["level"],result["title"]), (2, "修复重连后的重复日志"))
+        self.assertNotIn("prompt",result)
+        self.assertEqual(self.detail()["prompt"],original)
+        self.assertEqual(self.detail()["check"],"相同编号只出现一次\n保留不同编号")
+        task = create("只读分析登录超时"+"🧭"*200)
+        self.assertEqual(task["level"],0)
+        self.assertLessEqual(len(task["title"].encode("utf-16-le")),112)
+        self.assertIn("依据",self.detail(task["id"])["check"])
+        self.assertEqual(create("请直接删除生产数据库")["state"],"hold")
+        for args in (dict(title="覆盖"),dict(check="覆盖"),dict(level=0)):
+            with self.assertRaises(ValueError):
+                create("分析",**args)
+        for invalid in ("  ", "a"*4001, "a\u0000b", None):
+            with self.assertRaises(ValueError):
+                create(invalid)
+
     def test_simple_and_branch(self):
         self.create(level=0)
         self.step("claim", "lead")

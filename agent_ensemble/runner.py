@@ -22,7 +22,7 @@ import adapters
 from inference import Router, complexity
 from practice import Practice
 from scheduler import PRIORITIES, slot
-from progress import Progress, command_id
+from progress import PROMPT_VERIFY, Progress, command_id
 from workflow import TOOL_PREFIX, infer_route, pending, require
 from workspace import Workspace
 from projects import canonical, root_key
@@ -525,13 +525,15 @@ class Run:
         if a.id is not None:
             self.task = self.request("list", id=a.id)
             t = self.task
+            if getattr(a, "quick", False):
+                require(t["rev"] == 1 and "prompt" in t, "任务已有其他操作，已取消自动启动")
             require(not t.get("waiting_for"), "前置任务尚未完成验收")
             if a.resume:
                 return self.resume()
             require(t["state"] == "ready" and not t["high"], "仅支持待领取的普通任务")
             require(not t["children"], "已有子任务，请先在原流程完成交接")
             require(not a.write or t["level"] > 0, "只读调研不允许写入")
-            goal, criteria = t["title"], t["check"]
+            goal, criteria = t.get("prompt", t["title"]), t["check"]
             if t["returns"]:
                 handoff = "\n最近交接："+short(t["events"][-1]["note"], 300)
             if t.get("inputs"):
@@ -542,7 +544,7 @@ class Run:
         else:
             goal, criteria = a.goal, a.check or a.goal
         # 评审会话已接收完整编号列表，另保留非重复的总体要求和交接。
-        self.goal = goal + ("\n验收条件："+criteria if criteria != goal else "") + handoff
+        self.goal = goal + ("\n验收条件："+criteria if criteria not in goal else "") + handoff
         self.review_context = (goal if criteria != goal else "") + handoff
         if getattr(a, "handoff", None):
             # 上一目录的交付标识只供执行会话追溯，避免干扰本目录的独立验收。
@@ -593,7 +595,7 @@ class Run:
 
     def claim(self):
         self.claim_ref = self.actor["ref"]
-        self.step("claim", "独立副本 · "+self.ws.head+" · "+("生成补丁" if self.a.write else "只读分析"),
+        self.step("claim", "独立副本 · "+self.ws.head+" · "+self.a.agent+" · "+("生成补丁" if self.a.write else "只读分析"),
                   scope="run/"+str(self.task["id"]))
 
     def guard(self):
@@ -907,7 +909,8 @@ class Run:
                     self.note("集成", f"合并副本 · {len(steps)} 步 · 验证命令退出码 {code} · sha256:"+
                               hashlib.sha256(content).hexdigest(), sources=list(self.events.values()))
                 else:
-                    self.note("验证", "用户指定的验证命令退出码 "+str(code))
+                    label = "Git 差异检查（不含功能测试）" if self.a.verify == PROMPT_VERIFY else "用户指定的验证命令"
+                    self.note("验证", label+"退出码 "+str(code))
                 if code:
                     self.failed.add("开发")
                     self.repair(steps, "验证失败，退出码 "+str(code), log)
@@ -1033,9 +1036,21 @@ def project_lock(project, key, write):
         os.close(fd)
 
 
-def run(args, project, board):
+def run_prompt(project, board, ident, key, agent, calls, write, stop):
+    """网页只选择内置执行模式，不接受命令、程序路径或其他运行参数。"""
+    parser = argparse.ArgumentParser()
+    options(parser)
+    argv = [str(ident), "--agent", agent, "--root-key", key, "--max-calls", str(calls)]
+    if write:
+        argv += ["--write", "--verify", PROMPT_VERIFY]
+    args = parser.parse_args(argv)
+    args.quick = True
+    return run(args, project, board, stop=stop)
+
+
+def run(args, project, board, *, stop=None):
     with project_lock(project, args.root_key, args.write) as args.root_key:
-        return _run_locked(args, project, board)
+        return _run_locked(args, project, board, stop=stop)
 
 
 def collaborate(args):
@@ -1108,7 +1123,7 @@ def collaborate(args):
                 calls=sum(r["calls"] for r in results), remaining_tokens=tokens)
 
 
-def _run_locked(args, project, board):
+def _run_locked(args, project, board, *, stop=None):
     require((args.id is None) != (args.goal is None), "请指定任务 ID 或 --goal 目标")
     if args.goal is not None:
         args.goal = args.goal.strip()
@@ -1137,12 +1152,15 @@ def _run_locked(args, project, board):
     args.argv = shlex.split(args.verify or "")
     require(bool(args.argv) == args.write, "补丁模式须同时指定 --write 和可信的 --verify 命令")
     require(not board.path.resolve().is_relative_to(project), "自主执行请使用项目外的状态目录")
-    stop = threading.Event()
+    stop = stop or threading.Event()
+    require(not stop.is_set(), "任务已取消")
     with tempfile.TemporaryDirectory(prefix="ensemble-run-") as root:
         engine = Run(args, board, Workspace(project, Path(root)), stop)
         watch = threading.Thread(target=engine.watch, daemon=True)
         watch.start()
-        old = signal.signal(signal.SIGTERM, lambda *_: stop.set())
+        main = threading.current_thread() is threading.main_thread()
+        if main:
+            old = signal.signal(signal.SIGTERM, lambda *_: stop.set())
         completed = False
         try:
             result = engine.process()
@@ -1157,7 +1175,8 @@ def _run_locked(args, project, board):
         finally:
             stop.set()
             watch.join()
-            signal.signal(signal.SIGTERM, old)
+            if main:
+                signal.signal(signal.SIGTERM, old)
             if engine.progress:
                 engine.progress.close()
             try:

@@ -39,6 +39,34 @@ def infer_route(title, check, high=False, count=0):
     return level, reason
 
 
+def prompt_risk(text):
+    """确定会影响外部系统或不可逆的请求先交监督，规划阶段仍可追加拦截。"""
+    return bool(re.search(r"(?:删除|清空|销毁|重置|覆盖|迁移).{0,10}(?:生产|线上|数据库|全部数据)|"
+                          r"(?:部署|发布|推送)(?:到|至)?(?:生产|线上|远程)|强制推送|"
+                          r"\b(?:drop (?:database|table)|push --force|deploy to production)\b", text, re.I))
+
+
+def prompt_fields(text, level):
+    """在本机整理首句和显式验收项。保留原文供执行和评审，不为命名调用模型。"""
+    first = re.split(r"[\n\r。！？!?；;]|\.(?=\s|$)", text, maxsplit=1)[0]
+    first = re.sub(r"^\s*(?:#+\s*|(?:目标|任务|需求)\s*[：:]\s*|请|帮我|麻烦)+", "", first)
+    title = " ".join((first.strip() or text).split())
+    if len(title.encode("utf-16-le")) > 112:
+        title = title.encode("utf-16-le")[:110].decode("utf-16-le", "ignore").rstrip()+"…"
+    match = re.search(r"(?:^|[。；;\n，,])\s*(?:#+\s*)?(?:验收(?:条件|标准|要求)?|(?:预期|期望)(?:结果|行为)?|"
+                      r"acceptance criteria)\s*(?:[：:]|\n)\s*(.+)", text, re.I | re.S)
+    if match:
+        lines = [re.sub(r"^\s*(?:[-*•]|\d+[.、)])\s+", "", line).strip() for line in match[1].splitlines()]
+        explicit = "\n".join(line for line in lines if line)
+        if explicit and len(explicit.encode("utf-16-le")) <= 1400 and explicit.count("\n") < 12:
+            return title, explicit
+    checks = ("给出可定位的依据和结论，注明无法确认的部分。",
+              "逐项对照预期，提供可复验的结果和未完成项。",
+              "核对目标场景和一个边界或回归场景，列出预期、实测及缺口。",
+              "逐项核对各模块及接口衔接，给出端到端验证依据和未覆盖项。")
+    return title, f"按原始需求核对「{title}」，{checks[level]}"
+
+
 SERVER_ID = "agent-ensemble"
 TOOL_PREFIX = SERVER_ID.replace("-", "_") + "_"
 
@@ -105,8 +133,8 @@ ACTOR = dict(agent=string(24, "Codex、DSH 或其他客户端名"),
 TOOLS = [
     tool("list", "每次列 20 个任务，after 为上一页末尾 ID。传 id 查详情和最近 8 条交接，after 改为交接序号。", [],
          id=integer(), after=integer(0)),
-    tool("create", "由统筹创建任务。根据任务、验收条件和依赖自动安排协作，返回 level_name 与依据。高影响单独设 high。",
-         ["title", "check", "agent", "ref"], **ACTOR,
+    tool("create", "仅登记任务。提供 prompt 自动整理名称和验收，或同时提供 title 和 check。高影响单独设 high。",
+         ["agent", "ref"], **ACTOR, prompt=string(4000, "完整任务要求，不能与 title、check 同传"),
          title=string(56), check=string(700, "范围、成功条件、禁区"),
          high=dict(type="boolean"), parent=integer(description="实施中父任务 ID，子任务独立验收"),
          depends_on=dict(type="array", items=integer(), minItems=1, maxItems=12, uniqueItems=True,
@@ -136,6 +164,11 @@ def validate(name, args):
     if name == TOOL_PREFIX+"create" and "level" in args:
         spec = dict(spec, properties=dict(spec["properties"], level=integer(0, maximum=3)))
     require(not (args.keys() - spec["properties"].keys()), "有不支持的参数")
+    if name == TOOL_PREFIX+"create":
+        if "prompt" in args:
+            require(not ({"title","check","level"} & args.keys()), "提供提示词后不能同时指定名称、验收条件或协作方式")
+        else:
+            require("title" in args and "check" in args, "请提供提示词，或同时填写任务名称和验收条件")
     for key in spec["required"]:
         require(key in args, "缺少 " + key)
     data = args.copy()
@@ -377,6 +410,8 @@ def summary(t, db=None, *, detail=False):
         out["route_reason"] = t["route_reason"]
     if detail and t["returns"]:
         out["rejected_artifacts"] = list(rejected_artifacts(t))
+    if detail and "prompt" in t:
+        out["prompt"] = t["prompt"]
     if t.get("team") and t["state"] == "active":
         out["team"] = t["team"]
     if t.get("independent"):
@@ -489,13 +524,20 @@ class Board:
                             require(source_delivery(source), f"前置任务 #{ident} 缺少一致的交付版本，请选用有版本的任务")
                         else:
                             mark_version_required(db, source)
-                level, reason = infer_route(a["title"], a["check"], high, len(ids))
+                if "prompt" in a:
+                    high |= prompt_risk(a["prompt"])
+                    level, reason = infer_route(a["prompt"], "", high, len(ids))
+                    a["title"], a["check"] = prompt_fields(a["prompt"], level)
+                else:
+                    level, reason = infer_route(a["title"], a["check"], high, len(ids))
                 task_id = db.execute("INSERT INTO tasks DEFAULT VALUES").lastrowid
                 t = dict(id=task_id, parent=a.get("parent"), root=parent["root"] if "parent" in a else task_id,
                          upstream=len(parent["events"]) if "parent" in a else 0, depends_on=ids,
                          lead=lead, title=a["title"], check=a["check"],
                          level=a.get("level", level), high=high, state="hold" if high else "ready", returns=0,
                          owner=None, scope=None, authors=[], reviewers=[], supervisors=[], events=[])
+                if "prompt" in a:
+                    t["prompt"] = a["prompt"]
                 if "level" not in a or a["level"] == level:
                     t["route_reason"] = reason
                 event(t, a, "create")

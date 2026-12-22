@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
@@ -100,7 +101,10 @@ class ServiceTest(unittest.TestCase):
         def choose(line):
             return json.loads(subprocess.check_output(command, input=line, env=self.env, stderr=subprocess.PIPE, timeout=15))
         self.assertTrue(choose(b"\n")["cancelled"])
-        self.assertEqual(choose(b"1\n1\n")["instance"], self.first["instance"])
+        reused = choose(b"1\n1\n")
+        self.assertEqual(reused["instance"], self.first["instance"])
+        self.assertEqual(reused["url"],self.first["url"]+"&agent=codex")
+        self.assertEqual(self.cli("status")["url"],self.first["url"])
         opened = choose(b"1\n2\n")
         self.addCleanup(self.cli, "stop", "--instance", opened["instance"], project=other)
         self.assertEqual(opened["project"], str(other))
@@ -126,6 +130,106 @@ class ServiceTest(unittest.TestCase):
             self.request("/api/create",{},status=409)
         finally:
             self.url,self.token = original
+
+    def test_prompt_auth_scope_replay_and_supervision(self):
+        base = dict(requestId="f"*32,rootKey=self.first["root_key"],agent="",ref="lead",prompt="分析启动过程")
+        self.request("/api/prompt",base,status=401,Authorization="")
+        self.request("/api/prompt",base,status=403,Origin="http://example.invalid")
+        for change in [dict(agent="external"),dict(rootKey="bad"),dict(calls=True),dict(calls=33),
+                       dict(mode="patch",agent="dsh"),dict(verify="uname"),dict(prompt=" "),dict(requestId=""),
+                       dict(project="/"),dict(agent=None),dict(high="false"),dict(auto_finish=True)]:
+            self.request("/api/prompt",dict(base,**change),status=400)
+        self.assertFalse(self.cli("list")["tasks"])
+        draft = json.load(self.request("/api/prompt",base))
+        self.assertFalse(draft["started"])
+        self.assertEqual(json.load(self.request("/api/prompt",base)),draft)
+        self.request("/api/prompt",dict(base,prompt="变更目标"),status=400)
+        high = json.load(self.request("/api/prompt",dict(base,agent="codex",requestId="e"*32,
+                                                         prompt="删除生产数据库")))
+        self.assertEqual((high["state"],high["started"]),("hold",False))
+        self.request("/api/prompt",dict(base,requestId="b"*32,agent="codex"),status=400)
+        self.assertEqual(len(self.cli("list")["tasks"]),2)
+
+    def test_prompt_runs_selected_client_and_isolated_patch(self):
+        project = self.root/"app"
+        project.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git","-c","user.name=test","-c","user.email=test@example.invalid",
+                "-c","core.hooksPath="+os.devnull,"-c","commit.gpgsign=false",*args],cwd=project,env=self.env)
+        git("init","-q","--template=")
+        (project/"sample").write_text("old\n")
+        git("add","sample")
+        git("commit","-qm","baseline")
+        # 两个模拟客户端只按真实进程协议读写，不连接模型。
+        script = r'''
+import json,os,re,sys,uuid
+from pathlib import Path
+prompt=sys.stdin.read()
+assert "尾部标记" in prompt
+path=Path("sample")
+ref=str(uuid.uuid4())
+def emit(kind,**data):
+    print(json.dumps(dict(type=kind,**data)))
+if sys.argv[1]=="headless":
+    assert os.environ["DEEPSEEK_API_KEY"]=="private-fixture-value"
+    emit("session",sessionId=ref)
+    emit("final",sessionId=ref,reason={"kind":"completed"},text="DSH 读到 "+path.read_text())
+else:
+    assert os.environ["CODEX_API_KEY"]=="fixture"
+    if "只读规划" in prompt:
+        text=json.dumps(dict(level=1,high=False,steps=[dict(goal="修改文案",files=["sample"],after=[])]))
+    elif "独立只读复核" in prompt:
+        assert path.read_text().strip()=="fixed"
+        digest=re.search(r"交付标识：(sha256:[a-f0-9]{64})",prompt)[1]
+        text=json.dumps(dict(decision="pass",artifact=digest,gaps=[],checks=[dict(
+             id=1,method="打开 sample 核对唯一一行",expected="fixed",observed="fixed",passed=True)]))
+    elif "workspace-write" in sys.argv:
+        path.write_text("fixed\n")
+        text="已修改文案"
+    else:
+        text="Codex 读到 "+path.read_text()
+    emit("thread.started",thread_id=ref)
+    emit("item.completed",item=dict(type="agent_message",text=text))
+    emit("turn.completed",usage=dict(input_tokens=20,output_tokens=4))
+'''
+        for name in ("codex","dsh"):
+            path=self.root/name
+            path.write_text("#!"+sys.executable+"\n"+script)
+            path.chmod(0o700)
+        self.env.update(PATH=str(self.root)+os.pathsep+os.defpath, CODEX_API_KEY="fixture", CODEX_HOME=str(self.root))
+        value=self.start(project)
+        self.url=urlsplit(value["url"])
+        self.token=parse_qs(self.url.fragment)["token"][0]
+        for i,(agent,mode) in enumerate([("codex","read"),("dsh","read"),("codex","patch")],1):
+            prompt=("只读分析 sample"+"文字"*450 if mode=="read" else "修改 sample 文案为 fixed")+"，尾部标记"
+            payload=dict(agent=agent,prompt=prompt,ref="lead",mode=mode,rootKey=value["root_key"],requestId=str(i)*32)
+            result=json.load(self.request("/api/prompt",payload))
+            self.assertTrue(result["started"])
+            self.assertEqual(json.load(self.request("/api/prompt",payload)),result)
+            deadline = time.monotonic()+12
+            while time.monotonic() < deadline:
+                task=json.load(self.request("/api/tasks/"+str(i)))
+                if task["state"]=="accept" or task["events"][-1]["note"].startswith("运行停止"):
+                    break
+                time.sleep(.015)
+            self.assertEqual(task["state"],"accept",task["events"][-1])
+            self.assertEqual(task["prompt"],prompt)
+            actions=[e["action"] for e in task["events"]]
+            self.assertEqual(actions.count("claim"),1)
+            self.assertEqual(actions.count("approve"),int(mode=="patch"))
+            self.assertTrue(any(e["agent"].lower()==agent for e in task["events"]))
+            self.assertEqual(git("status","--porcelain"),b"")
+        self.assertEqual((project/"sample").read_text(),"old\n")
+
+    def test_prompt_does_not_silently_reuse_old_console(self):
+        statefile, = (self.root/"state").glob("*.service.json")
+        state = json.loads(statefile.read_bytes())
+        state.pop("prompt")
+        statefile.write_text(json.dumps(state))
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.cli("start")
+        self.assertIn("旧客户端",failure.exception.stderr.decode())
+        self.assertTrue(self.cli("status")["running"])
 
     def test_lifecycle(self):
         self.assertFalse(self.cli("start")["started"])
