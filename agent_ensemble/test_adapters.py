@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import adapters
+import codex_auth
 import process_scope
 
 
@@ -121,6 +122,98 @@ else:
     if prompt == "error":
         sys.exit(2)
 """
+
+
+class CodexAuthTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.app = self.home/"project"
+        self.app.mkdir()
+        self.exe = self.home/"codex"
+        self.exe.touch()
+        self.source = self.home/"auth.json"
+        self.source.write_bytes(b"synthetic")
+        for p in (patch.dict(os.environ, CODEX_HOME=str(self.home), CODEX_API_KEY="  ", OPENAI_API_KEY="fixture"),
+                  patch.object(sys, "platform", "darwin"), patch("codex_auth._trusted", return_value=True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def detect(self, preference="auto"):
+        return codex_auth.detect(self.app, self.exe, preference)
+
+    def test_login_preferred_key_manual_and_no_fallback(self):
+        with patch("codex_auth._status", return_value="login") as status:
+            login = self.detect()
+            self.assertEqual((login.login,login.key,login.selected),(True,True,"login"))
+            key = self.detect("key")
+            self.assertEqual(key.selected, "key")
+            status.assert_called_once_with(self.exe,self.source)
+        for choice, expected in ((login,None),(key,"fixture")):
+            with tempfile.TemporaryDirectory() as tmp:
+                args, env, _ = adapters._native_request("codex",self.app,False,tmp,"fixture","分析",auth=choice)
+                self.assertEqual(env.get("CODEX_API_KEY"),expected)
+                self.assertNotIn("--sandbox",args)
+                self.assertIn("--strict-config",args)
+                self.assertIn("--ephemeral",args)
+                self.assertIn("permissions.ensemble.network.enabled=false", args)
+                self.assertIn('":workspace_roots"="read"',str(args))
+                self.assertNotIn("fixture",str(args))
+                self.assertNotIn(str(self.home),str(choice.public()))
+        with patch("codex_auth._status", return_value=None):
+            self.assertIsNone(self.detect("login").selected)
+            self.assertEqual(self.detect().selected,"key")
+        with patch.dict(os.environ,OPENAI_API_KEY=""):
+            with self.assertRaisesRegex(ValueError,"不可用"):
+                adapters._native_request("codex",self.app,False,tmp,"test","分析",auth=key)
+
+    def test_status_only_returns_method_and_disallows_untrusted_paths(self):
+        with patch.dict(os.environ,OPENAI_API_KEY=""), patch("codex_auth.subprocess.run") as run:
+            for line, kind in ((b"API key configured - test-value","key"),
+                               (b"Logged in using an API key - test-value","key"),
+                               (b"Logged in using ChatGPT","login"),(b"Not logged in",None)):
+                run.return_value = subprocess.CompletedProcess([],0,stdout=line)
+                choice = self.detect()
+                self.assertEqual(choice.selected,kind)
+                self.assertNotIn("test-value",str(choice))
+                self.assertNotIn("network-outbound",str(run.call_args.args[0]))
+                self.assertNotIn("OPENAI_API_KEY",run.call_args.kwargs["env"])
+            run.side_effect = subprocess.TimeoutExpired("status",5)
+            self.assertIsNone(self.detect().selected)
+        with patch("codex_auth._status") as status:
+            with patch("codex_auth._trusted",return_value=False):
+                self.assertIsNone(self.detect("login").selected)
+            self.assertIsNone(codex_auth.detect(self.home,self.exe).selected)
+            target = self.source.rename(self.app/"auth.json")
+            self.source.symlink_to(target)
+            self.assertIsNone(self.detect("login").selected)
+            status.assert_not_called()
+
+    def test_native_login_rechecks_scope_signature_and_identity(self):
+        with patch("codex_auth._status",return_value="login"):
+            choice = self.detect()
+        def prepare(tmp):
+            return codex_auth.native_command(str(self.exe),["exec"],self.app,tmp,True,choice)
+        with tempfile.TemporaryDirectory() as tmp, patch("codex_auth._trusted",return_value=False):
+            with self.assertRaisesRegex(ValueError,"客户端已变化"):
+                prepare(tmp)
+        with tempfile.TemporaryDirectory() as tmp, patch("codex_auth.subprocess.run",side_effect=PermissionError):
+            with self.assertRaisesRegex(ValueError,"项目隔离"):
+                prepare(tmp)
+            self.assertFalse((Path(tmp)/"auth.json").exists())
+        with tempfile.TemporaryDirectory() as tmp, patch("codex_auth.subprocess.run") as probe:
+            cmd, env = prepare(tmp)
+            self.assertEqual(cmd,[str(self.exe),"exec"])
+            self.assertNotIn("CODEX_API_KEY",env)
+            self.assertIn('":workspace_roots"="write"',str(probe.call_args.args[0]))
+            self.assertEqual((Path(tmp)/"auth.json").resolve(),self.source)
+            self.assertEqual((Path(tmp)/"auth.lock").resolve(),self.home/"auth.lock")
+        self.source.write_bytes(b"changed login")
+        with tempfile.TemporaryDirectory() as tmp, patch("codex_auth.subprocess.run"):
+            with self.assertRaisesRegex(ValueError,"登录已变化"):
+                prepare(tmp)
+            self.assertFalse((Path(tmp)/"auth.json").exists())
 
 
 @unittest.skipUnless(os.name == "posix", "自动执行依赖 POSIX 进程组")

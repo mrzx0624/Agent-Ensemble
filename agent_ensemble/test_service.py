@@ -27,6 +27,7 @@ class ServiceTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.env = dict(os.environ, HOME=str(self.root), AGENT_ENSEMBLE_HOME=str(self.root / "state"),
+                        CODEX_HOME=str(self.root / ".codex"), CODEX_API_KEY="", OPENAI_API_KEY="",
                         DEEPSEEK_API_KEY="private-fixture-value")
         self.first = self.start(self.root)
         self.url = urlsplit(self.first["url"])
@@ -289,13 +290,13 @@ else:
     def test_plain_patch_and_missing_setup_keep_one_pending_task(self):
         project = self.root/"empty"
         project.mkdir()
-        self.env.update(CODEX_API_KEY="", OPENAI_API_KEY="")
         value = self.start(project)
         self.url = urlsplit(value["url"])
         self.token = parse_qs(self.url.fragment)["token"][0]
         for i, (prompt,mode,reason) in enumerate([("修改 sample 文案","patch","Git"),
                 ("如何继续优化当前使用的客户端？","read","Codex")],1):
-            data = dict(agent="codex",ref="lead",mode="auto",prompt=prompt,requestId=str(i)*32,rootKey=value["root_key"])
+            data = dict(agent="codex",codexAuth="auto",ref="lead",mode="auto",prompt=prompt,
+                        requestId=str(i)*32,rootKey=value["root_key"])
             result = json.load(self.request("/api/prompt",data))
             self.assertEqual(json.load(self.request("/api/prompt",data)),result)
             self.assertEqual((result["started"],result["state"],result["mode"]),(False,"ready",mode))
@@ -357,11 +358,19 @@ else:
         self.assertFalse(task.get("running"))
         return task
 
-    def run_saved(self, value, ident, agent, mode, *, resumed=False):
+    def run_saved(self, value, ident, agent, mode, *, resumed=False, codex_auth=None):
         task = json.load(self.request("/api/tasks/"+str(ident)))
         self.assertEqual(task["run_modes"][agent],mode)
         data = dict(id=ident,rev=task["rev"],rootKey=value["root_key"],agent=agent,requestId=os.urandom(16).hex())
+        if codex_auth is not None:
+            data["codexAuth"] = codex_auth
         reply = json.load(self.request("/api/run",data))
+        self.assertNotIn("fixture",json.dumps(reply))
+        # 模拟项目只有环境密钥。回执必须说明实际使用的方式，包括选择自动的情况。
+        if agent == "codex":
+            self.assertEqual(reply["codexAuth"],"key")
+        else:
+            self.assertNotIn("codexAuth",reply)
         self.assertEqual((reply["id"],reply["started"],reply["mode"],reply["resumed"]),(ident,True,mode,resumed))
         self.assertEqual(json.load(self.request("/api/run",data)),reply)
         self.request("/api/run",dict(data,calls=4),status=400)
@@ -376,11 +385,51 @@ else:
         self.assertEqual(clients,{agent})
         return final
 
+    def test_codex_auth_requires_access_and_reports_no_credentials(self):
+        self.request("/api/codex-auth",status=401,Authorization="")
+        self.request("/api/codex-auth",status=403,Origin="https://example.invalid")
+        status = json.load(self.request("/api/codex-auth"))
+        self.assertRegex(status.pop("message"),r"[\u4e00-\u9fff]")
+        self.assertEqual(status,dict(login=False,key=False,selected=None))
+
+    def test_codex_auth_pending_login_then_key_runs_original_task(self):
+        project, value, _ = self.prompt_project()
+        status = json.load(self.request("/api/codex-auth"))
+        self.assertEqual(set(status),{"login","key","selected","message"})
+        self.assertEqual((status["login"],status["key"],status["selected"]),(False,True,"key"))
+        self.assertRegex(status["message"],r"[\u4e00-\u9fff]")
+        self.assertNotIn(str(self.root),status["message"])
+        data = dict(agent="codex",codexAuth="login",mode="auto",prompt="只读分析 sample，尾部标记",
+                    rootKey=value["root_key"],ref="lead",requestId=os.urandom(16).hex())
+        invalid = [dict(agent="dsh",codexAuth="auto"),dict(agent="",codexAuth="key"),
+                   dict(codexAuth=None),dict(codexAuth=True),dict(codexAuth="other")]
+        for change in invalid:
+            self.request("/api/prompt",dict(data,**change),status=400)
+        self.assertFalse(self.cli("list",project=project)["tasks"])
+        saved = json.load(self.request("/api/prompt",data))
+        self.assertEqual((saved["started"],saved["state"],saved["mode"]),(False,"ready","read"))
+        self.assertIn("登录",saved["reason"])
+        self.assertEqual(json.load(self.request("/api/prompt",data)),saved)
+        self.request("/api/prompt",dict(data,codexAuth="auto"),status=400)
+        task_path = "/api/tasks/"+str(saved["id"])
+        pending = json.load(self.request(task_path))
+        self.assertEqual((pending["launch_issue"],pending["rev"]),(saved["reason"],1))
+        run = dict(id=saved["id"],rev=pending["rev"],rootKey=value["root_key"],agent="codex",codexAuth="login")
+        for change in invalid + [{}]:
+            self.request("/api/run",dict(run,requestId=os.urandom(16).hex(),**change),status=400)
+        self.assertEqual([e["action"] for e in json.load(self.request(task_path))["events"]],["create"])
+        final = self.run_saved(value,saved["id"],"codex","read",codex_auth="key")
+        self.assertEqual(final["prompt"],data["prompt"])
+        self.assertEqual(len(self.cli("list",project=project)["tasks"]),1)
+        responses = json.dumps([status,saved,pending,final],ensure_ascii=False)
+        self.assertNotIn("fixture",responses)
+        self.assertNotIn(self.token,responses)
+
     def test_run_saved_weather_in_empty_directory(self):
         project, value, _ = self.prompt_project(plain=True,empty=True)
         prompt = "预测一下明天的天气怎么样，请使用多种算法"
         task = json.load(self.request("/api/create",dict(agent="Local",ref="lead",prompt=prompt)))
-        final = self.run_saved(value,task["id"],"codex","read")
+        final = self.run_saved(value,task["id"],"codex","read",codex_auth="auto")
         self.assertEqual(final["prompt"],prompt)
         self.assertEqual(final["level"],0)
         self.assertIn("比较不同方法",final["check"])
@@ -501,8 +550,8 @@ else:
     def test_prompt_does_not_silently_reuse_old_console(self):
         statefile, = (self.root/"state").glob("*.service.json")
         state = json.loads(statefile.read_bytes())
-        state.pop("prompt")
-        for legacy in ({}, {"prompt": True}, {"prompt": "auto"}, {"prompt": "plain-read"}):
+        self.assertEqual(state.pop("prompt"),"codex-auth")
+        for legacy in ({}, {"prompt": True}, {"prompt": "auto"}, {"prompt": "plain-read"}, {"prompt": "direct-run"}):
             state.update(legacy)
             statefile.write_text(json.dumps(state))
             with self.assertRaises(subprocess.CalledProcessError) as failure:

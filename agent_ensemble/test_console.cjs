@@ -34,6 +34,8 @@ const source=fs.readFileSync(path.join(__dirname,'console.js'),'utf8');
 assert.doesNotMatch(rehearsal+source,/name="level"|levelPicker|默认协作方式/);
 run(source.replace('// automatic-routing',routes));
 const syncState=run('sync');
+const authStatus=(login=true,key=true)=>({login,key,selected:login?'login':key?'key':null,message:'当前未登录，请重新检测。'});
+const chooseAuth=value=>listeners.change({target:{value,matches:selector=>selector==='select[data-auth]'}});
 // 同一服务的新链接必须重新判断来源，只有原标签页刷新沿用选择。
 const stored=new Map();
 const sessionStorage={getItem:k=>stored.get(k)??null,setItem:(k,v)=>stored.set(k,v)};
@@ -418,6 +420,7 @@ async function quickTasks(){
   home.querySelector=q=>q==='.quickTask'&&home.innerHTML.includes('class="quickTask"')?quick:null;
   context.crypto=require('node:crypto').webcrypto;
   context.apiCall=async(name,payload)=>{
+    if(name==='codex-auth')return authStatus();
     assert.equal(name,'prompt');requests.push(payload);
     if(respond)return respond();
     return {id:23,state:'ready',started:true,mode:'read',deliverable:'原因和建议'};
@@ -463,6 +466,7 @@ async function quickTasks(){
   agent.value='codex';quick.oninput({target:agent});
   assert.deepEqual(sent,['','codex','','codex']);
   assert.equal(stored.get('agent:manual'),'codex');
+  chooseAuth('key');
   assert.equal(send.disabled,false);
   for(const keys of [{metaKey:true},{ctrlKey:true},{ctrlKey:true,isComposing:true},{}])
     prompt.onkeydown({key:'Enter',preventDefault:noop,...keys});
@@ -473,6 +477,7 @@ async function quickTasks(){
   assert.equal(requests[0].prompt,prompt.value.trim());
   assert.match(requests[0].requestId,/^[a-f0-9]{32}$/);
   assert.equal(requests[0].mode,'auto');
+  assert.equal(requests[0].codexAuth,'key');
   assert.equal(requests[0].calls,6);
   assert.equal(requests[0].rootKey,'a'.repeat(24));
   assert.equal('check' in requests[0]||'title' in requests[0]||'verify' in requests[0]||'high' in requests[0],false);
@@ -490,6 +495,7 @@ async function quickTasks(){
   assert.match(controls['.promptHint'].textContent,/只读/);
   await submit();
   assert.equal(requests[2].agent,'dsh');
+  assert.equal('codexAuth' in requests[2],false);
   assert.equal(requests[2].mode,'auto');
   assert.notEqual(requests[1].requestId,requests[2].requestId);
   run('promptDialog()');
@@ -530,6 +536,7 @@ async function existingRuns(){
   let respond,refreshes=0;
   context.webkit={messageHandlers:{selectedAgent:{postMessage:value=>sent.push(value)}}};
   context.postRun=async(name,data)=>{
+    if(name==='codex-auth')return authStatus();
     requests.push({name,...data});
     return respond(name,data);
   };
@@ -586,9 +593,11 @@ async function existingRuns(){
   assert.equal(requests.length,1);
   picker.onchange({target:{value:'codex'}});
   assert.match(actions.innerHTML,/生成补丁.*不会自动合入/);
+  chooseAuth('login');
   await start();
   assert.equal(requests.length,2);
-  assert.deepEqual(Object.keys(requests[1]).sort(),['agent','id','name','requestId','rev','rootKey']);
+  assert.equal(requests[1].codexAuth,'login');
+  assert.deepEqual(Object.keys(requests[1]).sort(),['agent','codexAuth','id','name','requestId','rev','rootKey']);
   run(`openTask({state:'review',resumable:true,next:['approve','reject']})`);
   assert.match(actions.innerHTML,/继续复核/);
   run(`openTask({resumable:true,resume_mode:'write',run_blocked:'请核对原命令'})`);
@@ -612,6 +621,7 @@ async function existingRuns(){
   respond=()=>{throw Object.assign(Error('服务返回的原始提示'),{status:409})};
   await start();
   assert.equal(requests[2].agent,'dsh');
+  assert.equal('codexAuth' in requests[2],false);
   assert.deepEqual(requests[2],requests[3]);
   assert.equal(notices.at(-1),'服务返回的原始提示');
   respond=()=>{throw Object.assign(Error('缺少凭据'),{status:400})};
@@ -663,4 +673,87 @@ async function existingRuns(){
   await click('run',4);
   assert.deepEqual(requests.slice(-3).map(x=>[x.name,x.rev]),[['step',3],['run',4],['run',4]]);
 }
-newProject().then(submitFields).then(quickTasks).then(existingRuns).then(()=>console.log('PASS console · new project, workspace agent, prompt, existing task, handover, retry, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));
+async function codexAccess(){
+  const picker={options:[{}]},button={},note={},calls=[];
+  const box={querySelector:q=>q==='select'?picker:button};
+  const hint={closest:()=>({elements:{agent:{value:run('tabAgent')}}})};
+  context.document.querySelectorAll=q=>({'.promptHint':[hint],'.codexAuth':[box],'.authNote':[note]})[q]||[];
+  let auth=()=>authStatus();
+  context.probe=async(name,body)=>{
+    calls.push([name,body]);
+    return auth();
+  };
+  const detect=()=>listeners.click({target:{closest:()=>({dataset:{do:'detectAuth'}})}});
+  const enter=async script=>{run(script);await new Promise(setImmediate)};
+  run("api=probe;enterProject('access');rememberAgent('dsh');setup()");
+  node('setupAgent').value='codex';
+  node('setupAgent').onchange();
+  assert.match(node('accessSteps').innerHTML,/在任务中选择 Codex 后自动检测/);
+  assert.equal(calls.length,0);
+  assert.equal(box.hidden,true);
+  await enter("rememberAgent('codex')");
+  assert.deepEqual(calls,[['codex-auth',undefined]]);
+  assert.equal(box.hidden,false);
+  assert.equal(picker.value,'auto');
+  assert.equal(picker.options[0].textContent,'自动 · Codex 登录');
+  assert.match(run('authControls()'),/自动 · Codex 登录[\s\S]*重新检测 Codex/);
+  run("setup()");
+  assert.match(node('accessSteps').innerHTML,/ChatGPT 登录[\s\S]*自动 · Codex 登录/);
+  assert.equal(calls.length,1);
+  chooseAuth('key');
+  assert.equal(picker.value,'key');
+  assert.match(note.textContent,/API Key.*单独计费/);
+  assert.match(hint.textContent,/API Key.*单独计费/);
+  assert.equal(stored.get('codexAuth:access'),'key');
+  auth=()=>authStatus(true,false);
+  await detect();
+  assert.equal(picker.value,'key');
+  assert.match(note.textContent,/API Key.*不可用.*不会自动切换/);
+  assert.equal(run("authFor('codex').codexAuth"),'key');
+  assert.equal(run("authFor('dsh').codexAuth"),undefined);
+  await enter("enterProject('access')");
+  assert.equal(picker.value,'key');
+  auth=()=>authStatus(false,true);
+  chooseAuth('auto');
+  await detect();
+  assert.equal(picker.options[0].textContent,'自动 · API Key');
+  assert.match(note.textContent,/API Key.*单独计费/);
+  assert.equal(run("authFor('codex').codexAuth"),undefined);
+  chooseAuth('login');
+  assert.match(note.textContent,/Codex 登录.*不可用.*不会自动切换/);
+  assert.equal(run("authFor('codex').codexAuth"),'login');
+  chooseAuth('auto');
+  auth=()=>authStatus(false,false);
+  await detect();
+  assert.equal(picker.options[0].textContent,'自动 · 未就绪');
+  assert.match(note.textContent,/当前未登录，请重新检测/);
+  assert.equal(button.disabled,false);
+  auth=()=>{throw Error('后端暂不可用')};
+  await detect();
+  assert.match(note.textContent,/暂时无法检测/);
+  assert.equal(button.disabled,false);
+  // 切换项目或 Agent 后，旧检查不得覆盖当前选择。
+  let resolve;
+  auth=()=>new Promise(done=>{resolve=done});
+  const pending=detect();
+  assert.equal(button.disabled,true);
+  chooseAuth('key');
+  run("enterProject('another');rememberAgent('dsh')");
+  resolve(authStatus());
+  await pending;
+  assert.equal(box.hidden,true);
+  assert.equal(run('authChoice'),'auto');
+  assert.equal(run('authState'),null);
+  const count=calls.length;
+  await detect();
+  assert.equal(calls.length,count);
+  auth=()=>authStatus();
+  await enter("rememberAgent('codex')");
+  run("openTask({launch_issue:'Codex 隔离执行需要在启动环境中配置 CODEX_API_KEY 或 OPENAI_API_KEY，不读取桌面登录'})");
+  assert.doesNotMatch(node('content').innerHTML,/不读取桌面登录/);
+  assert.match(node('actions').innerHTML,/自动 · Codex 登录/);
+  run("openTask({launch_issue:'请检查 Git 仓库根目录'})");
+  assert.match(node('content').innerHTML,/请检查 Git 仓库根目录/);
+  assert.ok(calls.every(([name,data])=>name==='codex-auth'&&data===undefined));
+}
+newProject().then(submitFields).then(quickTasks).then(existingRuns).then(codexAccess).then(()=>console.log('PASS console · new project, workspace agent, Codex auth, prompt, existing task, handover, retry, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));

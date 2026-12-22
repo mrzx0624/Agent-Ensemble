@@ -180,8 +180,15 @@ main.fresh article{display:flex;flex:1;background:transparent}
 .composer:focus-within{border-color:#a995d1;box-shadow:0 0 0 3px #a085d417,0 8px 20px #35234407}
 .composer textarea,.composer textarea:focus{border:none;box-shadow:none;padding:2px 4px;margin-bottom:13px;min-height:94px;max-height:40vh;line-height:1.7;font-size:15px;border-radius:0}
 .composer .group{gap:7px}
-.composer select,#taskAgent{width:auto;max-width:100%;cursor:pointer;padding:6px 8px;border-color:transparent;background:var(--bg);font-size:13px;line-height:20px;height:35px}
-.composer select:focus-visible,#taskAgent:focus-visible{border-color:#a995d1}
+.composer select,#taskAgent,.codexAuth select{width:auto;max-width:100%;cursor:pointer;padding:6px 8px;border-color:transparent;background:var(--bg);font-size:13px;line-height:20px;height:35px}
+.composer select:focus-visible,#taskAgent:focus-visible,.codexAuth select:focus-visible{border-color:#a995d1}
+.codexAuth{display:inline-flex;align-items:center;max-width:100%;gap:2px}
+.codexAuth .icon{width:29px;height:32px;color:var(--sub)}
+.codexAuth .ico{width:15px;height:15px}
+@media(max-width:470px){
+ #actions .group:has(.codexAuth){justify-content:space-between;column-gap:4px}
+ #actions .group:has(.codexAuth) .primary{width:100%}
+}
 .composer .primary{margin-left:auto}
 .composer .primary:disabled{opacity:.56}
 p.promptHint{margin:9px 4px 0;font-size:12px}
@@ -197,6 +204,7 @@ dialog .composer{margin-top:15px}
  .composer{padding:11px}
  .composer .primary{width:100%;margin-top:4px}
  .composer select{flex:1 0 auto;padding-inline:4px}
+ .composer .codexAuth select{flex:1 1 auto;min-width:0}
  .composer textarea{font-size:16px}
  dialog:has(.composer){padding:16px}
 }

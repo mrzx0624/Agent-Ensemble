@@ -64,7 +64,7 @@ python3 agent-ensemble.pyz export 1 > 交接索引.json
 - 创建任务时标记 `high:true`、中途 `flag` 或累计两次退回后启用监督。先停写，再由独立监督会话用 `inspect` 核查范围和恢复条件。独立复核后还须用 `audit` 核验本版证据。进行中父任务升级风险会同步暂停未完成的子任务。
 - 这是本机协作记录。各会话自行申报身份和证据，程序检查分工和顺序，无法验证身份真实性、测试结论或授予权限。只给可信客户端接入，不写密钥和私有对话全文。记录按项目路径保存在 `~/.local/state/agent-ensemble/` 的 SQLite 文件，`AGENT_ENSEMBLE_HOME` 可指定存储目录。仅查看不会建库。
 
-**显式只读咨询**　将问题从标准输入送给 `python3 agent-ensemble.pyz ask codex` 或 `python3 agent-ensemble.pyz ask dsh` 会启动相应 CLI，可能使用账号额度并向模型提供项目上下文。请在干净的 Git 仓库根目录运行。咨询和自主执行都使用临时配置和隔离副本，不读取桌面登录。终端中 Codex 需要 `CODEX_API_KEY` 或 `OPENAI_API_KEY`，DSH 需要 `DEEPSEEK_API_KEY`。使用 [Codex 非交互模式](https://developers.openai.com/codex/noninteractive/) 或 [DSH Headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) 的只读模式，返回原会话 ID 和最终答复。咨询结果不会自动登记、转发或通过验收。此入口已用模拟输出测试，未调用付费模型。
+**显式只读咨询**　将问题从标准输入送给 `python3 agent-ensemble.pyz ask codex` 或 `python3 agent-ensemble.pyz ask dsh` 会启动相应 CLI，可能使用账号额度并向模型提供项目上下文。请在干净的 Git 仓库根目录运行。终端咨询和手动执行使用临时配置和隔离副本。Mac 与 Web 控制台在选中 Codex 时自动检测登录，其次使用已有 API Key，也可手动锁定方式。终端中 Codex 需要 `CODEX_API_KEY` 或 `OPENAI_API_KEY`，DSH 需要 `DEEPSEEK_API_KEY`。使用 [Codex 非交互模式](https://developers.openai.com/codex/noninteractive/) 或 [DSH Headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) 的只读模式，返回原会话 ID 和最终答复。咨询结果不会自动登记、转发或通过验收。此入口已用模拟输出测试，未调用付费模型。
 
 **复现与迁移**　`python3 -B -m unittest discover -s agent_ensemble` 做离线回归。源码下用 `python3 -B agent_ensemble/cli.py pack agent-ensemble.pyz` 打包，目标需不存在。单文件内置 `ui`、`skill`、`guide`，分别向标准输出提供工作台 HTML、技能和本文。旧版用户请重新生成客户端配置并替换旧条目。先用 `doctor` 检查数据库路径。同一项目默认沿用旧库，任务记录和用户配置不随包分发。
 

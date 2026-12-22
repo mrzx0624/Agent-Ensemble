@@ -15,7 +15,7 @@ _BUNDLES = {"codex": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/Cod
 _ERROR = "无法建立项目进程隔离，请检查系统支持和嵌套沙箱权限。已停止，不会以本机完整权限重试"
 
 
-def _mac(root, scratch, exe, write, agent):
+def _mac(root, scratch, exe, write, agent, *, login_file=None):
     # 路径全部通过参数传递，不将用户输入拼进沙箱规则。
     args = [_MAC]
     rules = ["(version 1)", "(deny default)", '(import "dyld-support.sb")', "(allow process-fork sysctl-read)",
@@ -41,6 +41,12 @@ def _mac(root, scratch, exe, write, agent):
         bundle = Path(_BUNDLES[agent])
         if exe.is_relative_to(bundle):
             grant(bundle, execute=True)
+        if agent == "codex":
+            rules.append('(allow file-read-metadata (literal "/etc"))')
+        if login_file is not None:
+            # login status 仅看指定凭据，不能联网、改写登录或读取其他个人配置。
+            grant(login_file, tree=False)
+            return [*args, "-p", "\n".join(rules)]
         # 仅联网的原生客户端需要 TLS 与系统 DNS。验证、外部程序均不放行网络。
         rules.extend(['(allow network-outbound (remote tcp "*:443"))',
                       '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")'
@@ -68,6 +74,17 @@ def _linux(root, scratch, exe, write, agent):
     return args
 
 
+def isolated_env(scratch, path, agent):
+    temp = scratch
+    if agent == "codex":
+        temp = scratch / "tmp"
+        temp.mkdir(mode=0o700)
+    return dict(HOME=str(scratch), TMPDIR=str(temp), PATH=path, LANG="en_US.UTF-8",
+                PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", GIT_OPTIONAL_LOCKS="0",
+                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                AGENT_ENSEMBLE_ASK_ACTIVE="1", WANLAI_ASK_ACTIVE="1")
+
+
 def scoped_command(argv, cwd, tmp, *, write=False, agent=None):
     """仅允许当前副本、私有临时目录、受信任程序与必要运行时。"""
     root, scratch = Path(cwd).resolve(strict=True), Path(tmp).resolve(strict=True)
@@ -88,15 +105,7 @@ def scoped_command(argv, cwd, tmp, *, write=False, agent=None):
     if agent is None and exe != Path(sys.executable).resolve() and not any(
             exe.is_relative_to(base) for base in (root, *path.split(":"))):
         raise ValueError("验证程序超出项目和系统运行时范围")
-    # Codex 不在 TMPDIR 下初始化内部工具。两者都限制到同一私有目录。
-    temp = scratch
-    if agent == "codex":
-        temp = scratch / "tmp"
-        temp.mkdir(mode=0o700)
-    env = dict(HOME=str(scratch), TMPDIR=str(temp), PATH=path, LANG="en_US.UTF-8",
-               PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", GIT_OPTIONAL_LOCKS="0",
-               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-               AGENT_ENSEMBLE_ASK_ACTIVE="1", WANLAI_ASK_ACTIVE="1")
+    env = isolated_env(scratch, path, agent)
     prefix = build(root, scratch, exe, write, agent)
     if build is _linux:
         for key, value in env.items():

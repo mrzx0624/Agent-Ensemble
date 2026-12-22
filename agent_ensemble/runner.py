@@ -477,6 +477,7 @@ class Run:
                 prompt = ("普通目录只读分析。副本仅含筛选后的源码和说明，可能为空。请明确区分可核实的事实与建议，"
                           "说明缺少的依据，不要假定能看到正在运行的客户端或其他目录。\n"+prompt)
             result = adapters.run_agent(agent, path, RULES+"\n"+prompt, self.a.timeout, write=write, cancel=self.stop,
+                                        auth=getattr(self.a, "codex_auth", None) if agent == "codex" else None,
                                         sources=getattr(self.a, "sources", (self.ws.project,)),
                                         executor=self.a.executor if agent == "external" else None, role=role,
                                         on_alert=lambda text: self.alerts.put(f"{role} · {agent} · {text}"),
@@ -1046,7 +1047,8 @@ def project_lock(project, key, write):
         os.close(fd)
 
 
-def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=False, rev=1, resume=False, launch=None):
+def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=False, rev=1, resume=False, launch=None,
+               codex_auth=None):
     """只运行服务端确定的内置流程，不接受网页提供的命令或程序路径。"""
     parser = argparse.ArgumentParser()
     options(parser)
@@ -1062,6 +1064,7 @@ def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=F
     args.plain = plain
     args.expected_rev = rev
     args.launch = launch
+    args.codex_auth = codex_auth
     return run(args, project, board, stop=stop)
 
 

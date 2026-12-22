@@ -16,29 +16,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 
+import codex_auth
 from workflow import (TOOL_PREFIX, display_events, execution_goal, infer_route, prompt_plan, prompt_risk,
                       read, require, summary, validate, visible_tasks)
 from progress import PROMPT_VERIFY, resume_info
 from projects import root_key
 from workspace import baseline, plain_directory
 
-PROMPT_CAPABILITY = "direct-run"
+PROMPT_CAPABILITY = "codex-auth"
 
 
-def diagnostics(project, store, agents, *, allow_plain=True):
-    """按需检查当前进程的环境，不启动客户端，不回传路径、密钥或登录信息。"""
+def diagnostics(project, store, agents, *, allow_plain=True, auth=None):
+    """只检测所选客户端，不回传路径、密钥或账号信息。"""
     problem = baseline(project, store, allow_plain=allow_plain)
-    codex, dsh = bool(agents.get("codex")), bool(agents.get("dsh"))
-    codex_key = "codex" in agents and bool(os.environ.get("CODEX_API_KEY") or os.environ.get("OPENAI_API_KEY"))
+    if auth is None and "codex" in agents:
+        auth = codex_auth.detect(project, agents["codex"])
+    dsh = bool(agents.get("dsh"))
     key = "dsh" in agents and bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
     checks = [
         dict(id="project", label="项目基线", ok=problem is None,
              message=problem or ("普通目录可在控制台只读分析，生成补丁需要干净的 Git 仓库和提交"
                                  if plain_directory(project) else "Git 根目录干净，未发现受限文件")),
-        dict(id="codex", label="Codex", ok=codex and codex_key,
-             message="未找到 Codex，请检查安装位置或 PATH" if not codex else
-                     "Codex 隔离执行需要在启动环境中配置 CODEX_API_KEY 或 OPENAI_API_KEY，不读取桌面登录" if not codex_key else
-                     "已找到客户端和环境变量，密钥有效性未验证"),
+        dict(id="codex", label="Codex", ok=bool(auth and auth.selected), message=auth.message if auth else ""),
         dict(id="dsh", label="DSH", ok=dsh and key,
              message="未找到 DSH，请检查安装位置或 PATH" if not dsh else
                      "DSH 隔离执行需要在启动环境中设置 DEEPSEEK_API_KEY" if not key else
@@ -176,8 +175,11 @@ class ConsoleHTTP(ThreadingHTTPServer):
 
     def task(self, ident):
         task = _snapshot(self.board, ident)
-        if ident in self.jobs:
+        job = self.jobs.get(ident)
+        if job:
             task["running"] = True
+            if job[3]:
+                task["codexAuth"] = job[3]
         # 只预览本人手动停写后的选择。派发时仍须核对实际的 ready 状态及最新版本。
         owner = task["owner"]
         manual = task["state"] == "active" and owner and owner[0] == "local" and not owner[1].startswith("run-")
@@ -189,28 +191,34 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 task["run_blocked"] = str(exc)
         return task
 
-    def _preflight(self, agent, write, automatic):
+    def _preflight(self, agent, write, automatic, preference):
         import adapters
         from scheduler import LIMIT
         require(len(self.jobs) < LIMIT and not (self.jobs and (write or any(j[2] for j in self.jobs.values()))),
                 "当前目录的执行名额已满或有补丁在处理，请稍后重试")
         plain = automatic and plain_directory(self.project)
-        checks = diagnostics(self.project, self.board.path, adapters.doctor(agent),
-                             allow_plain=plain and not write)["checks"]
+        agents = adapters.doctor(agent)
+        auth = codex_auth.detect(self.project, agents[agent], preference) if agent == "codex" else None
+        checks = diagnostics(self.project, self.board.path, agents, auth=auth, allow_plain=plain and not write)["checks"]
         for check in checks:
             if check["ok"]:
                 continue
             if plain and write and check["id"] == "project":
-                return plain, "任务已保存，尚未执行。生成补丁需要有提交且无待提交改动的 Git 仓库根目录。"
+                return plain, "任务已保存，尚未执行。生成补丁需要有提交且无待提交改动的 Git 仓库根目录。", None
             if automatic and check["id"] == agent:
-                return plain, "任务已保存，尚未执行。"+check["message"]+"。请完成配置后重启服务，再从此任务开始或继续。"
+                retry = "。处理后可直接从此任务开始或继续。" if auth else "。请完成配置后重启服务，再从此任务开始或继续。"
+                return plain, "任务已保存，尚未执行。"+check["message"]+retry, None
             raise ValueError(check["message"])
-        return plain, None
+        return plain, None, auth
 
     def prompt(self, data, *, existing=False):
         """新需求与已有任务共用派发锁、回执、并发限制和停服清理。"""
         required = {"rootKey", "agent", "requestId"} | ({"id", "rev"} if existing else {"prompt", "ref"})
         optional = {"calls"} if existing else {"calls", "mode", "high"}
+        if data.get("agent") == "codex":
+            optional.add("codexAuth")
+        preference = data.get("codexAuth", "auto")
+        require(preference in ("auto", "login", "key"), "请选择有效的 Codex 认证方式")
         require(required <= data.keys() <= required | optional, "请核对任务参数")
         require(data["rootKey"] == self.root_key, "项目目录已变化，请重新选择")
         request = data["requestId"]
@@ -267,7 +275,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
                     review = level >= 2 or existing and (task["returns"] or task.get("independent"))
                     minimum = 3 if write or level == 3 else 2 if review else 1
                     require(calls >= minimum, f"本次任务至少需要 {minimum} 次调用，请调整调用上限")
-                plain, launch_issue = self._preflight(agent, write, bool(launch))
+                plain, launch_issue, auth = self._preflight(agent, write, bool(launch), preference)
             require(not self.stopping.is_set(), "服务正在停止")
             root_key(self.project, self.root_key)
             if existing:
@@ -288,12 +296,15 @@ class ConsoleHTTP(ThreadingHTTPServer):
             elif execute:
                 stop = threading.Event()
                 thread = threading.Thread(target=self._execute, args=(ident, agent, calls, write, stop),
-                                          kwargs=dict(plain=plain, rev=rev, resume=resume, launch=launch), daemon=False)
-                self.jobs[ident] = thread, stop, write
+                                          kwargs=dict(plain=plain, rev=rev, resume=resume, launch=launch,
+                                                      codex_auth=auth), daemon=False)
+                self.jobs[ident] = thread, stop, write, auth.selected if auth else None
                 self.job_epoch += 1
                 try:
                     thread.start()
                     reply["started"] = True
+                    if auth:
+                        reply["codexAuth"] = auth.selected
                 except RuntimeError:
                     self.jobs.pop(ident)
                     self.job_epoch += 1
@@ -324,9 +335,9 @@ class ConsoleHTTP(ThreadingHTTPServer):
     def stop_jobs(self):
         with self.launch_lock:
             jobs = list(self.jobs.values())
-            for _, stop, _ in jobs:
+            for _, stop, _, _ in jobs:
                 stop.set()
-        for thread, _, _ in jobs:
+        for thread, _, _, _ in jobs:
             thread.join()
 
 
@@ -415,6 +426,9 @@ class Request(BaseHTTPRequestHandler):
         if get and path == "/api/benchmark":
             from benchmark import compare
             return self._send(compare(srv.board))
+        if get and path == "/api/codex-auth":
+            import adapters
+            return self._send(codex_auth.detect(srv.project, adapters.doctor("codex")["codex"]).public())
         if get and path in ("/api/doctor", "/api/doctor/codex", "/api/doctor/dsh"):
             import adapters
             selected = path.rsplit("/", 1)[-1] if path != "/api/doctor" else None
@@ -597,7 +611,7 @@ def service(args, project, board, entry, asset):
         if args.cmd == "start" and state.get("root_key") != key:
             raise ValueError("目录已变化或后台版本过旧，请先停止旧服务并重新选择目录")
         if args.cmd == "start" and state.get("prompt") != PROMPT_CAPABILITY:
-            raise ValueError("此项目仍在使用旧后台，暂不支持一键执行已有任务。请在旧客户端点「停止服务」，再用新应用打开同一目录。任务记录会保留。")
+            raise ValueError("此项目仍在使用旧后台，暂不支持自动检测认证方式。请在旧客户端点「停止服务」，再用新应用打开同一目录。任务记录会保留。")
         if args.cmd == "start" and args.port and args.port != state["port"]:
             raise ValueError("项目已在其他端口运行，请先停止")
         return _public(state)

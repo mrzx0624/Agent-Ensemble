@@ -1210,7 +1210,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         case .codex(let plugin):
             alert.messageText = "Codex · " + project.lastPathComponent
             let hint = plugin.binding.available ? "可选装轻量插件，也可直接在任务中选择 Codex。" : "需要插件时，先安装支持插件的 Codex CLI。"
-            alert.informativeText = plugin.doctor.summary + "\n\n" + hint + "\n\n隔离执行需要 CODEX_API_KEY 或 OPENAI_API_KEY，不沿用桌面登录。"
+            alert.informativeText = plugin.doctor.summary + "\n\n" + hint + "\n\n默认优先使用 Codex 登录，其次使用已有 API Key。可在任务中手动切换或重新检测。API Key 可能单独计费。"
             if plugin.binding.available { alert.addButton(withTitle: "设置 Codex 插件…") }
         case .dsh(let checks, _):
             alert.messageText = "DSH · " + project.lastPathComponent

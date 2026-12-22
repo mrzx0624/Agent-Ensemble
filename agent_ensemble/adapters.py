@@ -14,6 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Callable
 
+import codex_auth
 from inference import DSH, EFFORTS, MODEL_ID
 from process_scope import client_command, scoped_command
 
@@ -136,7 +137,7 @@ def external_program(path, project):
     return exe
 
 
-def _executable(agent, project, prompt, timeout, executor=None, sources=()):
+def _executable(agent, project, prompt, timeout, executor=None, sources=(), *, client=None):
     if agent not in ENGINES or not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("请指定受支持的客户端并提供非空咨询内容")
     if not isinstance(project, Path) or not project.is_dir():
@@ -149,7 +150,7 @@ def _executable(agent, project, prompt, timeout, executor=None, sources=()):
         return external_program(executor, project)
     if executor is not None:
         raise ValueError("仅 external 可指定执行器路径")
-    exe = doctor(agent)[agent]
+    exe = client or doctor(agent)[agent]
     if not exe:
         raise ValueError(f"未找到 {agent} 可执行文件")
     path = Path(exe)
@@ -165,28 +166,39 @@ def ask(agent: str, project: Path, prompt: str, timeout: int, *, sources=()) -> 
     return {key: result[key] for key in ("agent", "ref", "text")}
 
 
-def _native_request(agent, project, write, tmp, prompt, role, inference=None):
+def _native_request(agent, project, write, tmp, prompt, role, inference=None, *, auth=None):
     """不接续现有会话，不携带父进程的项目、插件或工具设置。"""
     mode = "workspace-write" if write else "read-only"
     model, effort = ((inference or {}).get(k, "") for k in ("model", "effort"))
-    # 仅手选模型进程获得必要的认证环境变量。临时配置不接触个人登录、会话、插件或其他项目。
+    # 认证来源在本次执行内固定。使用登录时不注入环境密钥。
     env = {}
     if agent == "codex":
         if (project / ".codex/config.toml").exists():
             raise ValueError("自动执行目录含 Codex 项目配置，无法保证工具隔离")
         env["CODEX_HOME"] = tmp
-        key = os.environ.get("CODEX_API_KEY") or os.environ.get("OPENAI_API_KEY")
-        if key:
-            env["CODEX_API_KEY"] = key
+        if auth is not None:
+            if not auth.selected or auth.variable and not os.environ.get(auth.variable, "").strip():
+                raise ValueError("Codex 认证方式不可用，请重新检测")
+            if auth.variable:
+                env["CODEX_API_KEY"] = os.environ[auth.variable].strip()
+        else:
+            key = os.environ.get("CODEX_API_KEY") or os.environ.get("OPENAI_API_KEY")
+            if key:
+                env["CODEX_API_KEY"] = key
+        if auth and auth.client:
+            scope = ["--ephemeral", "--ignore-rules", "--strict-config",
+                     *codex_auth.permissions(auth, Path(tmp).resolve(), write)]
+        else:
+            scope = ["--sandbox", mode, "-c", "sandbox_workspace_write.network_access=false",
+                     "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                     "-c", "sandbox_workspace_write.exclude_slash_tmp=true"]
         args = ["--no-daemon", "--ask-for-approval", "never", "exec", "--json",
-                "--skip-git-repo-check", "--ignore-user-config", "--sandbox", mode,
+                "--skip-git-repo-check", "--ignore-user-config", *scope,
                 "--no-subagents", "--disable", "multi_agent_v2", "--disable", "multi_agent",
                 "--disable", "plugins", "--disable", "apps", "--disable", "hooks",
                 "--disable", "external_agent_memory_import", "-c", 'web_search="disabled"',
-                "-c", "sandbox_workspace_write.network_access=false",
-                "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
-                "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
                 "-c", 'shell_environment_policy.inherit="core"',
+                "-c", 'shell_environment_policy.exclude=["CODEX_API_KEY","OPENAI_API_KEY"]',
                 "-c", 'shell_environment_policy.set.AGENT_ENSEMBLE_ASK_ACTIVE="1"', "-"]
         if model or effort:
             if not MODEL_ID.fullmatch(model) or effort not in EFFORTS:
@@ -367,7 +379,7 @@ def _exchange(proc, data, timeout, cancel, progress=None):
 
 
 def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=False, cancel=None,
-              on_alert=None, stall_seconds=90, executor=None, role="分析", inference=None, sources=()) -> dict:
+              on_alert=None, stall_seconds=90, executor=None, role="分析", inference=None, sources=(), auth=None) -> dict:
     """在独立工作区运行新会话。提醒回调应及时返回，静默阈值设为 0 时只查重复操作。"""
     if os.name != "posix":
         raise ValueError("自动运行需要 POSIX 进程组支持")
@@ -379,12 +391,18 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
         raise ValueError("静默阈值应为非负秒数")
     if cancel is not None and cancel.is_set():
         raise ValueError("会话已取消")
-    exe = _executable(agent, project, prompt, timeout, executor, sources)
+    if auth is not None and agent != "codex":
+        raise ValueError("仅 Codex 支持指定认证方式")
+    exe = _executable(agent, project, prompt, timeout, executor, sources, client=auth.client if auth else None)
     engine = ENGINES[agent]
     try:
         with tempfile.TemporaryDirectory(prefix="ensemble-cli-") as tmp:
-            args, client_env, data = engine.prepare(project, write, tmp, prompt, role, inference)
-            command, env = scoped_command([exe, *args], project, tmp, write=write, agent=agent)
+            opts = {"auth": auth} if auth else {}
+            args, client_env, data = engine.prepare(project, write, tmp, prompt, role, inference, **opts)
+            if auth and auth.client:
+                command, env = codex_auth.native_command(exe, args, project, tmp, write, auth)
+            else:
+                command, env = scoped_command([exe, *args], project, tmp, write=write, agent=agent)
             with client_command(command, env, client_env) as launch, \
                     subprocess.Popen(launch[0], cwd=project, env=launch[1], pass_fds=launch[2], start_new_session=True,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -402,7 +420,7 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
         raise ValueError(f"{agent} 会话进程异常") from exc
     if proc.returncode:
         hint = {
-            "codex": "项目隔离不读取桌面登录，请检查 CODEX_API_KEY 与嵌套沙箱支持",
+            "codex": "请检查当前认证方式、可用额度与项目隔离支持，必要时重新登录 Codex",
             "dsh": "项目隔离不读取桌面登录，请检查 DEEPSEEK_API_KEY 与客户端支持",
             "external": "请检查程序是否独立可运行且遵守只读范围",
         }[agent]

@@ -39,15 +39,82 @@ const link=new URLSearchParams(location.hash.slice(1));
 const nativeAgent=value=>['codex','dsh'].includes(value)?value:'';
 let token=link.get('token'),signer='local',tabAgent='',draft=null,pendingPrompt=null,launchNotice=null;
 const pendingRuns=new Map();
+const authNames={login:'Codex 登录',key:'API Key'};
+const authReceipt=result=>authNames[result.codexAuth]?' · '+authNames[result.codexAuth]:'';
+let authChoice='auto',authState=null,authSeq=0;
+const authMode=value=>value==='login'||value==='key'?value:'auto';
+const authFor=agent=>agent==='codex'&&authChoice!=='auto'?{codexAuth:authChoice}:{};
+function autoAuthLabel(){
+  return '自动 · '+(!authState?'检测中':authState.failed?'待检测':authNames[authState.selected]||'未就绪');
+}
+function authHint(){
+  if(!authState)return authChoice==='key'?'使用 API Key 可能单独计费。':'调用模型可能产生费用。';
+  if(authState.failed)return '暂时无法检测，请重试。使用 API Key 可能单独计费。';
+  if(authChoice!=='auto'&&!authState[authChoice])
+    return `已指定「${authNames[authChoice]}」，当前不可用，不会自动切换。请重新检测或手动切换。`;
+  const active=authChoice==='auto'?authState.selected:authChoice;
+  if(!active)return authState.message||'未检测到 Codex 登录或已有 API Key，请登录 Codex 后重新检测。';
+  return active==='key'?'使用 API Key 可能单独计费。':'调用模型可能产生费用。';
+}
+function authControls(){
+  return `<span class="codexAuth"${tabAgent==='codex'?'':' hidden'}>
+    <select aria-label="Codex 认证方式" data-auth autocomplete="off">
+      <option value="auto"${authChoice==='auto'?' selected':''}>${autoAuthLabel()}</option>
+      <option value="login"${authChoice==='login'?' selected':''}>Codex 登录</option>
+      <option value="key"${authChoice==='key'?' selected':''}>API Key</option>
+    </select>
+    ${iconBtn('detectAuth','重新检测 Codex 认证方式','refresh',authState?'':'disabled')}
+  </span>`;
+}
+function updateAuthViews(){
+  document.querySelectorAll('.codexAuth').forEach(box=>{
+    box.hidden=tabAgent!=='codex';
+    const picker=box.querySelector('select');
+    picker.options[0].textContent=autoAuthLabel();
+    picker.value=authChoice;
+    picker.disabled=!!pendingPrompt?.busy;
+    box.querySelector('button').disabled=!authState||picker.disabled;
+  });
+  document.querySelectorAll('.authNote').forEach(note=>note.textContent=authHint());
+  document.querySelectorAll('.promptHint').forEach(hint=>updatePromptHint(hint,hint.closest('form').elements.agent.value));
+}
+async function detectAuth(){
+  if(tabAgent!=='codex'||!instance)return;
+  const seq=++authSeq;
+  authState=null;
+  updateAuthViews();
+  try{
+    const {login,key,selected,message}=await api('codex-auth');
+    if(seq!==authSeq)return;
+    // 页面只保留可用状态及说明。实际派发时由后台重新检查。
+    authState={login:login===true,key:key===true,selected:selected==='login'||selected==='key'?selected:null,
+      message:typeof message==='string'?message:''};
+  }catch(err){
+    if(seq!==authSeq)return;
+    if(err.status===401)return locked();
+    authState={failed:true};
+  }
+  updateAuthViews();
+}
+document.addEventListener('change',e=>{
+  if(!e.target.matches('select[data-auth]')||tabAgent!=='codex'||pendingPrompt?.busy)return;
+  authChoice=authMode(e.target.value);
+  try{sessionStorage.setItem('codexAuth:'+instance,authChoice)}catch{}
+  updateAuthViews();
+});
 let linkedAgent=link.has('token')?(token&&link.getAll('agent').length===1?nativeAgent(link.get('agent')):''):null;
 function rememberAgent(agent,persist=true){
   tabAgent=nativeAgent(agent);
   if(persist)try{sessionStorage.setItem('agent:'+instance,tabAgent)}catch{}
   // 原生状态栏只接收当前任务入口的选择，不传项目或连接信息。
   try{globalThis.webkit?.messageHandlers?.selectedAgent?.postMessage(tabAgent)}catch{}
+  if(tabAgent==='codex')detectAuth();
+  else{authSeq++;authState=null;updateAuthViews()}
 }
 function enterProject(id){
   instance=id;
+  authChoice='auto';
+  try{authChoice=authMode(sessionStorage.getItem('codexAuth:'+id))}catch{}
   pendingRuns.clear();
   draft=pendingPrompt=launchNotice=null;
   if(linkedAgent!==null){
@@ -437,16 +504,18 @@ function draw(t){
   const detail=$('content');
   const split=t.state==='active'&&!runBusy(t)&&(mine(t.lead)||mine(t.owner));
   const issue=!runBusy(t)&&t.rev===1&&(t.launch_issue||(launchNotice?.id===t.id&&launchNotice.state===t.state&&launchNotice.reason));
+  const oldLoginIssue=/不(?:读取|沿用)桌面登录|未检测到可用的 Codex 登录|指定的 (?:Codex 登录|API Key) 不可用/.test(issue)&&!/DSH|DEEPSEEK/i.test(issue);
   detail.innerHTML=`<div class="details">
    ${button('back','任务列表','link','back','id="mobileBack"')}
    <div class="between">
     <div class="overline">${parent?button('parent','父任务 #'+parent.id,'link','branch'):''}#${t.id}
     <span class="tag" title="${esc(t.route_reason||levelHints[t.level])}">${levelBadge(t.level)}</span>${badge(t)}
+    ${t.running?esc(authReceipt(t)):''}
     ${t.high?'<span class="tag blocked">高影响</span>':''}${t.returns?'<span class="tag warning">退回 '+t.returns+' 次</span>':''}</div>
     <div class="row">${iconBtn('handoff','复制交接','copy')+iconBtn('export','导出会话索引','download')}</div>
    </div>
    <h1 class="title">${esc(t.title)}</h1>
-   ${issue?`<p class="warning body" role="status">${esc(issue)}</p>`:''}
+   ${issue&&!oldLoginIssue?`<p class="warning body" role="status">${esc(issue)}</p>`:''}
    ${t.prompt?`<details class="originalPrompt"><summary>原始需求</summary><p class="body">${esc(t.prompt)}</p></details>`:''}
    ${t.deliverable?`<h3>预期交付</h3><p class="body">${esc(t.deliverable)}</p>`:''}
    ${t.prompt||t.deliverable?'<h3>验收条件</h3>':''}
@@ -550,6 +619,7 @@ function locked(){
   connected=false;loaded=false;tasks=[];current=null;selected=null;
   requestSeq++;entryPath='';storeDir='';project='';instance='';rootKey='';plainDirectory=false;
   tabAgent='';draft=pendingPrompt=launchNotice=null;pendingRuns.clear();
+  authSeq++;authState=null;authChoice='auto';
   $('main').classList.remove('selected','fresh');$('search').disabled=true;
   $('new').hidden=false;$('projectName').textContent='实时控制台';$('project').title='项目与接入';$('mobileProject').textContent='';
   connection('lost','需要链接');$('new').disabled=$('insights').disabled=true;
@@ -700,8 +770,11 @@ function setup(){
     const check=`<h3>打开已有项目</h3><p>在 Mac 客户端点「打开 Agent 项目」，或在终端运行下方命令。先按编号区分同名项目，再选工作目录。当前网页只连接已选目录。</p>
       ${snippet('projectsCmd',base?commandBase('installed')+' projects --agent '+choice+' --open':'')}
       <div class="between"><h3>本机环境</h3>${button('diagnose','检查所选 Agent','link','refresh')}</div>
-      <p>检查后台环境和项目基线，不调用模型。密钥请在启动后台时配置，勿填入任务。</p><div id="diagnostics" class="previewList" role="status"></div>`;
-    $('accessSteps').innerHTML=choice==='codex'?`<h3>Codex 原生插件</h3><p>解压插件包，进入含 install.py 的目录。核对绑定项目后运行，在新会话中启用插件。</p>
+      <p>检查后台环境和项目基线，不调用模型。${choice==='dsh'?'DSH 密钥请在启动后台时配置，勿填入任务。':''}</p><div id="diagnostics" class="previewList" role="status"></div>`;
+    $('accessSteps').innerHTML=choice==='codex'?`<h3>Codex 认证方式</h3>
+      <p>自动模式优先使用 Codex 的 ChatGPT 登录，其次使用已有 API Key。手动指定后，本项目窗口只用所选方式。每次执行前会重新检查。</p>
+      ${tabAgent==='codex'?authControls()+`<p class="authNote" role="status">${esc(authHint())}</p>`:'<p>在任务中选择 Codex 后自动检测。</p>'}
+      <h3>Codex 原生插件</h3><p>解压插件包，进入含 install.py 的目录。核对绑定项目后运行，在新会话中启用插件。</p>
       ${snippet('pluginCmd',base?pythonCommand()+'install.py install --project '+shellQuote(project):'')}${check}`:
       choice==='dsh'?`<h3>DSH</h3><p>生成本项目的 MCP 配置，再按客户端说明启用。生成配置不会修改设置。</p>
       ${snippet('dshCmd',base+' config dsh')}${check}`:
@@ -729,7 +802,8 @@ function help(){
   popup('使用指南',`${loaded?'<p>点项目名称或「项目与接入」检查环境、复制配置命令或调整本页偏好。</p>'+button('setup','项目与接入','link','plug'):'<p>打开本机服务返回的完整私有链接。</p>'}
     <h3>发起任务</h3><p>写下需求，点「开始执行」或按 ⌘ / Ctrl + Enter。系统会自动规划任务，打开详情即可查看预期交付和验收条件。Codex 或 DSH 工作空间会沿用对应的 Agent。手选目录时首次需选择 Agent。</p>
     <p>普通目录也可以发起只读分析，隔离副本仅包含筛选后的源码和说明。生成补丁需选中有提交、无未提交改动的 Git 仓库根目录。</p>
-    <p>Codex 在隔离副本中生成补丁，检查差异并独立复核，由你决定是否合入。DSH 仅支持只读分析。高影响任务需先经独立监督。缺少客户端、密钥或补丁所需的 Git 仓库时，任务会保留，详情中可查看原因。</p>
+    <p>选中 Codex 后会自动检测，优先使用 Codex 的 ChatGPT 登录，其次使用已有 API Key。可在 Agent 旁手动指定，未就绪时不会切换。更新登录状态后点刷新图标重新检测。</p>
+    <p>Codex 在隔离副本中生成补丁，检查差异并独立复核，由你决定是否合入。DSH 仅支持只读分析。高影响任务需先经独立监督。客户端、认证或 Git 仓库未就绪时，任务会保留，详情中可查看原因。</p>
     <p>只想了解原因，可写「只分析，不要修改」。只想保存需求，在开头写「仅登记」，不会调用模型。</p>
     ${loaded?`<p>需要自定义程序或手填验收条件时，可使用${button('manual','高级登记','link')}。</p>`:''}
     <h3>待办与追溯</h3><p>点铃铛查看异常、复核与验收。点击待办直达对应记录。点「协作脉络」按实际事件查看上下游、时间线和复核证据。已验收的整组任务可以归档，在待办中恢复。</p>
@@ -742,7 +816,7 @@ function help(){
     <h3>如何自动分工</h3><p>根据任务名称、验收条件和前置依赖判断。规划发现更多依赖时会增加复核。</p>${levels.map((name,i)=>`<p><strong>${name}</strong>　${levelHints[i]}。</p>`).join('')}
     <h3>模型与推理强度</h3><p>「当前分工」显示预估配置。展开交接记录中的模型请求，可核对调整原因、客户端回报和本次用量。未回报的配置只能确认请求值。</p>
     <h3>交接与复核</h3><p>点任务右上角「复制交接」，把指令发给负责的会话。通过 MCP 提交的进度会实时显示。高影响或累计退回两次会触发独立监督。</p>
-    <h3>本机连接</h3><p>控制台链接含临时凭据，请勿转发。调用模型可能产生费用。后台进程需配置对应的 API 密钥，请勿将密钥写入任务。关闭页面后后台继续运行。</p>`);
+    <h3>本机连接</h3><p>控制台链接含临时凭据，请勿转发。使用 API Key 可能单独计费。请勿将密钥写入任务。关闭页面后后台继续运行。</p>`);
 }
 function scopeLabel(kind){
   const parts=/^(read|write)-([0-3])(-strict)?$/.exec(kind);
@@ -855,13 +929,14 @@ function runBar(t){
   const scope=!agent?(!allowsAgent(t,'dsh')?'此任务需选择 Codex。':'请选择执行任务的 Agent。'):
     mode==='patch'?(plainDirectory?'生成补丁需有提交且干净的 Git 仓库。':'在隔离副本中生成补丁，不会自动合入。'):
     plainDirectory?'只读分析筛选后的源码和说明。':mode==='read'?'只读分析隔离副本。':'在隔离副本中分析或生成补丁。';
-  const budget=t.resumable?'沿用原预算，':preferences.calls?'最多调用 '+Number(preferences.calls)+' 次，':'';
+  const budget=t.resumable?'沿用原预算。':preferences.calls?'最多调用 '+Number(preferences.calls)+' 次。':'';
   const label=transfer?'交给 Agent':t.state==='review'?'继续复核':t.resumable?'继续执行':'开始执行';
   const options=['codex','dsh'].map(a=>`<option value="${a}"${a===agent?' selected':''}${allowsAgent(t,a)?'':' disabled'}>${a==='codex'?'Codex':'DSH · 只读'}</option>`).join('');
   footer.innerHTML=`<div class="between">
-    <span class="runScope" id="runScope" aria-live="polite">${scope}${budget}调用模型可能产生费用。</span>
+    <span class="runScope" id="runScope" aria-live="polite">${scope}${budget}${agent==='codex'?`<span class="authNote">${esc(authHint())}</span>`:'调用模型可能产生费用。'}</span>
     <div class="group"><select id="taskAgent" aria-label="执行 Agent" autocomplete="off">
       <option value="" disabled${agent?'':' selected'}>请选择 Agent</option>${options}</select>
+      ${agent==='codex'?authControls():''}
       ${button(transfer?'transfer':'run',label,'primary','play',`data-id="${t.id}" data-rev="${t.rev}" aria-describedby="runScope" ${agent?'':'disabled'}`)}
     </div></div>`;
   $('taskAgent').onchange=e=>{
@@ -887,7 +962,7 @@ async function startRun(id,rev,transfer=false){
   const t=current,session=instance,key=rootKey,agent=tabAgent;
   if(t?.id!==id||selected!==id||t.rev!==rev||!(transfer?canTransfer(t):canRun(t))||!allowsAgent(t,agent))return;
   if(!loaded||!/^[0-9a-f]{24}$/.test(key))return toast('目录或连接已变化，请核对项目后重新打开。');
-  const previous=pendingRuns.get(id),attempt={busy:true},calls=preferences.calls;
+  const previous=pendingRuns.get(id),attempt={busy:true},calls=preferences.calls,auth=authFor(agent);
   pendingRuns.set(id,attempt);
   draw(t);
   const valid=()=>session===instance&&key===rootKey&&pendingRuns.get(id)===attempt;
@@ -900,14 +975,15 @@ async function startRun(id,rev,transfer=false){
         throw Error('未确认停写后的任务状态，请核对最新记录。');
       rev=released.rev;
     }
-    const data={id,rev,rootKey:key,agent};
+    const data={id,rev,rootKey:key,agent,...auth};
     if(!t.resumable&&calls)data.calls=Number(calls);
     attempt.body=JSON.stringify(data);
-    // 网络中断时，只对同一任务、版本、Agent 和调用上限复用请求编号。
+    // 网络中断时，只对相同的任务、版本和执行配置复用请求编号。
     attempt.id=previous?.body===attempt.body?previous.id:requestId();
     const result=await api('run',{...data,requestId:attempt.id});
     if(!valid())return;
     if(result.id!==id||result.started!==true)throw Error(result.reason||'尚未确认是否启动，请查看最新记录。');
+    if(result.codexAuth)toast('已发起任务 #'+result.id+authReceipt(result));
     if(current?.id===id&&current.rev<=rev)current.running=true;
     if(launchNotice?.id===id)launchNotice=null;
   }catch(err){
@@ -1015,7 +1091,7 @@ function runDialog(chosen=tabAgent){
     <label>终端命令<textarea class="helpCode" readonly id="runPreview" rows="4" spellcheck="false"></textarea></label>
     <p>在 macOS 或 Linux 终端中运行。请核对项目路径，确保它是 Git 仓库根目录，且没有未提交的改动。</p>
     <p>仅授权当前目录的隔离副本。隔离不可用时停止。结果保存在本机应用数据目录。</p>
-    <p>调用模型可能产生费用。终端须提供 Codex 或 DSH 所需的 API 密钥，不沿用桌面登录。请勿在此粘贴密钥。</p>`,'复制命令',async data=>{
+    <p>终端命令使用独立的执行环境，不沿用本页的认证选择。请在终端配置所需的 API 密钥，勿在此粘贴。调用模型可能产生费用。</p>`,'复制命令',async data=>{
       if(current?.id!==t.id||current.rev!==t.rev||project!==path||!canUseTerminal(current)||!sameRun(current,t))throw Error('任务已更新，请关闭窗口并核对最新记录。');
       await copy(runCommand(t,path,data));
     });
@@ -1089,6 +1165,7 @@ function promptFields(){
       <select aria-label="执行 Agent" name="agent" autocomplete="off">
         <option value="" disabled>选择 Agent</option><option value="codex">Codex</option><option value="dsh">DSH</option>
       </select>
+      ${authControls()}
       <button class="primary" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter" disabled>开始执行</button>
     </div>
   </div>
@@ -1103,7 +1180,7 @@ function promptDialog(){
 function updatePromptHint(hint,selected){
   const scope=plainDirectory?'普通目录仅在隔离副本中只读分析筛选后的源码和说明。生成补丁需有提交且干净的 Git 仓库。':
     selected==='dsh'?'DSH 只读分析隔离副本。':selected?'在隔离副本中分析或生成补丁，不会自动合入。':'';
-  const text=(selected?'':'请选择执行任务的 Agent。')+scope+'调用模型可能产生费用，请勿输入密钥。';
+  const text=(selected?'':'请选择执行任务的 Agent。')+scope+(selected==='codex'?authHint():'调用模型可能产生费用。')+'请勿输入密钥。';
   if(hint.textContent!==text)hint.textContent=text;
 }
 function bindPrompt(form){
@@ -1144,21 +1221,21 @@ function bindPrompt(form){
     if(!loaded||key!==rootKey||session!==instance||!/^[0-9a-f]{24}$/.test(key)){
       error.textContent='目录或连接已变化，请核对项目后重新打开。';return;
     }
-    const data={prompt:prompt.value.trim(),agent:nativeAgent(agent.value),rootKey:key,ref:signer,mode:'auto'};
+    const data={prompt:prompt.value.trim(),agent:nativeAgent(agent.value),rootKey:key,ref:signer,mode:'auto',...authFor(agent.value)};
     if(!data.prompt||data.prompt.length>4000||!data.agent)return;
     if(preferences.calls)data.calls=Number(preferences.calls);
     // 网络中断时无法确认服务是否已收到请求。相同内容沿用原编号，避免重复执行。
     const body=JSON.stringify(data);
     if(pendingPrompt?.body!==body)pendingPrompt={body,id:requestId()};
     pendingPrompt.busy=true;
-    preview();error.textContent='';
+    preview();updateAuthViews();error.textContent='';
     let result;
     try{
       result=await api('prompt',{...data,requestId:pendingPrompt.id});
     }catch(err){
       if(session!==instance)return;
       pendingPrompt.busy=false;
-      preview();
+      preview();updateAuthViews();
       const msg=err.status?err.message:'尚未确认是否发起成功。请检查连接，保留原内容重试。';
       error.textContent=msg;
       if(!form.isConnected)toast(msg);
@@ -1166,13 +1243,14 @@ function bindPrompt(form){
     }
     if(session!==instance)return;
     pendingPrompt=draft=null;
+    updateAuthViews();
     if(data.agent!==tabAgent)rememberAgent(data.agent);
     if(modal.contains(form))modal.close();
     launchNotice=result.reason?result:null;
     $('search').value='';filter='all';
     await sync(result.id);
     if(current?.id!==result.id||!current.launch_issue)
-      toast(result.reason||(result.started?'已发起任务 #':'已登记任务 #')+result.id);
+      toast(result.reason||(result.started?'已发起任务 #':'已登记任务 #')+result.id+authReceipt(result));
   };
   preview();
 }
@@ -1364,6 +1442,7 @@ document.addEventListener('click',async e=>{
       case 'setup':setup();break;
       case 'newProject':newProjectDialog();break;
       case 'diagnose':await diagnose();break;
+      case 'detectAuth':await detectAuth();break;
       case 'copyCode':{
         const part=$(d.code);
         try{await navigator.clipboard.writeText(part.textContent);$('error').textContent='';b.innerHTML=icon('check');b.setAttribute('aria-label','已复制')}
