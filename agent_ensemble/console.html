@@ -160,6 +160,10 @@ textarea{resize:vertical;min-height:86px}
 #actions .small{line-height:1.5;overflow-wrap:anywhere}
 #actions .between{gap:12px;flex-wrap:wrap;max-width:980px;margin:auto}
 #actions .group{margin-left:auto}
+.runScope{flex:1 1 170px;font-size:12px;line-height:1.6;color:var(--sub);overflow-wrap:anywhere}
+.advanced{font-size:13px;margin:-8px 0 22px;color:var(--sub)}
+.advanced summary{width:fit-content;cursor:pointer}
+.advanced .group{margin-top:8px;gap:14px}
 .blank{display:flex;flex-direction:column;justify-content:center;align-items:center;min-height:100%;text-align:center;gap:15px;max-width:500px;margin:auto}
 .blank h1{font-size:23px}
 .blank p{line-height:1.85;max-width:370px}
@@ -176,8 +180,8 @@ main.fresh article{display:flex;flex:1;background:transparent}
 .composer:focus-within{border-color:#a995d1;box-shadow:0 0 0 3px #a085d417,0 8px 20px #35234407}
 .composer textarea,.composer textarea:focus{border:none;box-shadow:none;padding:2px 4px;margin-bottom:13px;min-height:94px;max-height:40vh;line-height:1.7;font-size:15px;border-radius:0}
 .composer .group{gap:7px}
-.composer select{width:auto;max-width:100%;cursor:pointer;padding:6px 8px;border-color:transparent;background:var(--bg);font-size:13px;line-height:20px;height:35px}
-.composer select:focus-visible{border-color:#a995d1}
+.composer select,#taskAgent{width:auto;max-width:100%;cursor:pointer;padding:6px 8px;border-color:transparent;background:var(--bg);font-size:13px;line-height:20px;height:35px}
+.composer select:focus-visible,#taskAgent:focus-visible{border-color:#a995d1}
 .composer .primary{margin-left:auto}
 .composer .primary:disabled{opacity:.56}
 p.promptHint{margin:9px 4px 0;font-size:12px}

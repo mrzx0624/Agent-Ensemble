@@ -90,6 +90,28 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(prompt_plan("修改标题", "codex", high=True)[0], "hold")
         self.assertEqual(prompt_plan("仅登记，删除生产数据", "codex")[0], "hold")
         self.assertEqual(prompt_plan("修改标题", "")[0], "save")
+        self.assertEqual(prompt_plan("预测流量后，更新 README", "codex")[0], "patch")
+        self.assertEqual(prompt_plan("实现需求预测功能", "codex")[0], "patch")
+
+    def test_direct_run_never_accepts_a_verifier_or_broadens_read_only(self):
+        from progress import PROMPT_VERIFY
+        from service import _run_options
+        base = self.detail(self.create())
+        def options(**fields):
+            return {k:v[0] for k,v in _run_options(dict(base, **fields)).items()}
+        read = dict(codex="read",dsh="read")
+        self.assertEqual(options(title="检查结果",check="修复方式有依据"),read)
+        self.assertEqual(options(title="修复文案",check="只分析，不改动文件"),read)
+        self.assertEqual(options(title="修改 sample",level=0),read)
+        for title in ("修复文案，先别执行，等我确认","部署到生产环境","仅登记"):
+            with self.assertRaises(ValueError):
+                options(title=title)
+        self.assertEqual(options(state="review",resumable=True,resume_mode="read",resume_tokens=500),dict(codex="read"))
+        write = dict(resumable=True,resume_mode="write",state="review",title="修改 sample")
+        self.assertEqual(options(**write,resume_verify=PROMPT_VERIFY),dict(codex="patch"))
+        for command in (None, "git status"):
+            with self.assertRaises(ValueError):
+                options(**write,resume_verify=command)
 
     def test_simple_and_branch(self):
         self.create(level=0)

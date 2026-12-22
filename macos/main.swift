@@ -103,7 +103,7 @@ struct ProjectCatalog: Decodable {
         let id: Int
         let title, state: String
         var stateName: String {
-            ["hold":"待监督", "ready":"待领取", "active":"进行中", "stopping":"停写中",
+            ["hold":"待监督", "ready":"待执行", "active":"进行中", "stopping":"停写中",
              "review":"待复核", "audit":"待核验", "accept":"待验收", "done":"已完成"][state] ?? state
         }
     }
@@ -1218,7 +1218,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
             alert.addButton(withTitle: "复制 MCP 配置")
         case .external:
             alert.messageText = "自定义程序 · 只读"
-            alert.informativeText = "在任务中点「自主执行」，选择「自定义程序」，填写项目外可信执行器的绝对路径。\n\n程序只能在所选目录的隔离副本中运行。核对命令后再到终端执行。"
+            alert.informativeText = "Codex 和 DSH 可在任务中直接开始执行。\n\n使用自定义程序时，展开「高级操作」，点「生成终端命令」，选择「自定义程序」并填写项目外可信程序的绝对路径。程序仅能读取隔离副本。"
         }
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self, !self.busy, self.project == project, response == .alertSecondButtonReturn else { return }

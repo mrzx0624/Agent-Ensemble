@@ -19,8 +19,9 @@ function node(id){
     querySelector:()=>form,insertAdjacentHTML(where,str){this.innerHTML+=str}});
   return nodes.get(id);
 }
+const listeners={};
 const context = vm.createContext({
-  document:{getElementById:node,querySelectorAll:()=>[],addEventListener:noop},
+  document:{getElementById:node,querySelectorAll:()=>[],addEventListener:(name,fn)=>listeners[name]??=fn},
   navigator:{platform:'MacIntel'},location:{hash:''},URLSearchParams,TextEncoder,clearTimeout,matchMedia:()=>({addEventListener:noop}),
   FormData:class {constructor({elements}){
     return Object.entries(elements).filter(([,el])=>!el.disabled&&el.checked!==false).map(([k,v])=>[k,v.value]);
@@ -251,7 +252,8 @@ assert.doesNotMatch(picker,/其他组|接口<API>/);
 assert.equal(run('dependencyPicker(null)'),'');
 run(`current.waiting_for=[];current.inputs=[{id:4,delivery:8,title:"接口<API>",artifact:"v<3>"}];draw(current)`);
 assert.match(node('content').innerHTML,/v&lt;3&gt;/);
-assert.match(node('actions').innerHTML,/data-step="claim"/);
+assert.doesNotMatch(node('actions').innerHTML,/data-step="claim"|data-do="terminal"/);
+assert.match(node('content').innerHTML,/<details class="advanced"><summary>高级操作<\/summary>[\s\S]*手动领取[\s\S]*生成终端命令/);
 assert.match(node('actions').innerHTML,/data-do="run"/);
 assert.throws(()=>run('runCommand(current,project,{})'),/选择.*Agent/);
 assert.match(run("runCommand(current,project,{agent:'codex'})"),/run 7 --agent codex/);
@@ -381,7 +383,7 @@ async function submitFields(){
     await form.onsubmit({preventDefault:noop});
   };
   run(`modal.open=false;api=async (_,data)=>{capture(data);return {id:8}};sync=async()=>{};toast=()=>{};create(tasks[0])`);
-  assert.doesNotMatch(node('modal').innerHTML,/name="level"/);
+  assert.doesNotMatch(node('modal').innerHTML,/name="level"|name="chosen"|配置执行命令/);
   const createFields='title=客户端&check=兼容旧版&level=1&chosen=dsh';
   await submit(createFields+'&depends_on=4&depends_on=7');
   assert.equal(payload.parent,3);
@@ -522,4 +524,143 @@ async function quickTasks(){
   assert.deepEqual(sent,['','codex','','codex','dsh']);
   assert.equal(fromLink('','manual'),'dsh');
 }
-newProject().then(submitFields).then(quickTasks).then(()=>console.log('PASS console · new project, workspace agent, prompt, retry, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));
+async function existingRuns(){
+  const actions=node('actions'),content=node('content'),modal=node('modal'),picker=node('taskAgent');
+  const sent=[],requests=[],notices=[];
+  let respond,refreshes=0;
+  context.webkit={messageHandlers:{selectedAgent:{postMessage:value=>sent.push(value)}}};
+  context.postRun=async(name,data)=>{
+    requests.push({name,...data});
+    return respond(name,data);
+  };
+  context.notice=message=>notices.push(message);
+  context.refresh=async()=>{refreshes++};
+  modal.querySelector=()=>form;
+  picker.focus=noop;
+  run(`api=postRun;sync=refresh;toast=notice;modal.open=false;enterProject('runs');
+    const weather={id:41,rev:1,state:'ready',level:0,title:'预测一下明天的天气怎么样，请使用多种算法',
+      check:'对比不同算法的预测结果',next:['claim'],lead:['local','local'],run_modes:{codex:'read',dsh:'read'},
+      events:[{seq:1,action:'create',agent:'Local',ref:'local',role:'统筹',at:'2026-01-02'}]};
+    function openTask(extra={}){
+      current={...weather,...extra};tasks=[current];selected=current.id;draw(current);
+    }
+    preferences.calls='7';rootKey='c'.repeat(24);openTask()`);
+  const click=(action,rev)=>listeners.click({target:{closest:()=>({dataset:{do:action,id:'41',rev:String(rev)}})}});
+  const start=()=>click('run',1);
+  assert.match(content.innerHTML,/预测一下明天的天气怎么样，请使用多种算法/);
+  assert.match(actions.innerHTML,/请选择 Agent[\s\S]*data-do="run"[^>]+disabled/);
+  await start();
+  assert.equal(requests.length,0);
+  picker.onchange({target:{value:'external'}});
+  picker.onchange({target:{value:'codex'}});
+  assert.deepEqual(sent,['','codex']);
+  assert.equal(stored.get('agent:runs'),'codex');
+  assert.match(actions.innerHTML,/只读.*费用[\s\S]*value="codex" selected[\s\S]*开始执行/);
+  assert.doesNotMatch(actions.innerHTML,/领取|命令|<form|data-step|自主执行/);
+  const success=(_,data)=>({id:data.id,started:true,mode:'read',resumed:false});
+  respond=success;
+  await Promise.all([start(),start()]);
+  assert.equal(requests.length,1);
+  const {requestId,...payload}=requests[0];
+  assert.match(requestId,/^[0-9a-f]{32}$/);
+  assert.deepEqual(payload,{name:'run',id:41,rev:1,agent:'codex',rootKey:'c'.repeat(24),calls:7});
+  assert.equal(refreshes,1);
+  assert.doesNotMatch(actions.innerHTML,/data-do="run"/);
+  assert.doesNotMatch(content.innerHTML,/手动领取|生成终端命令/);
+  await start();
+  assert.equal(requests.length,1);
+  // 即使任务版本未变，调度开始和结束也必须刷新。
+  run(`api=async name=>name==='state'?{project,instance,rootKey,tasks} : {...weather}`);
+  await syncState();
+  assert.match(actions.innerHTML,/开始执行/);
+  run(`api=async name=>name==='state'?{project,instance,rootKey,tasks} : {...weather,running:true}`);
+  await syncState();
+  assert.doesNotMatch(actions.innerHTML,/开始执行/);
+  run(`api=postRun;openTask({level:2,check:'条件</textarea>核对'}) ;step('claim')`);
+  assert.match(modal.innerHTML,/name="scope"[^>]*value="task\/41"/);
+  assert.match(modal.innerHTML,/name="note"[^>]*>接手任务「预测.*条件&lt;\/textarea&gt;核对/);
+  // 断点沿用预算，不能因上次选择了 DSH 而自动换到 Codex。
+  run(`rememberAgent('dsh');openTask({resumable:true,resume_mode:'write',resume_verify:'builtin',run_modes:{codex:'patch'}})`);
+  assert.match(actions.innerHTML,/需选择 Codex[\s\S]*value="dsh" disabled[\s\S]*继续执行/);
+  await start();
+  assert.equal(requests.length,1);
+  picker.onchange({target:{value:'codex'}});
+  assert.match(actions.innerHTML,/生成补丁.*不会自动合入/);
+  await start();
+  assert.equal(requests.length,2);
+  assert.deepEqual(Object.keys(requests[1]).sort(),['agent','id','name','requestId','rev','rootKey']);
+  run(`openTask({state:'review',resumable:true,next:['approve','reject']})`);
+  assert.match(actions.innerHTML,/继续复核/);
+  run(`openTask({resumable:true,resume_mode:'write',run_blocked:'请核对原命令'})`);
+  assert.doesNotMatch(actions.innerHTML,/data-do="run"/);
+  assert.match(content.innerHTML,/生成终端命令/);
+  run(`openTask({run_blocked:'不要执行<test>'})`);
+  assert.match(actions.innerHTML,/不要执行&lt;test&gt;/);
+  assert.doesNotMatch(content.innerHTML,/生成终端命令/);
+  await start();
+  for(const extra of ['high:true','waiting_for:[8]','children:{2:"done"}','running:true','state:"accept",next:["finish"]']){
+    run(`openTask({${extra}})`);
+    assert.doesNotMatch(actions.innerHTML,/data-do="run"/);
+    await start();
+  }
+  assert.match(actions.innerHTML,/完成验收/);
+  assert.equal(requests.length,2);
+  run("openTask()");
+  picker.onchange({target:{value:'dsh'}});
+  respond=()=>{throw Error('连接中断')};
+  await start();
+  respond=()=>{throw Object.assign(Error('服务返回的原始提示'),{status:409})};
+  await start();
+  assert.equal(requests[2].agent,'dsh');
+  assert.deepEqual(requests[2],requests[3]);
+  assert.equal(notices.at(-1),'服务返回的原始提示');
+  respond=()=>{throw Object.assign(Error('缺少凭据'),{status:400})};
+  await start();
+  assert.equal(notices.at(-1),'缺少凭据');
+  assert.notEqual(requests[3].requestId,requests[4].requestId);
+  let finish;
+  respond=()=>new Promise(resolve=>{finish=resolve});
+  const later=start();
+  run('openTask({id:42})');
+  finish({id:41,started:true});
+  await later;
+  assert.equal(run('selected'),42);
+  assert.match(actions.innerHTML,/data-id="42"/);
+  // 仅允许本人手动领取且已明确确认停写的普通任务。
+  run(`const held={state:'active',owner:['local','local'],next:['submit','release'],rev:3}`);
+  for(const extra of ['owner:["local","other"]','owner:["codex","local"]','high:true','running:true',
+                      'children:{8:"done"}','run_blocked:"禁止执行"','run_modes:undefined']){
+    run(`openTask({...held,${extra}})`);
+    assert.doesNotMatch(actions.innerHTML,/交给 Agent/);
+  }
+  run(`signer='run-abc';openTask({...held,owner:['local','run-abc']})`);
+  assert.doesNotMatch(actions.innerHTML,/交给 Agent/);
+  run(`signer='local';openTask(held)`);
+  await click('transfer',3);
+  assert.match(actions.innerHTML,/交给 Agent/);
+  assert.match(modal.innerHTML,/已停止手动操作，交给 Agent/);
+  assert.equal(requests.length,6);
+  respond=(name,data)=>name==='step'?{id:41,state:'ready',rev:4}:success(name,data);
+  await form.onsubmit({preventDefault:noop});
+  assert.deepEqual(requests[6],{name:'step',id:41,rev:3,action:'release',agent:'Local',ref:'local',note:'已停止手动操作，交给 Agent 继续处理。'});
+  assert.equal(requests[7].name,'run');
+  assert.equal(requests[7].rev,4);
+  run(`openTask(held);confirmTransfer(41,3)`);
+  respond=()=>({id:41,state:'hold',rev:4});
+  await form.onsubmit({preventDefault:noop});
+  assert.equal(requests.length,9);
+  // 成功停写后若模型未能启动，刷新为原任务的待执行状态，重试不重复停写。
+  run(`openTask(held);sync=async()=>openTask({rev:4})`);
+  await click('transfer',3);
+  respond=name=>{
+    if(name==='step')return {id:41,state:'ready',rev:4};
+    throw Object.assign(Error('请先配置模型'),{status:400});
+  };
+  await form.onsubmit({preventDefault:noop});
+  assert.equal(notices.at(-1),'请先配置模型');
+  assert.match(actions.innerHTML,/开始执行/);
+  respond=success;
+  await click('run',4);
+  assert.deepEqual(requests.slice(-3).map(x=>[x.name,x.rev]),[['step',3],['run',4],['run',4]]);
+}
+newProject().then(submitFields).then(quickTasks).then(existingRuns).then(()=>console.log('PASS console · new project, workspace agent, prompt, existing task, handover, retry, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));

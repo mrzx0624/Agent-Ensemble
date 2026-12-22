@@ -189,7 +189,8 @@ class ServiceTest(unittest.TestCase):
 import json,os,re,sys,uuid
 from pathlib import Path
 prompt=sys.stdin.read()
-plain="如何继续优化当前使用的客户端？" in prompt
+weather="预测一下明天的天气怎么样，请使用多种算法" in prompt
+plain=weather or "如何继续优化当前使用的客户端？" in prompt
 if plain:
     assert "普通目录只读分析" in prompt and "workspace-write" not in sys.argv
     assert not Path(".env").exists() and not Path(".git").exists()
@@ -212,7 +213,10 @@ if sys.argv[1]=="headless":
     emit("final",sessionId=ref,reason={"kind":"completed"},text="DSH 读到 "+path.read_text())
 else:
     assert os.environ["CODEX_API_KEY"]=="fixture"
-    if "只读规划" in prompt:
+    if weather:
+        assert "验收条件" in prompt and "缺少" in prompt and not list(Path(".").iterdir())
+        text="缺少地点和气象观测，无法给出真实预报。取得数据后可比较持续性模型和时间序列模型。"
+    elif "只读规划" in prompt:
         text=json.dumps(dict(level=1,high=False,steps=[dict(goal="修改文案",files=["sample"],after=[])]))
     elif "独立只读复核" in prompt:
         assert path.read_text().strip()=="fixed"
@@ -298,6 +302,9 @@ else:
             self.assertIn(reason,result["reason"])
             task = json.load(self.request("/api/tasks/"+str(i)))
             self.assertEqual((task["launch_issue"],task["prompt"],task["rev"]),(result["reason"],prompt,1))
+            run = dict(id=i,rev=task["rev"],rootKey=value["root_key"],agent="codex",requestId=os.urandom(16).hex())
+            self.request("/api/run",run,status=400)
+            self.assertEqual(json.load(self.request("/api/tasks/"+str(i)))["rev"],1)
         self.assertEqual(len(json.load(self.request("/api/state"))["tasks"]),2)
         self.assertEqual(list(project.iterdir()),[])
 
@@ -313,13 +320,7 @@ else:
             result=json.load(self.request("/api/prompt",payload))
             self.assertTrue(result["started"])
             self.assertEqual(json.load(self.request("/api/prompt",payload)),result)
-            deadline = time.monotonic()+12
-            while time.monotonic() < deadline:
-                task=json.load(self.request("/api/tasks/"+str(i)))
-                if task["state"]=="accept" or task["events"][-1]["note"].startswith("运行停止"):
-                    break
-                time.sleep(.015)
-            self.assertEqual(task["state"],"accept",task["events"][-1])
+            task = self.await_accept(i)
             self.assertEqual(task["prompt"],prompt)
             if mode=="auto":
                 self.assertEqual(result["mode"],expected,prompt)
@@ -345,6 +346,117 @@ else:
         elif not plain:
             self.assertEqual((project/"sample").read_text(),"old\n")
 
+    def await_accept(self, ident):
+        deadline = time.monotonic()+12
+        while time.monotonic() < deadline:
+            task = json.load(self.request("/api/tasks/"+str(ident)))
+            if not task.get("running") and (task["state"]=="accept" or task["events"][-1]["note"].startswith("运行停止")):
+                break
+            time.sleep(.03)
+        self.assertEqual(task["state"],"accept",task["events"][-1])
+        self.assertFalse(task.get("running"))
+        return task
+
+    def run_saved(self, value, ident, agent, mode, *, resumed=False):
+        task = json.load(self.request("/api/tasks/"+str(ident)))
+        self.assertEqual(task["run_modes"][agent],mode)
+        data = dict(id=ident,rev=task["rev"],rootKey=value["root_key"],agent=agent,requestId=os.urandom(16).hex())
+        reply = json.load(self.request("/api/run",data))
+        self.assertEqual((reply["id"],reply["started"],reply["mode"],reply["resumed"]),(ident,True,mode,resumed))
+        self.assertEqual(json.load(self.request("/api/run",data)),reply)
+        self.request("/api/run",dict(data,calls=4),status=400)
+        final = self.await_accept(ident)
+        self.assertEqual(json.load(self.request("/api/run",data)),reply)
+        self.assertEqual((final["title"],final["check"]),(task["title"],task["check"]))
+        actions = [e["action"] for e in final["events"]]
+        self.assertEqual(actions.count("claim"),2 if resumed else 1)
+        self.assertEqual(actions.count("submit"),1)
+        self.assertEqual(actions.count("approve"),int(mode=="patch"))
+        clients = {e["agent"].lower() for e in final["events"]} & {"codex","dsh"}
+        self.assertEqual(clients,{agent})
+        return final
+
+    def test_run_saved_weather_in_empty_directory(self):
+        project, value, _ = self.prompt_project(plain=True,empty=True)
+        prompt = "预测一下明天的天气怎么样，请使用多种算法"
+        task = json.load(self.request("/api/create",dict(agent="Local",ref="lead",prompt=prompt)))
+        final = self.run_saved(value,task["id"],"codex","read")
+        self.assertEqual(final["prompt"],prompt)
+        self.assertEqual(final["level"],0)
+        self.assertIn("比较不同方法",final["check"])
+        self.assertIn("数据依据",final["deliverable"])
+        note, = [e["note"] for e in final["events"] if e["action"]=="submit"]
+        self.assertIn("缺少地点和气象观测，无法给出真实预报",note)
+        self.assertEqual(len(self.cli("list",project=project)["tasks"]),1)
+        self.assertEqual(list(project.iterdir()),[])
+
+    def test_run_after_manual_release_preserves_goal_and_history(self):
+        _, value, _ = self.prompt_project()
+        saved = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],requestId="a"*32,
+                     prompt="仅登记，修改 sample 文案为 fixed，尾部标记")
+        created = json.load(self.request("/api/prompt",saved))
+        self.assertFalse(created["started"])
+        user = dict(id=created["id"],agent="Local",ref="lead")
+        self.request("/api/step",dict(user,action="claim",rev=1,note="手动处理",scope="task/1"))
+        manual = json.load(self.request("/api/tasks/1"))
+        self.assertEqual(manual["run_modes"],dict(codex="patch",dsh="read"))
+        self.request("/api/run",dict(id=1,rev=2,rootKey=value["root_key"],agent="codex",requestId="e"*32),status=400)
+        stopped = json.load(self.request("/api/step",dict(user,action="release",rev=2,note="确认停止手动操作")))
+        self.assertEqual((stopped["state"],stopped["rev"]),("ready",3))
+        result = json.load(self.request("/api/run",dict(id=1,rev=3,rootKey=value["root_key"],agent="codex",requestId="f"*32)))
+        self.assertTrue(result["started"])
+        task = self.await_accept(1)
+        self.assertEqual(task["prompt"],saved["prompt"])
+        self.assertIn("补丁",task["deliverable"])
+        self.assertEqual([e["action"] for e in task["events"][:4]],["create","claim","release","claim"])
+        self.assertIn("目标 · 修改 sample 文案",task["events"][3]["note"])
+
+    def test_run_saved_patch_and_dsh_advice(self):
+        project, value, git = self.prompt_project()
+        for agent, mode in (("codex","patch"), ("dsh","read")):
+            manual = dict(agent="Local",ref="lead",title="修改 sample 文案为 fixed",check="内容为 fixed，尾部标记")
+            task = json.load(self.request("/api/create",manual))
+            self.request("/api/step",dict(id=task["id"],rev=task["rev"],action="note",role="协作",
+                                           agent="Local",ref="peer",note="保留已有交接"))
+            final = self.run_saved(value,task["id"],agent,mode)
+            self.assertEqual(final["events"][1]["note"],"保留已有交接")
+            self.assertEqual(git("status","--porcelain"),b"")
+        self.assertEqual((project/"sample").read_text(),"old\n")
+        self.assertEqual(len(self.cli("list",project=project)["tasks"]),2)
+
+    def test_run_saved_guards_and_dependencies(self):
+        project, value, _ = self.prompt_project()
+        lead = dict(agent="Local",ref="lead")
+        def create(**extra):
+            return json.load(self.request("/api/create",dict(lead,title="检查 sample",check="尾部标记",**extra)))
+        def payload(task):
+            return dict(id=task["id"],rev=task["rev"],agent="codex",rootKey=value["root_key"],requestId=os.urandom(16).hex())
+        item = create()
+        data = payload(item)
+        self.request("/api/run",data,status=401,Authorization="")
+        self.request("/api/run",data,status=403,Origin="https://example.invalid")
+        for change in [dict(agent="external"),dict(agent=""),dict(rootKey=self.first["root_key"]),
+                       dict(id=True),dict(rev=True),dict(calls=True),dict(calls=0),dict(calls=33),
+                       dict(requestId="z"*32),dict(mode="patch"),dict(verify="uname"),dict(project="/"),
+                       dict(title="替换目标"),dict(check="更换验收"),dict(auto_finish=True)]:
+            self.request("/api/run",dict(data,**change),status=400)
+        self.assertEqual(json.load(self.request("/api/tasks/"+str(item["id"])))["rev"],1)
+        claimed = json.load(self.request("/api/step",dict(lead,id=item["id"],rev=1,action="claim",
+                                                        scope="manual",note="由现有会话处理")))
+        self.request("/api/run",data,status=409)
+        high = create(high=True)
+        source = create(parent=item["id"])
+        blocked = create(parent=item["id"],depends_on=[source["id"]])
+        for task in (claimed,high,blocked):
+            self.request("/api/run",payload(task),status=400)
+            detail = json.load(self.request("/api/tasks/"+str(task["id"])))
+            self.assertEqual((detail["rev"],detail["state"]),(task["rev"],task["state"]))
+            self.assertFalse(detail.get("running"))
+            if task == blocked:
+                self.assertTrue(detail["run_blocked"])
+                self.assertNotIn("run_modes",detail)
+        self.assertEqual(len(self.cli("list",project=project)["tasks"]),4)
+
     @unittest.skipUnless(os.name == "posix", "进程隔离依赖 POSIX")
     def test_stop_cancels_active_prompt_and_releases_worker(self):
         import fcntl
@@ -364,6 +476,10 @@ else:
                 time.sleep(.02)
             else:
                 self.fail("模拟客户端未开始执行")
+            active = json.load(self.request("/api/tasks/"+str(result["id"])))
+            self.assertTrue(active["running"])
+            self.request("/api/run",dict(id=active["id"],rev=active["rev"],agent="codex",
+                                         rootKey=value["root_key"],requestId="c"*32),status=400)
             stopped = self.cli("stop","--instance",value["instance"],project=project)
             self.assertEqual(stopped, dict(running=False,project=str(project)))
             fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -372,12 +488,21 @@ else:
         self.assertTrue(task["resumable"])
         self.assertEqual(git("status","--porcelain"),b"")
         self.assertEqual(self.cli("status")["instance"],self.first["instance"])
+        # 恢复时让模拟客户端直接返回结果，原任务和项目目录保持不变。
+        client = self.root/"codex"
+        client.write_text(client.read_text().replace("time.sleep(30)", "pass"))
+        restarted = self.start(project)
+        self.url = urlsplit(restarted["url"])
+        self.token = parse_qs(self.url.fragment)["token"][0]
+        final = self.run_saved(restarted,result["id"],"codex","read",resumed=True)
+        self.assertFalse(final.get("resumable"))
+        self.assertEqual(len(self.cli("list",project=project)["tasks"]),1)
 
     def test_prompt_does_not_silently_reuse_old_console(self):
         statefile, = (self.root/"state").glob("*.service.json")
         state = json.loads(statefile.read_bytes())
         state.pop("prompt")
-        for legacy in ({}, {"prompt": True}, {"prompt": "auto"}):
+        for legacy in ({}, {"prompt": True}, {"prompt": "auto"}, {"prompt": "plain-read"}):
             state.update(legacy)
             statefile.write_text(json.dumps(state))
             with self.assertRaises(subprocess.CalledProcessError) as failure:

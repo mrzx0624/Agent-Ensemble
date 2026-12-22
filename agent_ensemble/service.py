@@ -16,12 +16,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 
-from workflow import TOOL_PREFIX, display_events, infer_route, prompt_plan, prompt_risk, read, require, summary, validate, visible_tasks
-from progress import resume_info
+from workflow import (TOOL_PREFIX, display_events, execution_goal, infer_route, prompt_plan, prompt_risk,
+                      read, require, summary, validate, visible_tasks)
+from progress import PROMPT_VERIFY, resume_info
 from projects import root_key
 from workspace import baseline, plain_directory
 
-PROMPT_CAPABILITY = "plain-read"
+PROMPT_CAPABILITY = "direct-run"
 
 
 def diagnostics(project, store, agents, *, allow_plain=True):
@@ -72,6 +73,37 @@ def _attention(t, db, waiting=False):
     return dict(attention=reason, attention_seq=last["seq"], since=last["at"])
 
 
+def _run_options(task):
+    """仅根据已保存的任务决定执行范围。网页不能传入目标、写权限、程序路径或验证命令。"""
+    resume = task.get("resumable", False)
+    require(not task["high"], "高影响任务需要独立监督，不能直接启动")
+    require(task["state"] == "ready" or resume and task["state"] == "review", "当前任务不能启动，请刷新查看进度")
+    require(not task["waiting_for"], "请先完成前置任务的验收")
+    require(not task["children"], "请先处理已拆分的子任务")
+    goal = execution_goal(task)
+    require(goal, "已登记的内容中缺少执行目标")
+    if "prompt" not in task:
+        # 手填的验收示例不能单独授权修改，仍要遵守其中的限制。
+        goal += "\n验收条件："+task["check"]
+    choices = {}
+    for agent in ("codex", "dsh"):
+        mode, deliverable = prompt_plan(goal, agent, read_only=task["level"] == 0)
+        require(mode != "hold", "任务涉及高影响操作，请先进行独立监督")
+        require(mode != "save", "原始需求限制了执行，请核对后重新发起")
+        if resume:
+            if task["resume_mode"] == "write":
+                require(task.get("resume_verify") == PROMPT_VERIFY, "原断点使用自定义验证，请在高级操作中核对原命令")
+                if agent != "codex":
+                    continue
+                mode = "patch"
+            else:
+                mode = "read"
+                if task.get("resume_tokens") and agent == "dsh":
+                    continue
+        choices[agent] = mode, deliverable
+    return choices
+
+
 def _snapshot(board, task_id=None):
     """Read summaries or one timeline, never the entire history of every task."""
     if not board.path.exists():
@@ -86,7 +118,7 @@ def _snapshot(board, task_id=None):
         if task_id is not None:
             t = read(db, task_id)
             return dict(summary(t, db, detail=True), **resume_info(db, t), check=t["check"], lead=t["lead"], events=list(display_events(t)),
-                        upstream=t["upstream"])
+                        upstream=t["upstream"], children=dict(db.execute("SELECT id,state FROM tasks WHERE parent=?", (task_id,))))
         result = []
         for (data,) in visible_tasks(db, newest=True):
             task = json.loads(data)
@@ -123,6 +155,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
         self.launch_lock = threading.Lock()
         self.receipts = {}
         self.jobs = {}
+        self.job_epoch = 0
         super().__init__(("127.0.0.1", port), Request)
         self.host = "127.0.0.1:"+str(self.server_port)
 
@@ -137,35 +170,57 @@ class ConsoleHTTP(ThreadingHTTPServer):
             version = _version(self.board.path)
             if self.snapshot is None or version != self.snapshot[0] or time.monotonic() >= self.snapshot[1]:
                 self.snapshot = version, time.monotonic()+2, _snapshot(self.board)
-            return self.snapshot[2]
+            rows = self.snapshot[2]
+            running = self.jobs.copy()
+            return [dict(t, running=True) if t["id"] in running else t for t in rows] if running else rows
 
-    def prompt(self, data):
-        """一次显式提交只派发一次。同一服务可以同时接收不同来源的窗口。"""
+    def task(self, ident):
+        task = _snapshot(self.board, ident)
+        if ident in self.jobs:
+            task["running"] = True
+        # 只预览本人手动停写后的选择。派发时仍须核对实际的 ready 状态及最新版本。
+        owner = task["owner"]
+        manual = task["state"] == "active" and owner and owner[0] == "local" and not owner[1].startswith("run-")
+        if manual or task["state"] == "ready" or task.get("resumable"):
+            try:
+                options = _run_options(dict(task, state="ready") if manual else task)
+                task["run_modes"] = {agent: plan[0] for agent, plan in options.items()}
+            except ValueError as exc:
+                task["run_blocked"] = str(exc)
+        return task
+
+    def _preflight(self, agent, write, automatic):
         import adapters
         from scheduler import LIMIT
-        required = {"prompt", "rootKey", "agent", "ref", "requestId"}
-        require(required <= data.keys() <= required | {"calls", "mode", "high"}, "请核对任务参数")
+        require(len(self.jobs) < LIMIT and not (self.jobs and (write or any(j[2] for j in self.jobs.values()))),
+                "当前目录的执行名额已满或有补丁在处理，请稍后重试")
+        plain = automatic and plain_directory(self.project)
+        checks = diagnostics(self.project, self.board.path, adapters.doctor(agent),
+                             allow_plain=plain and not write)["checks"]
+        for check in checks:
+            if check["ok"]:
+                continue
+            if plain and write and check["id"] == "project":
+                return plain, "任务已保存，尚未执行。生成补丁需要有提交且无待提交改动的 Git 仓库根目录。"
+            if automatic and check["id"] == agent:
+                return plain, "任务已保存，尚未执行。"+check["message"]+"。请完成配置后重启服务，再从此任务开始或继续。"
+            raise ValueError(check["message"])
+        return plain, None
+
+    def prompt(self, data, *, existing=False):
+        """新需求与已有任务共用派发锁、回执、并发限制和停服清理。"""
+        required = {"rootKey", "agent", "requestId"} | ({"id", "rev"} if existing else {"prompt", "ref"})
+        optional = {"calls"} if existing else {"calls", "mode", "high"}
+        require(required <= data.keys() <= required | optional, "请核对任务参数")
         require(data["rootKey"] == self.root_key, "项目目录已变化，请重新选择")
         request = data["requestId"]
         require(isinstance(request, str) and re.fullmatch("[a-f0-9]{32}", request), "请求编号无效")
-        agent, mode, calls = data["agent"], data.get("mode", "read"), data.get("calls", 9)
-        require(agent in ("", "codex", "dsh"), "请选择工作空间或执行 Agent")
-        require(mode in ("auto", "read") or (mode == "patch" and agent == "codex"), "仅 Codex 支持生成候选补丁")
+        agent, calls = data["agent"], data.get("calls", 9)
+        require(agent in ("codex", "dsh") or not existing and agent == "", "请选择工作空间或执行 Agent")
         require(type(calls) is int and 1 <= calls <= 32, "调用上限须为 1 至 32")
-        create = TOOL_PREFIX+"create"
-        args = validate(create, dict(agent="Local", ref=data["ref"], prompt=data["prompt"], high=data.get("high", False)))
-        # 旧调用未声明 auto 时仍遵守原有权限，不从只读升级为补丁。
-        launch = None
-        if mode == "auto":
-            launch = prompt_plan(args["prompt"], agent, args["high"])
-            mode, deliverable = launch
-        elif args["high"] or prompt_risk(args["prompt"]):
-            mode = "hold"
-        elif not agent:
-            mode = "save"
-        args["high"] = mode == "hold"
-        execute = mode in ("read", "patch")
-        write = mode == "patch"
+        rev = data.get("rev", 1)
+        if existing:
+            require(all(type(n) is int and 0 < n < 2**63 for n in (data["id"], rev)), "任务编号或记录版本无效")
         signature = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).digest()
         with self.launch_lock:
             if request in self.receipts:
@@ -173,67 +228,98 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 require(original == signature, "该请求已提交，请核对原任务")
                 return reply
             require(not self.stopping.is_set(), "服务正在停止")
+            resume = False
+            launch = None
+            if existing:
+                ident = data["id"]
+                task = self.board.invoke(TOOL_PREFIX+"list", dict(id=ident))
+                require(task["rev"] == rev, "任务版本已变，请刷新后重试")
+                require(ident not in self.jobs, "任务已启动，请勿重复执行")
+                options = _run_options(task)
+                require(agent in options, "此断点只支持 Codex，请切换 Agent 后继续")
+                launch = options[agent]
+                mode = launch[0]
+                resume = bool(task.get("resumable"))
+                if resume:
+                    calls = data.get("calls")  # 断点默认沿用原调用上限
+                level = task["level"]
+            else:
+                create = TOOL_PREFIX+"create"
+                args = validate(create, dict(agent="Local", ref=data["ref"], prompt=data["prompt"], high=data.get("high", False)))
+                # 旧调用未声明 auto 时仍遵守原有权限，不从只读升级为补丁。
+                mode = data.get("mode", "read")
+                require(mode in ("auto", "read") or (mode == "patch" and agent == "codex"), "仅 Codex 支持生成候选补丁")
+                if mode == "auto":
+                    launch = prompt_plan(args["prompt"], agent, args["high"])
+                    mode = launch[0]
+                elif args["high"] or prompt_risk(args["prompt"]):
+                    mode = "hold"
+                elif not agent:
+                    mode = "save"
+                args["high"] = mode == "hold"
+                level, _ = infer_route(args["prompt"], "")
+            execute = mode in ("read", "patch")
+            write = mode == "patch"
             launch_issue = None
             if execute:
-                require(len(self.jobs) < LIMIT and not (self.jobs and (write or any(j[2] for j in self.jobs.values()))),
-                        "当前目录的执行名额已满或有补丁在处理，请稍后重试")
-                level, _ = infer_route(args["prompt"], "")
                 require(not write or level != 0, "提示词要求只读，无法生成补丁")
-                minimum = 3 if write or level == 3 else 2 if level >= 2 else 1
-                require(calls >= minimum, f"本次任务至少需要 {minimum} 次调用，请调整调用上限")
-                plain = bool(launch) and plain_directory(self.project)
-                checks = diagnostics(self.project, self.board.path, adapters.doctor(agent),
-                                     allow_plain=plain and not write)["checks"]
-                for check in checks:
-                    if check["ok"]:
-                        continue
-                    if plain and write and check["id"] == "project":
-                        launch_issue = "任务已保存，尚未执行。生成补丁需要有提交且无待提交改动的 Git 仓库根目录。"
-                    elif launch and check["id"] == agent:
-                        launch_issue = "任务已保存，尚未执行。"+check["message"]+"。请完成配置后重启服务，再发起任务。"
-                    else:
-                        raise ValueError(check["message"])
-                    break
+                if not resume:
+                    review = level >= 2 or existing and (task["returns"] or task.get("independent"))
+                    minimum = 3 if write or level == 3 else 2 if review else 1
+                    require(calls >= minimum, f"本次任务至少需要 {minimum} 次调用，请调整调用上限")
+                plain, launch_issue = self._preflight(agent, write, bool(launch))
             require(not self.stopping.is_set(), "服务正在停止")
             root_key(self.project, self.root_key)
-            task = self.board.invoke(create, args, launch=launch, launch_issue=launch_issue)
-            ident = task["id"]
+            if existing:
+                if launch_issue:
+                    raise ValueError(launch_issue)
+            else:
+                task = self.board.invoke(create, args, launch=launch, launch_issue=launch_issue)
+                ident = task["id"]
             reply = dict(id=ident, state=task["state"], started=False)
             if launch:
-                reply.update(mode=mode, deliverable=deliverable)
+                reply.update(mode=mode, deliverable=launch[1])
+            if existing:
+                reply["resumed"] = resume
             if task["high"]:
                 reply["reason"] = "高影响任务已登记，等待独立监督，尚未调用模型"
             elif launch_issue:
                 reply["reason"] = launch_issue
             elif execute:
                 stop = threading.Event()
-                thread = threading.Thread(target=self._execute, args=(ident, agent, calls, write, stop, plain), daemon=False)
+                thread = threading.Thread(target=self._execute, args=(ident, agent, calls, write, stop),
+                                          kwargs=dict(plain=plain, rev=rev, resume=resume, launch=launch), daemon=False)
                 self.jobs[ident] = thread, stop, write
+                self.job_epoch += 1
                 try:
                     thread.start()
                     reply["started"] = True
                 except RuntimeError:
                     self.jobs.pop(ident)
+                    self.job_epoch += 1
+                    if existing:
+                        raise ValueError("后台未能启动执行，请稍后重试") from None
                     reply["reason"] = "任务已登记，后台未能启动执行，请检查后重试"
             if len(self.receipts) >= 256:
-                oldest = next(k for k, (_, v) in self.receipts.items() if v["id"] not in self.jobs)
+                oldest = next((k for k, (_, v) in self.receipts.items() if v["id"] not in self.jobs), next(iter(self.receipts)))
                 self.receipts.pop(oldest)
             self.receipts[request] = signature, reply
             return reply
 
-    def _execute(self, ident, agent, calls, write, stop, plain):
+    def _execute(self, ident, agent, calls, write, stop, **options):
         from runner import run_prompt
         try:
-            run_prompt(self.project, self.board, ident, self.root_key, agent, calls, write, stop, plain=plain)
+            run_prompt(self.project, self.board, ident, self.root_key, agent, calls, write, stop, **options)
         except Exception as exc:
             # 领取后的错误由执行器记录。这里只补上领取之前失败的原因。
             message = str(exc)[:260] if isinstance(exc, ValueError) else "请检查运行环境和目录权限"
             with contextlib.suppress(ValueError, OSError, sqlite3.Error):
-                self.board.invoke(TOOL_PREFIX+"step", dict(id=ident, rev=1, action="note", role="调度",
+                self.board.invoke(TOOL_PREFIX+"step", dict(id=ident, rev=options["rev"], action="note", role="调度",
                     agent="Local", ref="run-"+secrets.token_hex(8), note=f"运行停止 · {agent} · {message}"))
         finally:
             with self.launch_lock:
                 self.jobs.pop(ident, None)
+                self.job_epoch += 1
 
     def stop_jobs(self):
         with self.launch_lock:
@@ -283,7 +369,7 @@ class Request(BaseHTTPRequestHandler):
                     self.close_connection = True
                     return
                 # The CLI and MCP run in other processes. Watch commits without holding a reader.
-                version = _version(srv.board.path)
+                version = _version(srv.board.path)+"-"+str(srv.job_epoch)
                 if version != previous or time.monotonic() >= pulse:
                     packet = ("data: "+version if version != previous else ": alive")+"\n\n"
                     self.wfile.write(packet.encode())
@@ -341,12 +427,12 @@ class Request(BaseHTTPRequestHandler):
         if get and path.startswith("/api/tasks/"):
             arg = path[len("/api/tasks/"):]
             if arg.isascii() and arg.isdigit() and len(arg) <= 18:
-                return self._send(_snapshot(srv.board, int(arg)))
+                return self._send(srv.task(int(arg)))
         if get and path.startswith("/api/export/"):
             arg = path[len("/api/export/"):]
             if arg.isascii() and arg.isdigit() and len(arg) <= 18:
                 return self._send(srv.board.export(int(arg)))
-        if not get and path in ("/api/create", "/api/step", "/api/archive", "/api/prompt"):
+        if not get and path in ("/api/create", "/api/step", "/api/archive", "/api/prompt", "/api/run"):
             if self.headers.get_content_type() != "application/json":
                 return self._send({"error": "请求需为 JSON"}, 415)
             size = int(self.headers.get("Content-Length", 0))
@@ -355,8 +441,8 @@ class Request(BaseHTTPRequestHandler):
             args = json.loads(self.rfile.read(size))
             if not isinstance(args, dict):
                 raise ValueError("请求需为对象")
-            if path == "/api/prompt":
-                return self._send(srv.prompt(args))
+            if path in ("/api/prompt", "/api/run"):
+                return self._send(srv.prompt(args, existing=path == "/api/run"))
             if path == "/api/archive":
                 if set(args) != {"id", "restore"} or type(args["id"]) is not int:
                     raise ValueError("请指定归档操作和任务编号")
@@ -511,7 +597,7 @@ def service(args, project, board, entry, asset):
         if args.cmd == "start" and state.get("root_key") != key:
             raise ValueError("目录已变化或后台版本过旧，请先停止旧服务并重新选择目录")
         if args.cmd == "start" and state.get("prompt") != PROMPT_CAPABILITY:
-            raise ValueError("此项目仍在使用旧后台，暂不支持普通目录只读分析。请在旧客户端点「停止服务」，再用新应用打开同一目录。任务记录会保留。")
+            raise ValueError("此项目仍在使用旧后台，暂不支持一键执行已有任务。请在旧客户端点「停止服务」，再用新应用打开同一目录。任务记录会保留。")
         if args.cmd == "start" and args.port and args.port != state["port"]:
             raise ValueError("项目已在其他端口运行，请先停止")
         return _public(state)

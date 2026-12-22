@@ -11,7 +11,7 @@ LEVELS = ("只读调研", "局部修改", "独立复核", "跨模块协作")
 # 前端以同一顺序预览，最终分工以任务库判定为准。仅使用 Python 与 JS 共有的正则语法。
 ROUTE_RULES = [
     [0,"明确要求只读，不授予写入范围","^(?:请|帮我|先|\\s)*只读|仅限只读|只读(?:调研|排查|检查|模式下|分析|查看)|仅(?:需)?(?:调研|研究|分析|排查|查看|审查|评估)|不(?:要|允许|用|需|得)?(?:修改|改动|改写|改|写入|动)(?:任何|项目|源码|代码|文件|仓库)|read[- ]only|do not (?:edit|change|modify)"],
-    [0,"目标是查明原因或整理依据","^(?:请|帮我|先|麻烦|\\s)*(?:调研|研究|解释|查阅|比较|对比|分析|排查|查看|查找|归纳|梳理|总结|查询|定位|阅读|评估|为什么|如何|investigate|research|explain|compare|summarize|analy[sz]e|find out)(?!.*(?:并修|并改|并实|并更|并重|并新|并优|并提|并在|然后|(?:再|后|请|帮我|并|[。！？；，,、 ])(?:修复|实现|修改|新增|更新|重构|补充|优化|完善|添加|调整|解决)|\\band (?:fix|implement|update|change)\\b))"],
+    [0,"目标是查明原因或整理依据","^(?:请|帮我|先|麻烦|\\s)*(?:调研|研究|解释|查阅|比较|对比|分析|排查|查看|查找|归纳|梳理|总结|查询|定位|阅读|评估|预测|预估|估算|为什么|如何|predict|forecast|estimate|investigate|research|explain|compare|summarize|analy[sz]e|find out)(?!.*(?:并修|并改|并实|并更|并重|并新|并优|并提|并在|然后|(?:再|后|请|帮我|并|[。！？；，,、 ])(?:修复|实现|修改|新增|更新|重构|补充|优化|完善|添加|调整|解决)|\\band (?:fix|implement|update|change)\\b))"],
     [3,"存在跨模块交接，需要拆分与集成验证","跨(?:多个|多)?(?:模块|端|项目|服务|平台|系统|组件|仓库)|多(?:个)?(?:模块|服务|系统|仓库)|前后端|全栈|端到端|联调|全链路|并行开发|微服务|全局重构|分布式|cross[- ](?:module|service)|full[- ]stack|end[- ]to[- ]end"],
     [3,"界面和服务需要共同验证","^(?=.*(?:前端|客户端|页面|界面|frontend|front-end|web ?ui|\\bui\\b))(?=.*(?:后端|服务端|数据库|服务层|接口|backend|back-end|\\bapi\\b))"],
     [3,"涉及多个独立组件或数据层","^(?=.*(?:服务端|后端|接口|\\bapi\\b|backend))(?=.*(?:数据库|存储层|数据层|表结构|database|schema))|^(?=.*日志流)(?=.*时间线)"],
@@ -48,7 +48,10 @@ def prompt_risk(text):
                           text, re.I))
 
 
-def prompt_plan(text, agent, high=False):
+_FORECAST = re.compile(r"^(?:请|帮我|先|麻烦|\s)*(?:预测|预估|估算|predict\b|forecast\b|estimate\b)", re.I)
+
+
+def prompt_plan(text, agent, high=False, *, read_only=False):
     """本机确定本轮的权限上限和预期产物。具体步骤与证据由执行会话结合项目细化。"""
     text = " ".join(text.lower().split())
     if high or prompt_risk(text):
@@ -81,11 +84,15 @@ def prompt_plan(text, agent, high=False):
     if change and not (limited or question or query_only) and infer_route(text, "")[0] != 0:
         if agent != "codex":
             return "read", "修改建议、涉及文件和验证步骤（DSH 仅支持只读）"
+        if read_only:
+            return "read", "修改建议、涉及文件和验证步骤"
         if re.search(r"readme|文档|说明书|操作指引|documentation", goal):
             return "patch", "候选补丁、文档更新和核对结果"
         if re.search(r"单测|用例|测试|\btests?\b", goal):
             return "patch", "候选补丁、测试用例和验证结果"
         return "patch", "候选补丁、改动说明和验证结果"
+    if _FORECAST.match(goal):
+        return "read", "预测结果、数据依据、方法和不确定性"
     if re.search(r"排查|复现|定位|原因|为什么|故障|诊断|debug|diagnos|root cause", goal):
         return "read", "原因分析、定位依据和复现步骤"
     if re.search(r"评审|审查|审计|review|audit", goal):
@@ -95,6 +102,13 @@ def prompt_plan(text, agent, high=False):
     if re.search(r"怎么|如何|方案|建议|设计|思路|how to", goal):
         return "read", "实施建议、涉及范围和验证步骤"
     return "read", "分析结论、可核实的依据和待确认项"
+
+
+def execution_goal(task):
+    """用户主动启动已保存的任务时，仅去掉登记前缀。原始需求与其他限制保留。"""
+    text = task.get("prompt", task["title"])
+    return re.sub(r"^(?:请|帮我|麻烦|\s)*(?:(?:只|仅|先)(?:需|要)?(?:登记|记录|记下|保存任务)|save only\b)"
+                  r"[\s，,。；;:：、]*", "", text, count=1, flags=re.I).strip()
 
 
 def prompt_fields(text, level):
@@ -111,6 +125,10 @@ def prompt_fields(text, level):
         explicit = "\n".join(line for line in lines if line)
         if explicit and len(explicit.encode("utf-16-le")) <= 1400 and explicit.count("\n") < 12:
             return title, explicit
+    if level == 0 and _FORECAST.match(text):
+        method = ("比较不同方法的假设和结果，" if re.search(r"多种|多个|不同|对比|比较|multiple|compare", text, re.I)
+                  else "说明采用的方法，")
+        return title, "核对预测对象、范围、时间和数据来源。"+method+"标明不确定性。缺少必要数据时列出缺口，不给出无依据的数值。"
     checks = ("给出可定位的依据和结论，注明无法确认的部分。",
               "逐项对照预期，提供可复验的结果和未完成项。",
               "核对目标场景和一个边界或回归场景，列出预期、实测及缺口。",
@@ -461,10 +479,10 @@ def summary(t, db=None, *, detail=False):
         out["route_reason"] = t["route_reason"]
     if detail and t["returns"]:
         out["rejected_artifacts"] = list(rejected_artifacts(t))
-    if detail and "prompt" in t:
-        out["prompt"] = t["prompt"]
-        if "deliverable" in t:
-            out["deliverable"] = t["deliverable"]
+    if detail:
+        for key in ("prompt", "deliverable"):
+            if key in t:
+                out[key] = t[key]
         if t.get("launch_issue") and len(t["events"]) == 1:
             out["launch_issue"] = t["launch_issue"]
     if t.get("team") and t["state"] == "active":
@@ -605,6 +623,11 @@ class Board:
                 event(t, a, "create")
             else:
                 t = read(db, a["id"])
+                if launch:
+                    require(follow_notes and a["action"] == "claim" and a["rev"] == len(t["events"]),
+                            "版本已变，请刷新后重新执行")
+                    t["deliverable"] = launch[1]
+                    t.pop("launch_issue", None)
                 # 仅本机执行器可在事务内跨过普通留言。外部调用仍须提交完整的最新 rev。
                 if follow_notes:
                     if a["action"] != "release":
