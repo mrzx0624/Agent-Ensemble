@@ -13,7 +13,7 @@ from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED
 
 HERE = Path(__file__).resolve().parent
 NAME, MARKET = "agent-ensemble", "agent-ensemble-local"
-TITLE, VERSION = "万籁有声 · Agent Ensemble", "2.2.0"
+TITLE, VERSION = "万籁有声 · Agent Ensemble", "2.3.0"
 SELECTOR = NAME + "@" + MARKET
 APP = NAME + ".pyz"
 PLUGIN = Path("plugins") / NAME

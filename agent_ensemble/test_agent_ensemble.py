@@ -1,5 +1,6 @@
 """离线回归。python3 -B -m unittest discover -s agent_ensemble"""
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -56,8 +57,8 @@ class WorkflowTest(unittest.TestCase):
         for invalid in [True, 0, 1, child, 999]:
             with self.assertRaises(ValueError):
                 self.board.archive(invalid)
-        self.step("submit")
-        self.step("finish", "lead")
+        self.step("submit", artifact="all")
+        self.step("finish", "lead", artifact="all", delivery=3)
         before = self.board.export(1)
         self.assertEqual(self.board.archive(1)["count"], 2)
         self.assertEqual(self.board.invoke("agent_ensemble_list", {}), {"tasks":[]})
@@ -131,6 +132,125 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual([rows[i-1]["ref"] for i in rows[-1]["sources"]], ["analyst", "tester"])
         self.assertEqual(rows[-1]["parent"], rows[-1]["sources"][-1])
         self.assertEqual(self.board.export(child)[-1]["sources"], [2, 3])
+
+    def test_cross_module_handoff(self):
+        self.create(level=3)
+        for i in range(11):
+            self.step("note", "architect", role="架构")
+        self.step("note", "integration", role="集成", sources=list(range(1, 13)))
+        before, final = self.detail()["events"][-2:]
+        self.assertEqual((before["role"], final["role"]), ("经纬 · 架构", "合川 · 集成"))
+        self.assertEqual(len(final["sources"]), 12)
+        with self.assertRaises(ValueError):
+            self.step("note", sources=list(range(1, 14)))
+
+    def test_sibling_dependencies_wait_for_each_accepted_version(self):
+        self.create()
+        self.step("claim", scope="integration")
+        api, schema = self.create(parent=1, level=2), self.create(parent=1)
+        ui = self.create(parent=1, depends_on=[api, schema])
+        for task in [1, api, schema, ui]:
+            self.assertTrue(self.detail(task)["requires_artifact"])
+        self.assertEqual(self.detail(ui)["waiting_for"], [api, schema])
+        self.assertNotIn("claim", self.detail(ui)["next"])
+        self.step("claim", task=api, scope="api")
+        with self.assertRaisesRegex(ValueError, "artifact"):
+            self.step("submit", task=api)
+        self.step("submit", task=api, artifact="v1")
+        self.step("reject", "reviewer", api)
+        self.step("claim", task=api, scope="api")
+        self.step("submit", task=api, artifact="v2", note="字段 uid")
+        proof = dict(artifact="v2", delivery=6)
+        self.step("approve", "reviewer", api, **proof)
+        self.step("claim", task=schema)
+        self.step("submit", task=schema, artifact="schema")
+        self.step("finish", "lead", schema, artifact="schema", delivery=3)
+        listed = self.board.invoke("agent_ensemble_list", {})["tasks"][-1]
+        self.assertEqual(listed["waiting_for"], [api])
+        self.assertEqual(listed["inputs"], [dict(id=schema, artifact="schema", delivery=3)])
+        with self.assertRaisesRegex(ValueError, "前置"):
+            self.step("claim", task=ui)
+        self.step("finish", "lead", api, **proof)
+        current = self.detail(ui)
+        self.assertEqual(current["waiting_for"], [])
+        self.assertEqual(current["depends_on"], [api, schema])
+        self.assertEqual(current["inputs"][0], dict(id=api, title="保留退出码 0", note="字段 uid", **proof))
+        self.assertEqual(self.step("claim", task=ui), "active")
+        with self.assertRaisesRegex(ValueError, "artifact"):
+            self.step("submit", task=ui)
+        self.step("submit", task=ui, artifact="client")
+        self.step("finish", "lead", ui, artifact="client", delivery=3)
+        with self.assertRaisesRegex(ValueError, "artifact"):
+            self.step("submit")
+
+    def test_reject_invalid_dependencies_atomically(self):
+        self.create()
+        self.step("claim")
+        source = self.create(parent=1)
+        other = self.create()
+        self.step("claim", task=other, scope="other")
+        foreign = self.create(parent=other)
+        with self.assertRaises(ValueError):
+            self.create(depends_on=[source])
+        for bad in ([], [1], [True], [source, source], [source, 999], [source, foreign],
+                    [source, other], list(range(1, 14))):
+            with self.assertRaises(ValueError):
+                self.create(parent=1, depends_on=bad)
+        self.assertNotIn("requires_artifact", self.detail(source))
+        self.step("claim", task=source, scope="src")
+        self.step("submit", task=source)
+        with self.assertRaisesRegex(ValueError, "版本"):
+            self.create(parent=1, depends_on=[source])
+        self.step("finish", "lead", source)
+        with self.assertRaisesRegex(ValueError, "版本"):
+            self.create(parent=1, depends_on=[source])
+
+    def test_mandatory_artifacts_and_prior_unversioned_review(self):
+        self.create(level=3)
+        self.step("claim")
+        with self.assertRaisesRegex(ValueError, "artifact"):
+            self.step("submit")
+        other = self.create(high=True)
+        self.step("inspect", "watch", other)
+        self.step("claim", task=other, scope="other")
+        with self.assertRaisesRegex(ValueError, "artifact"):
+            self.step("submit", task=other)
+        # 模拟旧版已进入复核的跨模块交付，保持原来的验收约定。
+        old = self.create(level=2)
+        self.step("claim", task=old, scope="legacy")
+        self.step("submit", task=old)
+        db = sqlite3.connect(self.board.path)
+        self.addCleanup(db.close)
+        with db:
+            raw = json.loads(db.execute("SELECT data FROM tasks WHERE id=?", (old,)).fetchone()[0])
+            raw["level"] = 3
+            db.execute("UPDATE tasks SET data=? WHERE id=?", (json.dumps(raw), old))
+        self.step("approve", "reviewer", old)
+        self.assertEqual(self.step("finish", "lead", old), "done")
+
+    def test_accepted_dependency_does_not_bypass_supervision(self):
+        self.create(level=3)
+        self.step("claim", scope="integration")
+        api = self.create(parent=1)
+        self.step("claim", task=api)
+        self.step("submit", task=api, artifact="v1")
+        self.step("finish", "lead", api, delivery=3, artifact="v1")
+        ui = self.create(parent=1, depends_on=[api])
+        self.step("claim", task=ui)
+        self.step("flag", "watch")
+        self.assertEqual(self.detail(ui)["state"], "stopping")
+        self.step("release", task=ui)
+        self.step("release")
+        self.board = Board(self.board.path)
+        self.assertEqual(self.detail(ui)["inputs"][0]["artifact"], "v1")
+        self.assertNotIn("claim", self.detail(ui)["next"])
+        with self.assertRaises(ValueError):
+            self.step("claim", task=ui)
+        with self.assertRaises(ValueError):
+            self.step("inspect", "watch", ui)
+        self.step("inspect", "watch")
+        self.step("inspect", "watch", ui)
+        self.assertEqual(self.step("claim", task=ui), "active")
 
     def test_version_and_scope(self):
         self.create()
@@ -246,12 +366,15 @@ class WorkflowTest(unittest.TestCase):
                 self.step("inspect", bad)
         self.step("inspect", "watch")
         self.step("claim")
-        self.step("submit")
-        self.assertEqual(self.step("approve", "reviewer"), "audit")
+        with self.assertRaisesRegex(ValueError, "artifact"):
+            self.step("submit")
+        self.step("submit", artifact="v3")
+        proof = dict(artifact="v3", delivery=self.detail()["delivery"])
+        self.assertEqual(self.step("approve", "reviewer", **proof), "audit")
         with self.assertRaises(ValueError):
-            self.step("finish", "lead")
-        self.step("audit", "watch")
-        self.assertEqual(self.step("finish", "lead"), "done")
+            self.step("finish", "lead", **proof)
+        self.step("audit", "watch", **proof)
+        self.assertEqual(self.step("finish", "lead", **proof), "done")
 
     def test_descendants_and_supervision(self):
         self.create(level=3)
@@ -259,7 +382,7 @@ class WorkflowTest(unittest.TestCase):
         child = self.create(parent=1)
         self.step("claim", task=child)
         with self.assertRaisesRegex(ValueError, "子任务"):
-            self.step("submit", "lead")
+            self.step("submit", "lead", artifact="all")
         self.step("flag")
         self.assertEqual(self.detail(child)["state"], "stopping")
         self.step("release", task=child)

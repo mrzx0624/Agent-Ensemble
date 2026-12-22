@@ -6,7 +6,7 @@ import sqlite3
 
 
 def resume_info(db, task):
-    if task["parent"] or task["high"] or task["state"] not in ("ready", "review"):
+    if task["high"] or task["state"] not in ("ready", "review"):
         return {}
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_progress'").fetchone():
         return {}

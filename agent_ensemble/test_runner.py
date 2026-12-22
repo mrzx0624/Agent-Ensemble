@@ -24,6 +24,10 @@ def answer(text, tokens=10, ref=None):
     return dict(agent="Codex", ref=ref or str(uuid.uuid4()), text=text, tokens=tokens)
 
 
+def done(evidence):
+    return answer(json.dumps(dict(status="done", result=evidence), ensure_ascii=False))
+
+
 def step(goal, files=None, after=None):
     return dict(goal=goal, files=files or [], after=after or [])
 
@@ -176,6 +180,7 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
             return answer(json.dumps(payload))
         self.call.side_effect = bad
         for n, change in enumerate((dict(checks=None, evidence="已检查"), dict(gaps=["未覆盖异常"]),
+                                    dict(failed_steps=[1]),
                                     dict(evidence="未复现，缺少验证环境"),
                                     dict(checks=[dict(id=1, method="执行脚本", observed="未执行测试", passed=True)]),
                                     dict(checks=[dict(id=1, method="执行脚本", observed="返回码为 0", passed=False)]),
@@ -218,7 +223,7 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertLessEqual(len(approval["note"]), 700)
 
     def test_resume_after_switch_reuses_receipt_and_budget(self):
-        self.call.side_effect = [plan(step("定位"), step("核查", after=[1])), answer("已定位入口"), ValueError("中断")]
+        self.call.side_effect = [plan(step("定位"), step("核查", after=[1])), done("已定位入口"), ValueError("中断")]
         with self.assertRaisesRegex(ValueError, "中断"):
             self.start("--level", "3", "--retries", "0", "--max-calls", "5")
         self.assertTrue(self.info()["resumable"])
@@ -242,7 +247,7 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
                 return plan(step("改动", ["sample"]), step("检查", after=[1]))
             if kw["write"]:
                 (path/"sample").write_text("fixed")
-                return answer("修改完成")
+                return done("修改完成")
             raise ValueError("连接中断")
         self.call.side_effect = partial
         with self.assertRaisesRegex(ValueError, "连接中断"):
@@ -401,7 +406,7 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
                 return dict(review(prompt), agent="DSH", tokens=None)
             if not flags["write"]:
                 barrier.wait()
-                return answer("证据 A" if "查一" in prompt else "证据 B")
+                return done("证据 A" if "查一" in prompt else "证据 B")
             self.assertIn("证据 A", prompt)
             self.assertIn("证据 B", prompt)
             (path / "sample").write_text("fixed")
@@ -438,7 +443,7 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
             elif "前置修改" in prompt:
                 self.assertTrue(started.wait(5))
                 (path / "sample").write_text("fixed")
-                return answer("前置证据")
+                return done("前置证据")
             else:
                 self.assertIn("前置证据", prompt)
                 self.assertEqual((path / "sample").read_text(), "fixed")
@@ -542,6 +547,157 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         with self.assertRaisesRegex(ValueError, "重复使用"):
             self.start("--level", "2")
         self.assertEqual(self.info()["state"], "review")
+
+    def test_many_steps_respect_budget_and_fan_in(self):
+        steps = [step("独立调查"+str(i)) for i in range(5)] + [step("汇总", after=[1,2,3,4,5])]
+        def work(agent, path, prompt, timeout, **kw):
+            if "只读规划" in prompt:
+                return plan(*steps)
+            if "独立只读复核" in prompt:
+                return review(prompt)
+            if "上游证据：" in prompt:
+                self.assertIn("1,2,3,4,5", prompt)
+                return answer("完成整体验证")
+            return done("已核实例证")
+        self.call.side_effect = work
+        result = self.start("--level", "3", "--max-calls", "8")
+        self.assertEqual((result["calls"], result["state"]), (8,"accept"))
+        records = self.info()["events"]
+        self.assertTrue(any(len(e.get("sources", [])) == 5 for e in records))
+        with self.assertRaisesRegex(ValueError, "调用上限"):
+            self.start("--level", "3", "--max-calls", "7")
+        self.assertEqual(self.call.call_count, 9)
+        with self.assertRaises(ValueError):
+            runner.plan(dict(level=3, high=False, steps=[step("目标")]*13), False)
+
+    def test_blocked_branch_preserves_siblings_and_resumes(self):
+        seen = []
+        blocked = True
+        def work(agent, path, prompt, timeout, **kw):
+            if "只读规划" in prompt:
+                return plan(step("契约"), step("适配", after=[1]), step("独立分支"))
+            if "独立只读复核" in prompt:
+                return review(prompt)
+            key = prompt.split("只负责本步：")[1].splitlines()[0]
+            seen.append(key)
+            if key == "契约":
+                return answer("受阻：未取得接口定义") if blocked else done("接口有两个字段")
+            return answer(key+"已查证")
+        self.call.side_effect = work
+        with self.assertRaisesRegex(ValueError, "受阻"):
+            self.start("--level", "3", "--jobs", "1")
+        self.assertEqual(seen, ["契约", "独立分支"])
+        blocked = False
+        self.assertEqual(self.start("1", "--resume")["state"], "accept")
+        self.assertEqual(seen, ["契约", "独立分支", "契约", "适配"])
+        for message in ('{"status":"blocked","result":"缺失"}', '完成', '{"status":"done","result":"受阻：缺证"}'):
+            with self.assertRaises(ValueError):
+                runner.step_result(message, True)
+
+        for raw in ('{"status":"done","result":"**受阻**：接口未定"}',
+                    '{"status":"done","result":"OK","blocked":true}',
+                    '```json\n{"status":"blocked","result":"未取得定义"}\n```'):
+            with self.assertRaises(ValueError):
+                runner.step_result(raw, False)
+
+    def test_transport_error_keeps_independent_results(self):
+        self.call.side_effect=[plan(step("失败"), step("等待", after=[1]), step("独立")),
+                               ValueError("离线"),answer("旁支成果")]
+        with self.assertRaisesRegex(ValueError, "离线"):
+            self.start("--level", "3", "--jobs", "1", "--retries", "0")
+        self.assertIn("独立",self.call.call_args.args[2])
+        self.assertEqual(self.call.call_count, 3)
+        def resume(agent, path, prompt, timeout, **options):
+            if "独立只读复核" in prompt:
+                return review(prompt)
+            self.assertNotIn("只负责本步：独立", prompt)
+            return done("取得前置结果")
+        self.call.side_effect=resume
+        result=self.start("1", "--resume")
+        self.assertIn("旁支成果", Path(result["path"]).read_text())
+        self.assertEqual((result["state"], result["calls"]), ("accept", 6))
+
+    def test_old_checkpoint_cannot_release_dependency(self):
+        save = runner.Progress.save
+        def legacy(obj, rev, mode, phase, state, payload, meter):
+            state.pop("receipts", None)
+            return save(obj, rev, mode, phase, state, payload, meter)
+        self.call.side_effect = [plan(step("上游"), step("合并", after=[1])), done("旧记录"), ValueError("中断")]
+        with patch.object(runner.Progress, "save", legacy), self.assertRaisesRegex(ValueError, "中断"):
+            self.start("--level","3","--retries","0")
+        with self.assertRaisesRegex(ValueError, "旧断点"):
+            self.start("1","--resume")
+        self.assertEqual(self.call.call_count, 3)
+
+    def test_scoped_repair_preserves_unrelated_work(self):
+        for failure in ("verify", "review"):
+            log = []
+            def work(agent, path, prompt, timeout, **kw):
+                if "只读规划" in prompt:
+                    return plan(step("旁支", ["other"]), step("核心", ["sample"]), step("下游", after=[2]))
+                if "独立只读复核" in prompt:
+                    if failure=="review" and log.count("核心")==1:
+                        result = review(prompt, "reject")
+                        result["text"] = json.dumps(dict(json.loads(result["text"]), failed_steps=[2]))
+                        return result
+                    self.assertEqual((path/"other").read_text(), "stable")
+                    return review(prompt)
+                key = prompt.split("只负责本步：")[1].splitlines()[0]
+                log.append(key)
+                if key=="旁支":
+                    (path/"other").write_text("stable")
+                elif key=="核心":
+                    self.assertIn('仅修改下列文件，不要提交：["sample"]', prompt)
+                    bad = "wrong" if failure=="verify" else "fixed but incompatible"
+                    (path/"sample").write_text(bad if log.count(key)==1 else "fixed")
+                    return done("核心证据")
+                return answer("本步已核对")
+            self.call.side_effect=work
+            result = self.start("--write", "--verify", """python3 -c "assert open('sample').read().startswith('fixed'), 'sample'" """,
+                                "--jobs", "1")
+            self.assertEqual(log, ["旁支","核心","下游","核心","下游"])
+            self.assertEqual(result["state"], "accept")
+            self.git("apply","--check",result["path"])
+            events = self.info(result["id"])["events"]
+            self.assertTrue(any(e["role"]=="合川 · 集成" and result["artifact"] in e["note"] for e in events))
+
+    def test_unattributed_failure_no_union(self):
+        def work(agent, path, prompt, timeout, **kw):
+            if "只读规划" in prompt:
+                return plan(step("第一",["sample"]),step("第二",["other"]))
+            (path/("sample" if "第一" in prompt else "other")).write_text("fixed")
+            return answer("已核实")
+        self.call.side_effect=work
+        with self.assertRaisesRegex(ValueError, "定位"):
+            self.start("--write","--verify","false")
+        self.assertEqual(self.call.call_count, 3)
+
+    def test_run_child_only_after_accepted_version(self):
+        def act(name, **data):
+            return self.board.invoke("agent_ensemble_"+name, dict(agent="Local", ref="lead", **data))
+        parent = act("create",title="项目",level=3,check="联调")["id"]
+        act("step",id=parent,rev=1,action="claim",scope="overall",note="协调")
+        api = act("create",parent=parent,title="接口",level=0,check="字段")["id"]
+        ui = act("create",parent=parent,title="前端",level=0,check="兼容",depends_on=[api])["id"]
+        with self.assertRaisesRegex(ValueError, "前置|依赖"):
+            self.start(str(ui))
+        self.call.assert_not_called()
+        self.call.side_effect=[answer("接口返回字段 userId")]
+        result = self.start(str(api))
+        self.assertEqual(result["state"],"accept")
+        with self.assertRaisesRegex(ValueError, "前置|依赖"):
+            self.start(str(ui))
+        act("step",id=api,rev=result["rev"],action="finish",note="已核对",delivery=result["delivery"],
+            artifact=result["artifact"])
+        self.call.side_effect=[ValueError("离线")]
+        with self.assertRaisesRegex(ValueError,"离线"):
+            self.start(str(ui),"--retries","0")
+        self.assertTrue(self.info(ui)["resumable"])
+        self.call.side_effect=[answer("兼容")]
+        self.assertEqual(self.start(str(ui),"--resume")["state"],"accept")
+        self.assertIn(result["artifact"], self.call.call_args.args[2])
+        self.assertIn("userId", self.call.call_args.args[2])
+        self.assertEqual(self.info(parent)["state"], "active")
 
     def test_invalid_plans(self):
         for steps in [[step("a", after=[1])], [step("a", ["../x"])], [step("a", ["x"]), step("b", ["X"])]]:

@@ -129,6 +129,32 @@ class ServiceTest(unittest.TestCase):
         self.assertFalse(self.cli("stop", "--instance", instance, project=old)["running"])
         self.assertFalse(old.exists())
 
+    def test_dependency_handoff_from_web_to_cli(self):
+        lead = dict(agent="Local", ref="lead")
+        def create(title, **args):
+            payload = dict(lead, title=title, level=0, check="检查版本", **args)
+            return json.load(self.request("/api/create", payload))["id"]
+        def step(task, rev, action, status=200, **args):
+            payload = dict(lead, id=task, rev=rev, action=action, note="接口保留 0", **args)
+            return json.load(self.request("/api/step", payload, status=status))
+        parent = create("项目")
+        step(parent, 1, "claim")
+        api = create("接口", parent=parent)
+        ui = create("适配", parent=parent, depends_on=[api])
+        def row():
+            return next(t for t in json.load(self.request("/api/state"))["tasks"] if t["id"]==ui)
+        self.assertEqual((row()["attention"],row()["waiting_for"]), ("dependency",[api]))
+        step(ui, 1, "claim", status=400)
+        step(api, 1, "claim")
+        step(api, 2, "submit", artifact="rev-A")
+        self.assertEqual(row()["attention"], "dependency")
+        step(api, 3, "finish", delivery=3, artifact="rev-A")
+        self.assertEqual((row()["attention"], row()["waiting_for"]), ("claim",[]))
+        detail = json.load(self.request(f"/api/tasks/{ui}"))
+        self.assertEqual(detail["inputs"], self.cli("list", str(ui))["inputs"])
+        self.assertEqual(detail["inputs"][0]["note"], "接口保留 0")
+        self.assertEqual(step(ui, 1, "claim")["state"], "active")
+
     def test_review_and_export(self):
         lead = dict(agent="Local", ref="lead")
         json.load(self.request("/api/create", dict(lead, title="复核流程", check="显示退出码 0", level=2)))

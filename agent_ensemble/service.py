@@ -40,7 +40,7 @@ def _encode(data):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
 
 
-def _attention(t, db):
+def _attention(t, db, waiting=False):
     """仅提示，不改变工作状态。普通留言不能遮掉中断或停写提示。"""
     state = t["state"]
     if state == "done":
@@ -49,7 +49,9 @@ def _attention(t, db):
     last = next(e for e in reversed(events) if e["action"] != "note" or e.get("contributor") or
                 (e["agent"] == "Local" and e["ref"].startswith("run-") and e["role"] in ("提醒", "调度")))
     reason = {"stopping":"stop", "hold":"inspect", "review":"review", "audit":"audit", "accept":"finish"}.get(state)
-    if state == "active" and last["role"] == "提醒":
+    if waiting and state == "ready":
+        reason = "dependency"
+    elif state == "active" and last["role"] == "提醒":
         reason = "stall"
     elif state in ("ready", "review") and (last["action"] == "release" or last["note"].startswith("运行停止")):
         reason = "resume" if resume_info(db, t) else "handoff"
@@ -70,14 +72,15 @@ def _snapshot(board, task_id=None):
         db.execute("BEGIN")
         if task_id is not None:
             t = read(db, task_id)
-            return dict(summary(t), **resume_info(db, t), check=t["check"], lead=t["lead"], events=list(display_events(t)),
+            return dict(summary(t, db, detail=True), **resume_info(db, t), check=t["check"], lead=t["lead"], events=list(display_events(t)),
                         upstream=t["upstream"])
         result = []
         for (data,) in visible_tasks(db, newest=True):
             task = json.loads(data)
             last = next(display_events(task, len(task["events"])-1))
-            result.append(dict(summary(task), lead=task["lead"], updated=last["at"],
-                               actor=last["agent"], role=last["role"], **_attention(task, db)))
+            row = summary(task, db)
+            result.append(dict(row, lead=task["lead"], updated=last["at"],
+                               actor=last["agent"], role=last["role"], **_attention(task, db, row.get("waiting_for"))))
         return result
 
 

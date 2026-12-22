@@ -530,6 +530,21 @@ textarea{resize:vertical}
    <path d="M16.3 8a10 10 0 1 0 11.5 11.6A9 9 0 0 1 16.3 8Z" stroke="#525f99" fill="#d1daf5" stroke-width="1.7" stroke-linejoin="round"/>
    <path d="M24 6.5q.7 4.1 4.5 4.5-3.8.6-4.5 4.5-.6-3.9-4.5-4.5 3.9-.4 4.5-4.5Z" fill="#656fa9"/>
   </symbol>
+  <symbol id="mark-经纬" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#e9edf9"/>
+   <g stroke="#505f94" stroke-width="1.7" fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="m6.5 13 11.5-6 11.5 6L18 19Z" fill="#cfd9f3"/>
+    <path d="m6.5 18 11.5 6 11.5-6m-23 5 11.5 6 11.5-6"/>
+   </g>
+  </symbol>
+  <symbol id="mark-合川" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="11" fill="#e2f2ed"/>
+   <g stroke="#307867" stroke-width="1.8" fill="#b9e2d5" stroke-linecap="round">
+    <path d="M9 12v1c0 7 9 3 9 11 0-8 9-4 9-11v-1M18 12v12" fill="none"/>
+    <circle cx="9" cy="10" r="2.2"/><circle cx="18" cy="10" r="2.2"/><circle cx="27" cy="10" r="2.2"/>
+    <circle cx="18" cy="26" r="2.7"/>
+   </g>
+  </symbol>
   <symbol id="mark-系统" viewBox="0 0 36 36">
    <rect width="36" height="36" rx="11" fill="#eceef3"/>
    <g stroke="#596477" stroke-width="1.65" fill="#fafbfc" stroke-linecap="round">
@@ -609,7 +624,10 @@ const members=[
  {name:'行简',role:'开发',focus:'编码自测',job:'用最小改动修复问题，先跑原来的失败用例，再测相邻边界。',out:'改动位置、验证命令与结果、已知限制',limit:'只写分配到的文件。接口变化或写入冲突时先停手。',take:'和同伴交换样例，交叉验证接口。换手先停写，再交差异和未决项。'},
  {name:'明澈',role:'评审',focus:'独立复核',job:'从原始需求出发，独立设计反例，核对本次改动有没有引入回归。',out:'触发输入、预期与实际结果、影响范围',limit:'只读复核。参与过实现的会话不能评审自己的改动。',take:'反例直接退给负责修改的同伴。按同例复验后，将结论和缺口交给云舟。'},
  {name:'持衡',role:'监督',focus:'风险核验',job:'在高影响任务或第二次退回时介入，开工前核对权限，终验前检查证据。',out:'版本、暂停或放行依据、尚缺条件',limit:'保持只读，独立于统筹、实施和评审会话。不能授予权限或代签评审。',take:'缺证先暂停。每次核验后即可退出，再次核验时仍需保持独立。'},
- {name:'闻溪',role:'顾问',focus:'专项答疑',job:'回答一个阻碍进展的专业问题，用一手资料或实验说明适用边界。',out:'结论、可复核依据、局限',limit:'只读，不接管实现，不代替评审或监督。',take:'直接回复发起咨询的同伴，答完退出。证据不足时说明缺口。'}
+ {name:'闻溪',role:'顾问',focus:'专项答疑',job:'回答一个阻碍进展的专业问题，用一手资料或实验说明适用边界。',out:'结论、可复核依据、局限',limit:'只读，不接管实现，不代替评审或监督。',take:'直接回复发起咨询的同伴，答完退出。证据不足时说明缺口。'},
+ {name:'经纬',role:'架构',focus:'约定接口',job:'把跨模块目标拆成可验证的分工，标明前置交付、写入范围和接口样例。',out:'依赖顺序、模块边界、每步的通过条件',limit:'只读规划，不能放宽目标、预算或权限。',take:'把接口样例交给两端。共用文件由同一人修改，未就绪的分支等待。'},
+ {name:'合川',role:'集成',focus:'整体验证',job:'在同一份候选结果上核对各模块衔接和完整用户路径。',out:'候选版本、验证命令、结果与失败位置',limit:'不能代签独立评审，不发布到原项目。',take:'失败定位到对应模块。缺少定位依据时先补证，避免全量重做。'},
+ {name:'观澜',role:'测试',focus:'边界用例',job:'用正常输入和反例检查模块边界，验证旧缺陷不会重现。',out:'实际输入、期望、实测与版本',limit:'参与实现后不能独立复核自己的改动。',take:'失败样例直交对应模块，换版后复验。'}
 ];
 const levels=['只读调研','局部修改','独立复核','跨模块协作'];
 const levelHints=['查资料、找原因，不改文件','范围明确，改动后可自测','有回归风险，另开会话复验','按依赖分工，互测后再复核'];
@@ -630,7 +648,7 @@ const kind=i=>i===4?2:i>=5?i-1:i;
 const actor=i=>i===4?'修远':members[kind(i)].name;
 const badgeName=i=>actor(i)+' · '+members[kind(i)].role;
 const roleJob=i=>i===4?'有独立模块时接手第二路开发，与行简交换样例，互测接口。':members[kind(i)].job;
-const cast=[0,1,2,4,3,5,6];
+const cast=[0,1,7,2,4,9,8,3,5,6];
 const previousRoles=['负责人','分析师','开发者 A','评审人','开发者 B','监督员','领域专家'];
 function displayRole(value){
  const i=previousRoles.indexOf(value);
@@ -644,7 +662,7 @@ const roleMark=name=>`<svg class="roleIcon" viewBox="0 0 36 36" aria-hidden="tru
 const roleIcon=i=>roleMark(actor(i));
 function roleIdentity(value){
  const label=displayRole(value),name=label.split(' · ')[0];
- const known=[...cast.map(actor),'观澜','系统','景初','望舒'].includes(name);
+ const known=[...cast.map(actor),'系统','景初','望舒'].includes(name);
  return `<b class="identity">${known?roleMark(name):''}${esc(label)}</b>`;
 }
 const graphName=i=>`<b>${actor(i)}<em> · ${members[kind(i)].role}</em></b>`;
@@ -657,7 +675,10 @@ const adapt=[
  '先跑最小失败例，再测相邻边界。看能否更早发现错误且保持覆盖。',
  '用能暴露错误的反例检查断言。看旧实现是否确实会失败。',
  '优先核对版本和证据来源，剔除重复检查，保留所有停止条件。',
- '把问题缩到能用一条证据区分的两种解释，明确结论边界。'
+ '把问题缩到能用一条证据区分的两种解释，明确结论边界。',
+ '逐项核对前置条件，排除多余依赖和写入冲突。',
+ '核对产物版本与实际执行的验证命令，在同一副本复跑关键路径。',
+ '保留一个能让错误实现失败的反例。'
 ];
 function build(t){
  const s=(i,name,note,gate,partner)=>({i,name,note,gate,partner});
@@ -1098,7 +1119,7 @@ function pageTo(n){
  pause();page=n;showNav();$('desk').hidden=n!=='desk';$('other').hidden=n==='desk';
  if(n==='desk')drawDesk();
  if(n==='chain')renderChain();
- if(n==='crew')$('other').innerHTML=`<h1>角色分工</h1><p>六种职责，按任务需要加入。名字标示分工，实际身份以客户端和会话 ID 为准。</p>
+ if(n==='crew')$('other').innerHTML=`<h1>角色分工</h1><p>按任务需要加入，简单任务可由一人完成。名字标示分工，实际身份以客户端和会话 ID 为准。</p>
  <div class="roster">${cast.map(i=>{
   const m=members[kind(i)],part=pair(task)&&kind(i)===2?esc(scope(i)):'';
   return `<article class="member">${roleIcon(i)}<h2>${actor(i)}<span> · ${m.role}</span></h2>
@@ -1118,6 +1139,7 @@ function popup(title,body){
 function duties(i,t=task){
  if(i===5)return watched(t)?'执行前核查、终验前核查':'';
  if(i===6)return t.question?'专项答疑':'';
+ if(i>=7)return t.level===3?['明确依赖和接口','验证集成结果','构造边界反例'][i-7]:'';
  return build(t).filter((s,k)=>owner(s,k,t)===i||s.partner===i).map(s=>s.name).join('、');
 }
 function character(i){
@@ -1142,6 +1164,7 @@ function plan(){
  <div class="splitActions"><button class="textBtn" data-member="5">${roleIcon(5)}持衡 · 监督</button><button class="textBtn" data-member="6">${roleIcon(6)}闻溪 · 顾问</button></div></div>
  ${dual?`<div class="subbox"><b>${modes[t.mode]} · ${esc(scope(2))} / ${esc(scope(4))}</b>
  ${t.issue?'保留未决反例，直接交给当前负责修改的同伴。':pair(t)?'只安排已就绪的工作。交付后退出实施，互测时再只读参与。':'同根因只改一处，知微单独复验两条路径。'}
+ <div class="splitActions">${[7,9,8].map(i=>`<button class="textBtn" data-member="${i}">${roleIcon(i)}${badgeName(i)}</button>`).join('')}</div>
  ${adjust&&stage&&t.mode==='parallel'&&!g?`<div class="splitActions">${t.delivered?'<button class="outline" data-act="restorePair">恢复双路</button>':[2,4].map(i=>`<button class="outline" data-act="deliver" data-i="${i}">${actor(i)}已交付</button>`).join('')}</div>`:''}</div>`:
  `<div class="subbox"><b>${levelBadge(t.level)}</b>${build(t).map((s,k)=>actor(owner(s,k))+' · '+s.name).join('<br>')}</div>`}
  ${adjust&&dual?`<label>按当前依赖调整<select id="mode">${modeOptions(t.mode)}</select></label>
@@ -1302,7 +1325,7 @@ function handover(){
  <button class="primary block" id="accept" data-act="take" disabled>确认接手</button>`);
  modal.querySelectorAll('.confirm').forEach(el=>el.onchange=()=>$('accept').disabled=!!modal.querySelector('.confirm:not(:checked)'));
 }
-const instructions=['只读研究，给出依据、局限及反例。','单人最小修改，验证相邻行为。','先复现，证据直接交给负责修改的同伴。修复后独立复核。','先定样例，独占写入。按依赖实现，互测两处，再独立复核与集成。'];
+const instructions=['只读研究，给出依据、局限及反例。','单人最小修改，验证相邻行为。','先复现，证据直接交给负责修改的同伴。修复后独立复核。','经纬先约定接口与依赖，前置验收后放行。观澜准备反例，合川在同版验证集成结果，明澈独立复核。按需兼任，禁止自审。'];
 function command(i,client='Codex'){
  const t=task,m=members[kind(i)];
  const invoke=client==='Codex'?'$agent-ensemble ':client==='DSH'?'请使用项目技能 agent-ensemble（.agents/skills/agent-ensemble/SKILL.md）。':'';
@@ -1373,7 +1396,7 @@ function validated(rows){
   const entry={role,agent,ref,title,note,parent};
   if(x.sources!==undefined){
    const ids=x.sources;
-   if(!Array.isArray(ids)||!ids.length||ids.length>4||ids.some(n=>!Number.isInteger(n)||n<1||n>i)||
+   if(!Array.isArray(ids)||!ids.length||ids.length>12||ids.some(n=>!Number.isInteger(n)||n<1||n>i)||
       ids[ids.length-1]!==parent||new Set(ids).size!==ids.length)throw Error('第 '+(i+1)+' 条的上游编号无效');
    if(ids.length>1)entry.sources=ids;
   }

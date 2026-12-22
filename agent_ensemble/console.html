@@ -119,8 +119,15 @@ textarea{resize:vertical;min-height:86px}
 .steps li.past b{background:#e7f4ed}
 .steps .ico{width:13px;height:13px;stroke-width:2.4}
 .subtasks{margin-bottom:25px}
-.subtasks button{width:100%;justify-content:space-between;border-bottom:1px solid var(--line);white-space:normal;text-align:left;padding:11px 0}
+.subtasks button[data-task]{width:100%;justify-content:space-between;border-bottom:1px solid var(--line);white-space:normal;text-align:left;padding:11px 0}
 .subtasks button span{overflow-wrap:anywhere}
+.subtasks small{display:block;margin-top:3px}
+.dependencies{border-left:2px solid var(--lav);padding-left:12px}
+.dependencies h3{font-size:13px}
+.dependencyLink{width:100%;justify-content:space-between;gap:10px;font-size:13px;color:var(--accent);padding:6px 0}
+.dependencyLink:hover span{text-decoration:underline}
+.dependencyLink small{flex:none;max-width:44%}
+.dependencies .group .link{padding:3px 5px}
 .timeline{margin-top:16px}
 .record{display:flex;gap:13px;position:relative;padding:0 0 25px;outline:none}
 .record:focus .note{background:var(--tint)}
@@ -222,6 +229,14 @@ label{font-weight:550;display:block;font-size:13px;margin-top:14px}
 label :is(input,select,textarea){font-size:14px;font-weight:400;margin-top:6px}
 .checkbox{display:flex;align-items:center;gap:6px;font-weight:500}
 .checkbox input{width:16px;height:16px;flex:none;margin:0;accent-color:var(--accent)}
+.prereqs{margin:14px 0 0;padding:0;min-width:0;border:none}
+.prereqs legend{padding:0;font-weight:550;font-size:13px}
+.prereqs div{max-height:136px;overflow:auto;background:var(--bg);border-radius:9px;margin-top:6px;padding:3px 10px}
+.prereqs label{margin:0;gap:10px;cursor:pointer;padding:8px 0;overflow-wrap:anywhere}
+.prereqs label:has(:disabled){color:var(--sub);cursor:default}
+.prereqs label:has(:checked){color:var(--accent);font-weight:600}
+.prereqs label+label{border-top:1px solid var(--line)}
+.prereqs small{flex:none}
 .tiers{margin:14px 0 0;font-size:13px}
 .tiers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;border:0;padding:0;min-width:0}
 .tiers legend{padding:0 0 6px;font-weight:550}

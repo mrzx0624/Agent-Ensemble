@@ -77,4 +77,67 @@ run(`traceTab='evidence';current.delivery=2;current.artifact='v';
 assert.match(node('traceBody').innerHTML,/本版 · #2 · v/);
 assert.match(node('traceBody').innerHTML,/历史 · #1 · v/);
 assert.match(run("benchmarkBody({groups:[{kind:'read-0',recent:{tasks:1,first_pass:1},status:'unmetered'}]})"),/暂不比较/);
-console.log('PASS console · state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark');
+run(`modal.open=false;current={id:7,level:2,title:"客户端",rev:1,parent:3,state:"ready",next:["claim"],
+  lead:["local","lead"],depends_on:[4],waiting_for:[4],inputs:[],attention:"dependency",
+  events:[{seq:1,role:"经纬 · 架构",action:"create",agent:"Local",ref:"lead",at:"2026-01-02"}]};
+  tasks=[{id:3,state:"active"},{id:4,parent:3,state:"ready",title:"接口<API>"},
+    {id:5,parent:3,state:"done",title:"旧任务"},{id:6,parent:2,state:"active",title:"其他组"},current];
+  refreshInbox();draw(current)`);
+assert.equal(run('pendingItems[0].id'),7);
+assert.equal(run('canRun(current)'),false);
+assert.doesNotMatch(node('actions').innerHTML,/data-step="claim"|data-do="run"/);
+assert.match(node('content').innerHTML,/等待前置/);
+assert.match(node('content').innerHTML,/接口&lt;API&gt;/);
+assert.match(node('content').innerHTML,/data-task-id="4"/);
+assert.equal(run('canRun({id:3,state:"ready"})'),false);
+assert.equal(run('canRun({id:88,state:"ready",children:{89:"done"}})'),false);
+const picker=run('dependencyPicker(tasks[0])');
+assert.match(picker,/value="4"/);
+assert.match(picker,/value="5" disabled/);
+assert.doesNotMatch(picker,/其他组|接口<API>/);
+assert.equal(run('dependencyPicker(null)'),'');
+run(`current.waiting_for=[];current.inputs=[{id:4,delivery:8,title:"接口<API>",artifact:"v<3>"}];draw(current)`);
+assert.match(node('content').innerHTML,/v&lt;3&gt;/);
+assert.match(node('actions').innerHTML,/data-step="claim"/);
+assert.match(node('actions').innerHTML,/data-do="run"/);
+assert.match(run('runCommand(current,project,{})'),/run 7 --agent codex/);
+assert.equal(run('canRun({...current,high:true})'),false);
+run(`step("note")`);
+assert.match(node('modal').innerHTML,/经纬 · 架构/);
+assert.match(node('modal').innerHTML,/合川 · 集成/);
+assert.match(node('modal').innerHTML,/12 条/);
+run(`modal.open=true;traceId=7;traceTab='evidence';
+     current.events.push({...current.events[0],seq:2,role:"合川 · 集成",action:"note",note:"集成用例通过"});fillTrace(current)`);
+assert.match(node('traceBody').innerHTML,/集成用例通过/);
+
+// 多选使用重复的字段名，提交时要保留所有编号。用内存表单截获请求，无需启动服务。
+async function submitFields(){
+  let payload,fields;
+  context.FormData=class {constructor(){return new URLSearchParams(fields)}};
+  node('modal').contains=()=>true;
+  node('modal').close=noop;
+  elements.title={};
+  context.capture=data=>{payload=data};
+  const submit=async values=>{
+    fields=values;payload=null;node('error').textContent='';
+    await form.onsubmit({preventDefault:noop});
+  };
+  run(`modal.open=false;api=async (_,data)=>{capture(data);return {id:8}};sync=async()=>{};toast=()=>{};create(tasks[0])`);
+  const createFields='title=客户端&check=兼容旧版&level=2';
+  await submit(createFields+'&depends_on=4&depends_on=7');
+  assert.equal(payload.parent,3);
+  assert.deepEqual(Array.from(payload.depends_on),[4,7]);
+  await submit(createFields);
+  assert.equal('depends_on' in payload,false);
+  await submit(createFields+Array.from({length:13},(_,i)=>'&depends_on='+(i+10)).join(''));
+  assert.equal(payload,null);
+  assert.match(node('error').textContent,/12/);
+  run('current.rev=13;step("note")');
+  await submit('role=集成&sources=1,2,3,4,5,6,7,8,9,10,11,12');
+  assert.equal(payload.role,'集成');
+  assert.equal(payload.sources.length,12);
+  await submit('role=&sources=1,2,3,4,5,6,7,8,9,10,11,12,13');
+  assert.equal(payload,null);
+  assert.match(node('error').textContent,/12/);
+}
+submitFields().then(()=>console.log('PASS console · state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration'));

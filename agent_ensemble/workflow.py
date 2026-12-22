@@ -30,6 +30,7 @@ _ROLES = {
     "调度员": "调度", "验证员": "验证", "测试工程师": "测试",
 }
 _NAMES = {"统筹": "云舟", "分析": "知微", "评审": "明澈", "监督": "持衡", "顾问": "闻溪",
+          "架构": "经纬", "集成": "合川",
           "规划": "云舟", "测试": "观澜", "调度": "系统", "验证": "系统", "提醒": "系统"}
 _CODING = ("行简", "修远", "景初", "望舒")
 
@@ -77,13 +78,15 @@ TOOLS = [
     tool("create", "由统筹创建任务。"+LEVEL_HELP+"。高影响单独设 high，各档均需监督。",
          ["title", "check", "agent", "ref"], **ACTOR,
          title=string(56), check=string(700, "范围、成功条件、禁区"), level=integer(0, maximum=3),
-         high=dict(type="boolean"), parent=integer(description="实施中父任务 ID，子任务独立验收")),
+         high=dict(type="boolean"), parent=integer(description="实施中父任务 ID，子任务独立验收"),
+         depends_on=dict(type="array", items=integer(), minItems=1, maxItems=12, uniqueItems=True,
+                         description="同一父任务下已有的前置任务 ID，全部按版本验收后才可领取")),
     tool("step", "按最新 rev 推进。claim 领取任务，release 停写，submit 交付，approve 独立复验，reject 退回，"
          "inspect/audit 独立监督，finish 由统筹验收，note 直接交接，flag 升级风险。仅登记可见依据。",
          ["id", "rev", "action", "agent", "ref", "note"], **ACTOR, id=integer(), rev=integer(),
          action=dict(type="string", enum=list(ACTIONS)[1:]), note=string(700, "版本、证据和下一步"),
          reply_to=integer(description="note 可指定承接的事件序号"), role=string(24, "note 的角色"),
-         sources=dict(type="array", items=integer(), minItems=1, maxItems=4, uniqueItems=True,
+         sources=dict(type="array", items=integer(), minItems=1, maxItems=12, uniqueItems=True,
                       description="note 承接的本任务事件序号，与 reply_to 二选一"),
          artifact=string(160, "submit 可绑定产物标识，requires_artifact 时必填。approve/audit/finish 须回传核对的标识"),
          delivery=integer(description="已绑定时，approve/audit/finish 须指明本任务对应的 submit 序号，区别于 rev"),
@@ -169,11 +172,50 @@ def current_delivery(t):
     return {}
 
 
+def needs_version(t):
+    return t.get("requires_artifact") or t["level"] == 3 or t["high"] or bool(t.get("depends_on"))
+
+
+def mark_version_required(db, t):
+    if not t.get("requires_artifact"):
+        t["requires_artifact"] = True
+        save(db, t)
+
+
+def source_delivery(t):
+    proof = current_delivery(t)
+    if t["state"] == "done":
+        final = t["events"][-1]
+        if final["action"] != "finish" or not proof.items() <= final.items():
+            return {}
+    return proof
+
+
+def dependencies(t, db, detail=False):
+    """只信任同级任务最终验收的产物。前置不可后加，已验收任务不可换版。"""
+    ids = t.get("depends_on", [])
+    if not ids or db is None:
+        return ids, []
+    slots = ",".join("?" for _ in ids)
+    rows = db.execute(f"SELECT id,data FROM tasks WHERE parent=? AND state='done' AND id IN ({slots})",
+                      (t["parent"], *ids))
+    accepted = {}
+    for ident, raw in rows:
+        source = json.loads(raw)
+        proof = source_delivery(source)
+        if proof and source["state"] == "done":
+            accepted[ident] = dict(id=ident, **proof)
+            if detail:
+                submitted = source["events"][proof["delivery"]-1]
+                accepted[ident].update(title=source["title"], note=submitted["note"])
+    return [i for i in ids if i not in accepted], [accepted[i] for i in ids if i in accepted]
+
+
 def delivery_fields(t, a):
     fields = {k: a[k] for k in ("delivery", "artifact") if k in a}
     if a["action"] == "submit":
         require("delivery" not in fields, "交付序号由系统生成")
-        require("artifact" in fields or not t.get("requires_artifact"), "返工交付须填写 artifact")
+        require("artifact" in fields or not needs_version(t), "本次交付须填写产物版本 artifact")
         if fields:
             if fields["artifact"].startswith("sha256:"):
                 require(not any(e["action"] == "reject" and e.get("artifact") == fields["artifact"]
@@ -197,6 +239,9 @@ def change(t, a, db, recover=False, *, contributor=False, independent=False):
     require(state != "done" and action in NEXT[state]+["note", "flag"], "当前状态不能执行此操作")
     require(action == "note" or not {"role", "reply_to", "sources"}.intersection(a), "仅 note 可设置角色和上游")
     require(action == "claim" or "scope" not in a, "仅 claim 可设置独占范围")
+    if action in ("claim", "submit") and t.get("depends_on"):
+        waiting, _ = dependencies(t, db)
+        require(not waiting, "请先按版本验收前置任务 " + "、".join(f"#{i}" for i in waiting))
     metadata = delivery_fields(t, a)
     if contributor:
         require(state == "active", "仅在任务执行期间登记实际工作会话")
@@ -276,11 +321,17 @@ def control_rev(t):
     return next(e["seq"] for e in reversed(t["events"]) if e["action"] != "note" or e.get("contributor"))
 
 
-def summary(t):
+def summary(t, db=None, *, detail=False):
     out = {k: t[k] for k in ("id", "title", "parent", "state", "level", "high", "returns", "scope", "owner")}
-    out.update({k: True for k in ("requires_artifact", "independent") if t.get(k)})
+    if t.get("independent"):
+        out["independent"] = True
+    if needs_version(t):
+        out["requires_artifact"] = True
+    waiting, inputs = dependencies(t, db, detail)
+    actions = [action for action in NEXT[t["state"]] if not waiting or action not in ("claim", "submit")]
     return dict(out, rev=len(t["events"]), control_rev=control_rev(t), level_name=LEVELS[t["level"]],
-                next=NEXT[t["state"]], **current_delivery(t))
+                next=actions, depends_on=t.get("depends_on", []), waiting_for=waiting, inputs=inputs,
+                **current_delivery(t))
 
 
 def read(db, task_id):
@@ -356,23 +407,34 @@ class Board:
             if action == "list":
                 if "id" not in a:
                     rows = visible_tasks(db, a.get("after", 0))
-                    return {"tasks": [summary(json.loads(r[0])) for r in rows]}
+                    return {"tasks": [summary(json.loads(r[0]), db) for r in rows]}
                 t = read(db, a["id"])
                 start = a.get("after", max(0, len(t["events"])-8))
                 children = db.execute("SELECT id,state FROM tasks WHERE parent=?", (t["id"],))
-                return dict(summary(t), **resume_info(db, t), check=t["check"], lead=t["lead"], children=dict(children),
-                            events=list(display_events(t, start, 8)))
+                return dict(summary(t, db, detail=True), **resume_info(db, t), check=t["check"], lead=t["lead"],
+                            children=dict(children), events=list(display_events(t, start, 8)))
             if action == "create":
                 high = a.get("high", False)
                 lead = [a["agent"].casefold(), a["ref"].casefold()]
+                ids = a.get("depends_on", [])
+                require(not ids or "parent" in a, "仅子任务可指定前置任务")
                 if "parent" in a:
                     parent = read(db, a["parent"])
                     require(parent["state"] == "active" and lead in (parent["lead"], parent["owner"]),
                             "父任务执行期间，仅统筹或当前执行会话可拆分任务")
                     high |= parent["high"]
+                    mark_version_required(db, parent)
+                    # 只有此前创建的兄弟任务可作为前置，不允许自环、祖先或跨树依赖。
+                    for ident in ids:
+                        source = read(db, ident)
+                        require(source["parent"] == parent["id"], "前置任务必须同属一个父任务")
+                        if source["state"] in ("review", "audit", "accept", "done"):
+                            require(source_delivery(source), f"前置任务 #{ident} 缺少一致的交付版本，请选用有版本的任务")
+                        else:
+                            mark_version_required(db, source)
                 task_id = db.execute("INSERT INTO tasks DEFAULT VALUES").lastrowid
                 t = dict(id=task_id, parent=a.get("parent"), root=parent["root"] if "parent" in a else task_id,
-                         upstream=len(parent["events"]) if "parent" in a else 0,
+                         upstream=len(parent["events"]) if "parent" in a else 0, depends_on=ids,
                          lead=lead, title=a["title"], check=a["check"],
                          level=a.get("level", 1), high=high, state="hold" if high else "ready", returns=0,
                          owner=None, scope=None, authors=[], reviewers=[], supervisors=[], events=[])
@@ -390,7 +452,7 @@ class Board:
                 if review_detail is not None:
                     t["events"][-1]["review_detail"] = review_detail
             save(db, t)
-            return summary(t)
+            return summary(t, db)
 
     def export(self, task_id):
         require(self.path.is_file(), "任务不存在")
