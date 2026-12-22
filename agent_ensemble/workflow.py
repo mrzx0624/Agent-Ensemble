@@ -465,6 +465,8 @@ def summary(t, db=None, *, detail=False):
         out["prompt"] = t["prompt"]
         if "deliverable" in t:
             out["deliverable"] = t["deliverable"]
+        if t.get("launch_issue") and len(t["events"]) == 1:
+            out["launch_issue"] = t["launch_issue"]
     if t.get("team") and t["state"] == "active":
         out["team"] = t["team"]
     if t.get("independent"):
@@ -531,7 +533,7 @@ class Board:
             return dict(id=task_id, count=len(family), archived=not restore)
 
     def invoke(self, name, args, *, recover=False, contributor=False, independent=False, follow_notes=False,
-               review_detail=None, team=None, cross=None, planned_level=None, inference=None, launch=None):
+               review_detail=None, team=None, cross=None, planned_level=None, inference=None, launch=None, launch_issue=None):
         a = validate(name, args)
         action = name.removeprefix(TOOL_PREFIX)
         require(not recover or a.get("action") == "release", "恢复操作只接受 release")
@@ -596,6 +598,8 @@ class Board:
                     t["prompt"] = a["prompt"]
                     if launch:
                         t["deliverable"] = launch[1]
+                        if launch_issue:
+                            t["launch_issue"] = launch_issue
                 if "level" not in a or a["level"] == level:
                     t["route_reason"] = reason
                 event(t, a, "create")

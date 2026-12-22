@@ -168,12 +168,17 @@ class ServiceTest(unittest.TestCase):
             self.assertTrue(result["deliverable"].strip())
             self.assertEqual(task["deliverable"],result["deliverable"])
 
-    def prompt_project(self, *, new=False):
+    def prompt_project(self, *, new=False, plain=False, empty=False):
         project = self.root/"app"
         def git(*args):
             return subprocess.check_output(["git","-c","user.name=test","-c","user.email=test@example.invalid",
                 "-c","core.hooksPath="+os.devnull,"-c","commit.gpgsign=false",*args],cwd=project,env=self.env)
-        if not new:
+        if plain:
+            project.mkdir()
+            if not empty:
+                (project/"app.py").write_text("old\n")
+                (project/".env").write_text("excluded")
+        elif not new:
             project.mkdir()
             git("init","-q","--template=")
             (project/"sample").write_text("old\n")
@@ -184,13 +189,18 @@ class ServiceTest(unittest.TestCase):
 import json,os,re,sys,uuid
 from pathlib import Path
 prompt=sys.stdin.read()
-assert "尾部标记" in prompt
+plain="如何继续优化当前使用的客户端？" in prompt
+if plain:
+    assert "普通目录只读分析" in prompt and "workspace-write" not in sys.argv
+    assert not Path(".env").exists() and not Path(".git").exists()
+else:
+    assert "尾部标记" in prompt
 if "等待停止" in prompt:
     import fcntl,time
     lease=open(__file__,"rb")
     fcntl.flock(lease,fcntl.LOCK_EX)
     time.sleep(30)
-path=Path("sample")
+path=Path("app.py" if plain else "sample")
 ref=str(uuid.uuid4())
 def emit(kind,**data):
     print(json.dumps(dict(type=kind,**data)))
@@ -212,6 +222,9 @@ else:
     elif "workspace-write" in sys.argv:
         path.write_text("fixed\n")
         text="已修改文案"
+    elif plain and not path.exists():
+        assert not list(Path(".").iterdir())
+        text="没有可见源码，仅根据需求提供建议"
     else:
         text="Codex 读到 "+path.read_text()
     emit("thread.started",thread_id=ref)
@@ -253,10 +266,47 @@ else:
     def test_new_project_opens_and_runs_first_isolated_task(self):
         self.check_prompt_runs([("codex","auto","新建 sample 文件，内容为 fixed","patch")],new=True)
 
-    def check_prompt_runs(self, cases, *, new=False):
-        project, value, git = self.prompt_project(new=new)
+    def test_plain_prompt_analyzes_without_git(self):
+        self.check_prompt_runs([("codex","auto","如何继续优化当前使用的客户端？","read"),
+                                ("dsh","auto","如何继续优化当前使用的客户端？","read")],plain=True)
+
+    def test_plain_prompt_with_empty_directory(self):
+        self.check_prompt_runs([("codex","auto","如何继续优化当前使用的客户端？","read")],plain=True,empty=True)
+
+    def test_auto_read_does_not_bypass_dirty_git(self):
+        project, value, _ = self.prompt_project()
+        (project/"sample").write_text("dirty\n")
+        data = dict(agent="codex",ref="lead",mode="auto",requestId="c"*32,rootKey=value["root_key"],
+                    prompt="如何继续优化当前使用的客户端？")
+        self.request("/api/prompt",data,status=400)
+        self.assertFalse(json.load(self.request("/api/state"))["tasks"])
+        self.assertEqual((project/"sample").read_text(),"dirty\n")
+
+    def test_plain_patch_and_missing_setup_keep_one_pending_task(self):
+        project = self.root/"empty"
+        project.mkdir()
+        self.env.update(CODEX_API_KEY="", OPENAI_API_KEY="")
+        value = self.start(project)
+        self.url = urlsplit(value["url"])
+        self.token = parse_qs(self.url.fragment)["token"][0]
+        for i, (prompt,mode,reason) in enumerate([("修改 sample 文案","patch","Git"),
+                ("如何继续优化当前使用的客户端？","read","Codex")],1):
+            data = dict(agent="codex",ref="lead",mode="auto",prompt=prompt,requestId=str(i)*32,rootKey=value["root_key"])
+            result = json.load(self.request("/api/prompt",data))
+            self.assertEqual(json.load(self.request("/api/prompt",data)),result)
+            self.assertEqual((result["started"],result["state"],result["mode"]),(False,"ready",mode))
+            self.assertIn(reason,result["reason"])
+            task = json.load(self.request("/api/tasks/"+str(i)))
+            self.assertEqual((task["launch_issue"],task["prompt"],task["rev"]),(result["reason"],prompt,1))
+        self.assertEqual(len(json.load(self.request("/api/state"))["tasks"]),2)
+        self.assertEqual(list(project.iterdir()),[])
+
+    def check_prompt_runs(self, cases, *, new=False, plain=False, empty=False):
+        project, value, git = self.prompt_project(new=new,plain=plain,empty=empty)
+        self.assertIs(json.load(self.request("/api/state"))["plainDirectory"],plain)
         for i,(agent,mode,prompt,expected) in enumerate(cases,1):
-            prompt += "，尾部标记"
+            if not plain:
+                prompt += "，尾部标记"
             payload=dict(agent=agent,prompt=prompt,ref="lead",rootKey=value["root_key"],requestId=str(i)*32)
             if mode:
                 payload["mode"] = mode
@@ -284,10 +334,15 @@ else:
             self.assertEqual(actions.count("approve"),int(expected=="patch"))
             clients = {e["agent"].lower() for e in task["events"]} & {"codex","dsh"}
             self.assertEqual(clients,{agent})
-            self.assertEqual(git("status","--porcelain"),b"")
+            if plain:
+                self.assertIn("普通目录只读副本",task["events"][1]["note"])
+                expected_files = {} if empty else {"app.py":"old\n",".env":"excluded"}
+                self.assertEqual({f.name:f.read_text() for f in project.iterdir()},expected_files)
+            else:
+                self.assertEqual(git("status","--porcelain"),b"")
         if new:
             self.assertFalse((project/"sample").exists())
-        else:
+        elif not plain:
             self.assertEqual((project/"sample").read_text(),"old\n")
 
     @unittest.skipUnless(os.name == "posix", "进程隔离依赖 POSIX")
@@ -322,7 +377,7 @@ else:
         statefile, = (self.root/"state").glob("*.service.json")
         state = json.loads(statefile.read_bytes())
         state.pop("prompt")
-        for legacy in ({}, {"prompt": True}):
+        for legacy in ({}, {"prompt": True}, {"prompt": "auto"}):
             state.update(legacy)
             statefile.write_text(json.dumps(state))
             with self.assertRaises(subprocess.CalledProcessError) as failure:

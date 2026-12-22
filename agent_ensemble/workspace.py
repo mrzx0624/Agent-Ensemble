@@ -1,4 +1,4 @@
-"""隔离工作目录，只从执行副本取经检查的文件，绝不在其中运行 Git。"""
+"""隔离工作目录。只从 Git 副本取经检查的补丁，普通目录只提供筛选后的只读文本。"""
 import hashlib
 import os
 import re
@@ -7,6 +7,7 @@ import stat
 import subprocess
 import tempfile
 import unicodedata
+from fnmatch import fnmatchcase
 from functools import wraps
 from pathlib import Path
 
@@ -21,7 +22,7 @@ def _guard(fn):
         try:
             return fn(*args, **kwargs)
         except (OSError, subprocess.SubprocessError) as exc:
-            raise ValueError("无法安全处理 Git 工作目录，请检查权限、可用空间和 Git 环境") from exc
+            raise ValueError("无法安全处理工作目录，请检查目录权限、可用空间和运行环境") from exc
     return call
 
 
@@ -184,40 +185,183 @@ def _prepare(project, tmp, *, checkout=False):
     return head
 
 
-def baseline(project, store):
+def plain_directory(project):
+    """仅看所选根；损坏的 .git、工作树指针和断开的链接都不允许降级。"""
+    from projects import canonical
+    root = canonical(project)
+    if any(part.casefold() == ".git" for part in root.parts):
+        raise ValueError("不能将 Git 元数据目录用作分析范围")
+    try:
+        (root/".git").lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+_SOURCE = set("""py pyi js jsx ts tsx mjs cjs vue svelte swift m mm c h cc hh cpp hpp go rs java kt kts
+                 cs fs scala rb php lua dart ex exs erl hs r sh bash zsh html htm css scss less md mdx rst""".split())
+_SKIP = set("""node_modules vendor packages deps pods venv env __pycache__ target dist build out bin obj
+               coverage cache deriveddata third_party site-packages logs tmp temp backups generated bower_components""".split())
+_PRIVATE = re.compile(r"secret|credential|password|passwd|private|token|(?:api|access)[-_]?key|"
+                      r"(?:^|[-_.])(?:keys?|config|settings|auth|env|local|id_rsa|pem)(?:[-_.]|$)")
+_CREDENTIAL = re.compile(rb"""-----BEGIN [^\n]*PRIVATE KEY|(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{12,}|"""
+                         rb"""(?:key|secret|token|password|passwd|authorization)["']?\s*[:=]\s*["']?[^\s'"]{6,}""", re.I)
+_ENTRY_LIMIT, _BYTE_LIMIT, _FILE_LIMIT = 4096, 8*1024*1024, 512*1024
+
+
+def _plain_snapshot(project, target=None):
+    """从目录描述符采集一份有界、无链接的文本快照。只把通过筛选的文件写到私有副本。"""
+    from projects import canonical
+    root = canonical(project)
+    remaining, budget = _ENTRY_LIMIT, _BYTE_LIMIT
+    stamps, contents = {}, {}
+    changed = "普通目录已变化，请重新发起"
+
+    def stamp(info):
+        return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size, info.st_nlink
+
+    def read(fd, name, info):
+        nonlocal budget
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > _FILE_LIMIT:
+            return None
+        budget -= info.st_size
+        if budget < 0:
+            raise ValueError("普通目录待检查文本超过 8 MiB，请选择更小的目录")
+        raw = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(raw, "rb") as stream:
+            if stamp(os.fstat(raw)) != stamp(info):
+                raise ValueError(changed)
+            data = stream.read(info.st_size+1)
+            if len(data) != info.st_size or stamp(os.fstat(raw)) != stamp(info):
+                raise ValueError(changed)
+        try:
+            data.decode("utf-8")
+        except UnicodeError:
+            return None
+        return None if re.search(rb"[\x00-\x08\x0b\x0e-\x1f]", data) else data
+
+    def walk(parent, name, info, folder, depth, ignored):
+        nonlocal remaining
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent)
+        try:
+            if stamp(os.fstat(fd)) != stamp(info):
+                raise ValueError(changed)
+            stamps[folder] = stamp(info)
+            entries = set()
+            with os.scandir(fd) as listing:
+                for entry in listing:
+                    remaining -= 1
+                    if remaining < 0:
+                        raise ValueError("普通目录超过 4096 个条目，请选择更小的目录")
+                    entries.add(entry.name)
+            if any(key.casefold() == ".git" for key in entries):
+                if not depth:
+                    raise ValueError(changed)
+                return
+            # 按末段通配符保守排除，不用 ! 重新放行。无法安全理解的规则跳过整棵子树。
+            for marker in entries:
+                if marker.casefold() not in (".gitignore", ".ignore", ".codexignore", ".agentignore"):
+                    continue
+                meta = os.stat(marker, dir_fd=fd, follow_symlinks=False)
+                stamps[folder/marker] = stamp(meta)
+                rules = read(fd, marker, meta)
+                if rules is None or len(rules) > 16384:
+                    return
+                for rule in rules.decode("utf-8-sig").splitlines():
+                    if rule and not rule.startswith(("#", "!")):
+                        if len(ignored) >= 256 or "\\" in rule or "[" in rule:
+                            return
+                        ignored += (rule.rstrip(" /").split("/")[-1].casefold(),)
+            for child in entries:
+                key = child.casefold()
+                if (child.startswith(".") or not child.isprintable() or key.endswith((".git", ".min.js", ".min.css"))
+                        or key in _SKIP or _PRIVATE.search(key)
+                        or any(fnmatchcase(key, pattern) for pattern in ignored)):
+                    continue
+                path = folder/child
+                try:
+                    _name(path.as_posix())
+                except ValueError:
+                    continue
+                meta = os.stat(child, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISDIR(meta.st_mode):
+                    if depth < 8 and meta.st_dev == info.st_dev:
+                        walk(fd, child, meta, path, depth+1, ignored)
+                elif key in ("readme", "readme.txt", "changelog", "contributing") or path.suffix[1:].casefold() in _SOURCE:
+                    data = read(fd, child, meta)
+                    if data is None or _CREDENTIAL.search(data):
+                        continue
+                    stamps[path] = stamp(meta)
+                    contents[path] = hashlib.sha256(data).digest()
+                    if target is not None:
+                        dest = target/path
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        with dest.open("xb") as stream:
+                            stream.write(data)
+        finally:
+            os.close(fd)
+            if stamp(os.stat(name, dir_fd=parent, follow_symlinks=False)) != stamp(info):
+                raise ValueError(changed)
+
+    # 分段固定父路径。核验和实际打开之间即使祖先目录换成链接，也不能沿它读取文件。
+    fd = None
+    flags = getattr(os, "O_SEARCH", getattr(os, "O_PATH", os.O_RDONLY)) | os.O_NOFOLLOW | os.O_DIRECTORY
+    try:
+        for component in root.parent.parts:
+            child = os.open(component, flags, dir_fd=fd)
+            if fd is not None:
+                os.close(fd)
+            fd = child
+        walk(fd, root.name, root.lstat(), Path("."), 0, ())
+    finally:
+        if fd is not None:
+            os.close(fd)
+    digest = hashlib.sha256()
+    for path in sorted(contents):
+        digest.update(path.as_posix().encode()+b"\0"+contents[path])
+    return "plain:"+digest.hexdigest(), stamps
+
+
+def baseline(project, store, *, allow_plain=False):
     """只读预检。仅向外返回固定提示，避免泄露文件名和命令输出。"""
     if os.name != "posix":
         return "自主执行需要 macOS 或 Linux"
-    if not shutil.which("git", path=os.defpath):
-        return "请先安装 Git 2.29 或更高版本"
     try:
-        if not (project / ".git").is_symlink() and not (project / ".git").exists():
+        plain = plain_directory(project)
+        if plain and not allow_plain:
             return "请选择包含 .git 的仓库根目录"
         if store.resolve().is_relative_to(project):
             return "请将任务数据目录设在项目之外"
         if Path(tempfile.gettempdir()).resolve().is_relative_to(project):
             return "请将临时目录设在项目之外"
+        if plain:
+            _plain_snapshot(project)
+            return None
+        if not shutil.which("git", path=os.defpath):
+            return "请先安装 Git 2.29 或更高版本"
         with tempfile.TemporaryDirectory(prefix="ensemble-check-") as tmp:
             _prepare(project, Path(tmp))
     except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError):
-        return "预检未完成，请检查 Git 版本、仓库权限或稍后重试"
+        return "预检未完成，请检查目录权限和运行环境，或稍后重试"
     except ValueError as exc:
         return str(exc)
     return None
 
 
-def _scan(root):
+def _scan(root, *, plain=False):
     """检查工作文件和 Git 控制文件。普通 git status 可以刷新 index。"""
     result = {}
 
     def walk(folder):
         for path in folder.iterdir():
             name = path.relative_to(root).as_posix()
-            internal = name == ".git" or name.startswith(".git/")
+            internal = not plain and (name == ".git" or name.startswith(".git/"))
             if not internal:
                 _name(name)
             info = path.lstat()
             if stat.S_ISDIR(info.st_mode):
+                if plain:
+                    result[name] = None
                 walk(path)
             elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise ValueError(f"不允许链接、设备或特殊文件：{name}")
@@ -228,7 +372,7 @@ def _scan(root):
                         digest.update(block)
                 result[name] = (bool(info.st_mode & stat.S_IXUSR), digest.digest())
 
-    if root.is_symlink() or (root / ".git").is_symlink() or not (root / ".git").is_dir():
+    if root.is_symlink() or (not plain and ((root / ".git").is_symlink() or not (root / ".git").is_dir())):
         raise ValueError("隔离目录或 Git 元数据异常")
     walk(root)
     return result
@@ -246,7 +390,7 @@ def _patch(repo):
 
 class Workspace:
     @_guard
-    def __init__(self, project: Path, root: Path):
+    def __init__(self, project: Path, root: Path, *, allow_plain=False):
         self.project = project.resolve(strict=True)
         self.root = root.resolve(strict=True)
         if self.project != project.absolute():
@@ -254,20 +398,28 @@ class Workspace:
         if self.root.is_relative_to(self.project):
             raise ValueError("隔离目录必须在项目之外")
         self.base = Path(tempfile.mkdtemp(dir=self.root, prefix="base-"))
-        self.head = _prepare(self.project, self.base, checkout=True)
-        self._files = _scan(self.base)
+        self.plain = allow_plain and plain_directory(self.project)
+        if self.plain:
+            self.head, self._source = _plain_snapshot(self.project, self.base)
+        else:
+            self.head = _prepare(self.project, self.base, checkout=True)
+        self._files = _scan(self.base, plain=self.plain)
         self._copies = {}
         self._patch = b""
 
     @_guard
     def check(self):
         self._check_base()
+        if self.plain:
+            if _plain_snapshot(self.project) != (self.head, self._source):
+                raise ValueError("普通目录已变化，请重新发起")
+            return
         if _head(self.project) != self.head:
             raise ValueError("原项目 HEAD 已变化")
         _status(self.project, self.base)
 
     def _check_base(self):
-        if _scan(self.base) != self._files:
+        if _scan(self.base, plain=self.plain) != self._files:
             raise ValueError("集成副本在合并之外被修改")
 
     @_guard
@@ -275,6 +427,8 @@ class Workspace:
         self._check_base()
         if scope is not None:
             scope = tuple(scope)
+            if self.plain and scope:
+                raise ValueError("普通目录只支持只读分析")
             for name in scope:
                 _name(name)
         path = Path(tempfile.mkdtemp(dir=self.root, prefix="session-"))
@@ -301,7 +455,11 @@ class Workspace:
                     _name(name)
             if scope is not None and (allowed is None or tuple(allowed) != scope):
                 raise ValueError("不能更换并发副本的写入范围")
-            files = _scan(path)
+            files = _scan(path, plain=self.plain)
+            if self.plain:
+                if allowed is None or allowed or files != original:
+                    raise ValueError("普通目录只支持只读分析，不允许更改副本")
+                continue
             added = files.keys() - original.keys()
             for name in added:
                 _name(name)
@@ -361,6 +519,8 @@ class Workspace:
     @_guard
     def restore(self, patch, allowed):
         """只在新副本重放补丁，重新检查实际路径、文件类型、独占范围和最终字节。"""
+        if self.plain and (patch or allowed):
+            raise ValueError("普通目录不允许重放补丁")
         if not patch:
             return
         if not allowed or len(patch) > _LIMIT:

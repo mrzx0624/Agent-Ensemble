@@ -34,7 +34,7 @@ const agentOptions=`<option value="">请选择 Agent</option><option value="code
 const checks=['review','audit','accept','hold','stopping'];
 const modal=$('modal');
 let tasks=[],current=null,selected=null,project='',filter='all',loaded=false,requestSeq=0,toastTimer;
-let entryPath='',storeDir='',instance='',rootKey='',preferences={calls:''},visibleTasks=40,visibleEvents=30;
+let entryPath='',storeDir='',instance='',rootKey='',plainDirectory=false,preferences={calls:''},visibleTasks=40,visibleEvents=30;
 const link=new URLSearchParams(location.hash.slice(1));
 const nativeAgent=value=>['codex','dsh'].includes(value)?value:'';
 let token=link.get('token'),signer='local',tabAgent='',draft=null,pendingPrompt=null,launchNotice=null;
@@ -424,6 +424,7 @@ function draw(t){
     </div></div>`;
   const detail=$('content');
   const split=t.state==='active'&&(mine(t.lead)||mine(t.owner));
+  const issue=t.rev===1&&(t.launch_issue||(launchNotice?.id===t.id&&launchNotice.state===t.state&&launchNotice.reason));
   detail.innerHTML=`<div class="details">
    ${button('back','任务列表','link','back','id="mobileBack"')}
    <div class="between">
@@ -433,7 +434,7 @@ function draw(t){
     <div class="row">${iconBtn('handoff','复制交接','copy')+iconBtn('export','导出会话索引','download')}</div>
    </div>
    <h1 class="title">${esc(t.title)}</h1>
-   ${launchNotice?.id===t.id&&launchNotice.state===t.state?`<p class="warning body">${esc(launchNotice.reason)}</p>`:''}
+   ${issue?`<p class="warning body" role="status">${esc(issue)}</p>`:''}
    ${t.prompt?`<details class="originalPrompt"><summary>原始需求</summary><p class="body">${esc(t.prompt)}</p></details>`:''}
    ${t.deliverable?`<h3>预期交付</h3><p class="body">${esc(t.deliverable)}</p>`:''}
    ${t.prompt||t.deliverable?'<h3>验收条件</h3>':''}
@@ -488,6 +489,11 @@ async function sync(focus,seq){
     }
     project=s.project;tasks=s.tasks;loaded=true;
     entryPath=s.entry||'';storeDir=s.storeDir||'';rootKey=s.rootKey||'';
+    const plain=s.plainDirectory===true;
+    if(plainDirectory!==plain){
+      plainDirectory=plain;
+      document.querySelectorAll('.promptHint').forEach(hint=>updatePromptHint(hint,hint.closest('form').elements.agent.value));
+    }
     if(!sameList||!knownIssues)refreshInbox();
     const base=project.split(/[/\\]/).filter(Boolean).pop()||project;
     $('projectName').textContent=base;$('project').title=project;
@@ -526,7 +532,7 @@ async function sync(focus,seq){
 function locked(){
   clearTimeout(retry);stream?.abort();
   connected=false;loaded=false;tasks=[];current=null;selected=null;
-  requestSeq++;entryPath='';storeDir='';project='';instance='';rootKey='';
+  requestSeq++;entryPath='';storeDir='';project='';instance='';rootKey='';plainDirectory=false;
   tabAgent='';draft=pendingPrompt=launchNotice=null;
   $('main').classList.remove('selected','fresh');$('search').disabled=true;
   $('new').hidden=false;$('projectName').textContent='实时控制台';$('project').title='项目与接入';$('mobileProject').textContent='';
@@ -637,7 +643,7 @@ function newProjectDialog(){
   const form=modal.querySelector('form'),send=form.querySelector('[type=submit]');
   form.oninput=()=>{
     const data=Object.fromEntries(new FormData(form));
-    $('initHint').textContent=data.initGit?'创建一条空提交，便于在隔离副本中执行任务。':'仅建空目录，可先登记任务。执行前需初始化 Git 并提交。';
+    $('initHint').textContent=data.initGit?'创建一条空提交，便于在隔离副本中执行任务。':'仅建空目录。放入源码或说明后可只读分析，生成补丁需初始化 Git 并提交。';
     let cmd='';
     $('error').textContent='';
     if(data.folderName&&data.saveParent){
@@ -705,19 +711,20 @@ async function diagnose(){
 function help(){
   popup('使用指南',`${loaded?'<p>点项目名称或「项目与接入」检查环境、复制配置命令或调整本页偏好。</p>'+button('setup','项目与接入','link','plug'):'<p>打开本机服务返回的完整私有链接。</p>'}
     <h3>发起任务</h3><p>写下需求，点「开始执行」或按 ⌘ / Ctrl + Enter。系统会自动规划任务，打开详情即可查看预期交付和验收条件。Codex 或 DSH 工作空间会沿用对应的 Agent。手选目录时首次需选择 Agent。</p>
-    <p>排查问题时提供分析结论。明确要求修改时，Codex 可在隔离副本中生成补丁，检查差异并独立复核，由你决定是否合入。DSH 仅支持只读分析。高影响任务需先经独立监督。</p>
+    <p>普通目录也可以发起只读分析，隔离副本仅包含筛选后的源码和说明。生成补丁需选中有提交、无未提交改动的 Git 仓库根目录。</p>
+    <p>Codex 在隔离副本中生成补丁，检查差异并独立复核，由你决定是否合入。DSH 仅支持只读分析。高影响任务需先经独立监督。缺少客户端、密钥或补丁所需的 Git 仓库时，任务会保留，详情中可查看原因。</p>
     <p>只想了解原因，可写「只分析，不要修改」。只想保存需求，在开头写「仅登记」，不会调用模型。</p>
     ${loaded?`<p>需要自定义程序或手填验收条件时，可使用${button('manual','高级登记','link')}。</p>`:''}
     <h3>待办与追溯</h3><p>点铃铛查看异常、复核与验收。点击待办直达对应记录。点「协作脉络」按实际事件查看上下游、时间线和复核证据。已验收的整组任务可以归档，在待办中恢复。</p>
     <h3>快速定位</h3><p>按 ⌘ K 或 Ctrl K 搜索任务。用上下方向键选择，按回车打开。点「待检查」集中查看需要监督、复核或验收的任务。</p>
     <h3>拆分与依赖</h3><p>从执行中的任务点「拆分任务」，勾选需要先验收的同级任务。点击前置任务可查看对应的交付记录。全部前置验收后才能领取。未设置前置的任务可独立推进。</p>
-    <h3>已有任务</h3><p>没有子任务的普通任务，待领取时可点「自主执行」。核对 Agent 和命令后在终端运行。中断后如有可用进度，可从原步骤继续。高影响任务须先经独立监督。</p>
+    <h3>已有任务</h3><p>没有子任务的普通任务，待领取时可点「自主执行」。终端执行仍需有提交且干净的 Git 仓库根目录。核对 Agent 和命令后在终端运行。中断后如有可用进度，可从原步骤继续。高影响任务须先经独立监督。</p>
     <h3>分工与验收</h3><p>经纬记录前置关系，闻溪协调模块分歧，合川验证合并副本。开启严格验收后，明澈先设计验收用例，观澜在交付前互测，再由独立会话复核。手动补充职责只影响记录显示。</p>
     <h3>协作成效</h3><p>查看本机共享队列、本项目首次通过率、各分工的方法对照与回退。队列按优先级放行，同级先到先用，等待越久越优先。</p>
     <h3>如何自动分工</h3><p>根据任务名称、验收条件和前置依赖判断。规划发现更多依赖时会增加复核。</p>${levels.map((name,i)=>`<p><strong>${name}</strong>　${levelHints[i]}。</p>`).join('')}
     <h3>模型与推理强度</h3><p>「当前分工」显示预估配置。展开交接记录中的模型请求，可核对调整原因、客户端回报和本次用量。未回报的配置只能确认请求值。</p>
     <h3>交接与复核</h3><p>点任务右上角「复制交接」，把指令发给负责的会话。通过 MCP 提交的进度会实时显示。高影响或累计退回两次会触发独立监督。</p>
-    <h3>本机连接</h3><p>控制台链接含临时凭据，请勿转发。开始执行会调用选定的模型，可能产生费用。后台进程需配置对应的 API 密钥，请勿将密钥写入任务。关闭页面后后台继续运行。</p>`);
+    <h3>本机连接</h3><p>控制台链接含临时凭据，请勿转发。调用模型可能产生费用。后台进程需配置对应的 API 密钥，请勿将密钥写入任务。关闭页面后后台继续运行。</p>`);
 }
 function scopeLabel(kind){
   const parts=/^(read|write)-([0-3])(-strict)?$/.exec(kind);
@@ -979,6 +986,12 @@ function promptDialog(){
   popup('新建任务',`<p class="clip" title="${esc(project)}">${esc(project)}</p>`+promptFields());
   bindPrompt(modal.querySelector('form'));
 }
+function updatePromptHint(hint,selected){
+  const scope=plainDirectory?'普通目录仅在隔离副本中只读分析筛选后的源码和说明。生成补丁需有提交且干净的 Git 仓库。':
+    selected==='dsh'?'DSH 只读分析隔离副本。':selected?'在隔离副本中分析或生成补丁，不会自动合入。':'';
+  const text=(selected?'':'请选择执行任务的 Agent。')+scope+'调用模型可能产生费用，请勿输入密钥。';
+  if(hint.textContent!==text)hint.textContent=text;
+}
 function bindPrompt(form){
   const {prompt,agent}=form.elements, key=rootKey, session=instance;
   const send=form.querySelector('[type=submit]'),error=form.querySelector('.promptError');
@@ -993,10 +1006,7 @@ function bindPrompt(form){
     send.disabled=busy||!prompt.value.trim()||!selected;
     send.textContent=busy?'正在提交…':'开始执行';
     send.title=shortcut+' + Enter';
-    const scope=!selected?'请选择执行任务的 Agent。':selected==='dsh'?'DSH 只读分析隔离副本。':
-      '在隔离副本中分析或生成补丁，不会自动合入。';
-    const text=scope+'调用模型可能产生费用，请勿输入密钥。';
-    if(hint.textContent!==text)hint.textContent=text;
+    updatePromptHint(hint,selected);
   }
   form.oninput=e=>{
     if(!loaded||key!==rootKey||session!==instance)return;
@@ -1035,8 +1045,7 @@ function bindPrompt(form){
       if(session!==instance)return;
       pendingPrompt.busy=false;
       preview();
-      const suggest=err.status===400&&!err.message.includes('仅登记');
-      const msg=err.status?err.message+(suggest?' 如需保存需求，可在开头写「仅登记」。':''):'尚未确认是否发起成功。请检查连接，保留原内容重试。';
+      const msg=err.status?err.message:'尚未确认是否发起成功。请检查连接，保留原内容重试。';
       error.textContent=msg;
       if(!form.isConnected)toast(msg);
       return;
@@ -1048,7 +1057,8 @@ function bindPrompt(form){
     launchNotice=result.reason?result:null;
     $('search').value='';filter='all';
     await sync(result.id);
-    toast(result.reason||(result.started?'已发起任务 #':'已登记任务 #')+result.id);
+    if(current?.id!==result.id||!current.launch_issue)
+      toast(result.reason||(result.started?'已发起任务 #':'已登记任务 #')+result.id);
   };
   preview();
 }

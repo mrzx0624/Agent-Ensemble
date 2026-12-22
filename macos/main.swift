@@ -442,7 +442,7 @@ private final class NewProjectForm: NSObject, NSTextFieldDelegate {
             hint.textColor = .secondaryLabelColor
             hint.stringValue = initialize.state == .on
                 ? "创建本地空提交，支持隔离执行。不会连接远程仓库。"
-                : "只建空目录，可先登记任务。执行前需准备 Git 提交。"
+                : "只建空目录，支持只读分析。生成补丁需先准备 Git 提交。"
         }
     }
 }
@@ -746,7 +746,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private let retry = NSButton(), agentProjects = NSButton(), startFromAgent = NSButton()
     private let createButton = NSButton(), startNew = NSButton()
     private let setup = NSButton(), recent = NSButton()
-    private let recentMenu = NSMenu(title: "最近项目")
+    private let recentPopover = NSPopover()
     private var history = UserDefaults.standard.stringArray(forKey: "recentPaths") ?? []
     private var historyKeys = UserDefaults.standard.dictionary(forKey: "recentRootKeys") as? [String:String] ?? [:]
     private var historyAgents = UserDefaults.standard.dictionary(forKey: "recentAgents") as? [String:String] ?? [:]
@@ -783,7 +783,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         for button in [agentProjects, startFromAgent] {
             configure(button, "打开 Agent 项目", "list.bullet.rectangle", #selector(chooseAgentProject))
         }
-        configure(recent, "", "clock.arrow.circlepath", #selector(showRecent), "最近项目 · 移除或清除记录")
+        configure(recent, "", "clock.arrow.circlepath", #selector(showRecent), "最近项目")
         configure(setup, "设置", "slider.horizontal.3", #selector(wizard), "选择要接入的 Agent")
         configure(refresh, "", "arrow.clockwise", #selector(reload), "刷新控制台")
         configure(browser, "", "safari", #selector(openBrowser), "在默认浏览器中打开")
@@ -891,7 +891,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         fromAgent.keyEquivalentModifierMask = [.command, .shift]
         fromAgent.target = self
         projectMenu.addItem(withTitle: "打开项目…", action: #selector(selectProject), keyEquivalent: "o").target = self
-        projectMenu.addItem(withTitle: "最近项目", action: nil, keyEquivalent: "").submenu = recentMenu
+        projectMenu.addItem(withTitle: "最近项目", action: #selector(showRecent), keyEquivalent: "").target = self
         updateRecent()
         projectMenu.addItem(withTitle: "设置向导…", action: #selector(wizard), keyEquivalent: ",").target = self
         projectMenu.addItem(withTitle: "刷新控制台", action: #selector(reload), keyEquivalent: "r").target = self
@@ -1062,52 +1062,84 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         UserDefaults.standard.set(historyKeys, forKey: "recentRootKeys")
         historyAgents = historyAgents.filter { historyKeys.values.contains($0.key) && AgentChoice.workspace($0.value) != nil }
         UserDefaults.standard.set(historyAgents, forKey: "recentAgents")
-        recentMenu.removeAllItems()
-        let removeMenu = NSMenu(title: "移除单条记录")
-        for path in history {
-            let url = URL(fileURLWithPath: path, isDirectory: true)
-            let agent = historyKeys[path].flatMap { historyAgents[$0] }
-            let title = url.lastPathComponent + "   ·   " + url.deletingLastPathComponent().lastPathComponent
-            let item = recentMenu.addItem(withTitle: title + (agent.map { "   ·   " + $0 } ?? ""),
-                                          action: #selector(openRecent(_:)), keyEquivalent: "")
-            item.representedObject = path
-            item.toolTip = path
-            item.target = self
-            item.state = project?.path == path ? .on : .off
-            let remove = removeMenu.addItem(withTitle: item.title, action: #selector(removeRecent(_:)), keyEquivalent: "")
-            remove.target = self
-            remove.representedObject = path
-            remove.toolTip = path
-        }
-        if history.isEmpty {
-            recentMenu.addItem(withTitle: "选择项目…", action: #selector(selectProject), keyEquivalent: "").target = self
-        } else {
-            recentMenu.addItem(.separator())
-            recentMenu.addItem(withTitle: removeMenu.title, action: nil, keyEquivalent: "").submenu = removeMenu
-            let clear = recentMenu.addItem(withTitle: "清除最近记录", action: #selector(clearRecent), keyEquivalent: "")
-            clear.target = self
-            clear.toolTip = "仅清除本应用的最近项目列表，保留项目文件、任务和运行中的服务。"
-        }
+        if recentPopover.isShown { renderRecent() }
     }
 
-    @objc private func removeRecent(_ sender: NSMenuItem) {
-        guard !busy, let path = sender.representedObject as? String else { return }
+    private func rememberProject(_ path: String, key: String, agent: AgentChoice?) {
+        historyKeys[path] = key
+        historyAgents[key] = agent?.rawValue
+        history = recentPaths(history, adding: path)
+        updateRecent()
+    }
+
+    private func renderRecent() {
+        let size = NSSize(width: 340, height: 42 + 46 * CGFloat(history.count))
+        let controller = recentPopover.contentViewController ?? NSViewController()
+        let list = NSView(frame: NSRect(origin: .zero, size: size))
+        let title = NSTextField(labelWithString: history.isEmpty ? "暂无最近项目" : "最近项目")
+        title.font = .systemFont(ofSize: 12, weight: .medium)
+        title.textColor = .secondaryLabelColor
+        title.frame = NSRect(x: 16, y: size.height - 30, width: 290, height: 18)
+        list.addSubview(title)
+        for (index, path) in history.enumerated() {
+            let url = URL(fileURLWithPath: path, isDirectory: true)
+            let name = url.lastPathComponent
+            let agent = historyKeys[path].flatMap { historyAgents[$0] }
+            let y = size.height - 78 - CGFloat(index) * 46
+            let open = NSButton(title: name, target: self, action: #selector(openRecent(_:)))
+            open.identifier = NSUserInterfaceItemIdentifier(path)
+            open.isBordered = false
+            open.alignment = .left
+            open.toolTip = path
+            open.frame = NSRect(x: 14, y: y, width: 274, height: 42)
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byTruncatingMiddle
+            style.lineSpacing = 2
+            let heading = name + (agent.map { "  ·  " + $0 } ?? "")
+            let label = NSMutableAttributedString(string: heading, attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium), .paragraphStyle: style,
+                .foregroundColor: project?.path == path ? NSColor.controlAccentColor : NSColor.labelColor])
+            label.append(NSAttributedString(string: "\n" + url.deletingLastPathComponent().path, attributes: [
+                .font: NSFont.systemFont(ofSize: 11), .paragraphStyle: style, .foregroundColor: NSColor.secondaryLabelColor]))
+            open.attributedTitle = label
+            list.addSubview(open)
+
+            let remove = NSButton()
+            configure(remove, "", "xmark", #selector(removeRecent(_:)), "仅移除这条记录，保留文件和任务")
+            remove.identifier = open.identifier
+            remove.setAccessibilityLabel("从最近项目移除 \(name)")
+            remove.isBordered = false
+            remove.contentTintColor = .secondaryLabelColor
+            remove.frame = NSRect(x: 298, y: y+6, width: 30, height: 30)
+            list.addSubview(remove)
+        }
+        controller.view = list
+        recentPopover.contentViewController = controller
+        recentPopover.contentSize = size
+    }
+
+    @objc private func removeRecent(_ sender: NSButton) {
+        guard !busy, let path = sender.identifier?.rawValue else { return }
         history.removeAll { $0 == path }
         updateRecent()
     }
 
-    @objc private func clearRecent() {
-        guard !busy else { return }
-        history = []
-        updateRecent()
-    }
     @objc private func showRecent() {
-        guard !busy else { return }
-        recentMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: recent.bounds.maxY + 5), in: recent)
+        guard !busy, window.attachedSheet == nil, let content = window.contentView else { return }
+        if recentPopover.isShown { recentPopover.close(); return }
+        if !window.isVisible || window.isMiniaturized { showWindow() }
+        renderRecent()
+        recentPopover.behavior = .transient
+        if recent.window != nil && !recent.visibleRect.isEmpty {
+            recentPopover.show(relativeTo: recent.bounds, of: recent, preferredEdge: .minY)
+        } else {
+            let anchor = NSRect(x: content.bounds.midX, y: content.bounds.maxY-1, width: 1, height: 1)
+            recentPopover.show(relativeTo: anchor, of: content, preferredEdge: .minY)
+        }
     }
-    @objc private func openRecent(_ sender: NSMenuItem) {
-        guard !busy, let path = sender.representedObject as? String else { return }
-        if !window.isVisible { showWindow() }
+    @objc private func openRecent(_ sender: NSButton) {
+        guard !busy, let path = sender.identifier?.rawValue, history.contains(path) else { return }
+        recentPopover.close()
         guard let key = historyKeys[path], !key.isEmpty else {
             offerDirectory("旧版最近记录缺少目录身份，请重新选择。")
             return
@@ -1120,6 +1152,8 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         let agent = source?.0 ?? AgentChoice.workspace(historyAgents[key])
         if project != url || console?.root_key != key || projectAgent != agent {
             connect(url, key: key, agent: agent, item: source?.1)
+        } else if source != nil {
+            rememberProject(path, key: key, agent: agent)
         }
     }
 
@@ -1232,7 +1266,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         if let console { NSWorkspace.shared.open(console.url) }
     }
     @objc private func retryAction() {
-        if let project, let projectKey { connect(project, key: projectKey, agent: projectAgent) } else { selectProject() }
+        if let project, let projectKey { connect(project, key: projectKey, agent: projectAgent, remember: false) } else { selectProject() }
     }
     @objc private func reload() {
         // Preserve the current WebKit session and its signer on a normal refresh.
@@ -1254,7 +1288,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         alert.beginSheetModal(for: window) { [weak self] result in
             if let self, result == .alertSecondButtonReturn, self.console?.instance == console.instance {
                 self.connect(project, key: console.root_key, agent: self.projectAgent,
-                             stopping: console.instance, restart: restart)
+                             stopping: console.instance, restart: restart, remember: false)
             }
         }
     }
@@ -1303,8 +1337,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
 
     private func connect(_ path: URL, key: String?, agent: AgentChoice? = nil, item: ProjectCatalog.Item? = nil,
-                         stopping: String? = nil, restart: Bool = false, showSetup: Bool = false) {
+                         stopping: String? = nil, restart: Bool = false, showSetup: Bool = false, remember: Bool = true) {
         guard !busy else { return }
+        recentPopover.close()
         // Send exactly the selected path. A replaced path must not silently select a symlink target.
         project = path
         projectKey = key
@@ -1339,11 +1374,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                 switch result {
                 case .success(let session?):
                     self.projectKey = session.root_key
-                    self.historyKeys[path.path] = session.root_key
-                    // A manually opened folder has no source, including a previously selected workspace.
-                    self.historyAgents[session.root_key] = agent?.rawValue
-                    self.history = recentPaths(self.history, adding: path.path)
-                    self.updateRecent()
+                    if remember { self.rememberProject(path.path, key: session.root_key, agent: agent) }
                     self.display(session)
                     if showSetup { self.wizard() }
                 case .success(nil):

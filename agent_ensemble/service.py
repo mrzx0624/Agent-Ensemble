@@ -19,25 +19,28 @@ import re
 from workflow import TOOL_PREFIX, display_events, infer_route, prompt_plan, prompt_risk, read, require, summary, validate, visible_tasks
 from progress import resume_info
 from projects import root_key
+from workspace import baseline, plain_directory
+
+PROMPT_CAPABILITY = "plain-read"
 
 
-def diagnostics(project, store, agents):
+def diagnostics(project, store, agents, *, allow_plain=True):
     """按需检查当前进程的环境，不启动客户端，不回传路径、密钥或登录信息。"""
-    from workspace import baseline
-    problem = baseline(project, store)
+    problem = baseline(project, store, allow_plain=allow_plain)
     codex, dsh = bool(agents.get("codex")), bool(agents.get("dsh"))
     codex_key = "codex" in agents and bool(os.environ.get("CODEX_API_KEY") or os.environ.get("OPENAI_API_KEY"))
     key = "dsh" in agents and bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
     checks = [
         dict(id="project", label="项目基线", ok=problem is None,
-             message=problem or "Git 根目录干净，未发现受限文件"),
+             message=problem or ("普通目录可在控制台只读分析，生成补丁需要干净的 Git 仓库和提交"
+                                 if plain_directory(project) else "Git 根目录干净，未发现受限文件")),
         dict(id="codex", label="Codex", ok=codex and codex_key,
              message="未找到 Codex，请检查安装位置或 PATH" if not codex else
-                     "隔离执行需在终端配置 CODEX_API_KEY 或 OPENAI_API_KEY，不读取桌面登录" if not codex_key else
+                     "Codex 隔离执行需要在启动环境中配置 CODEX_API_KEY 或 OPENAI_API_KEY，不读取桌面登录" if not codex_key else
                      "已找到客户端和环境变量，密钥有效性未验证"),
         dict(id="dsh", label="DSH", ok=dsh and key,
              message="未找到 DSH，请检查安装位置或 PATH" if not dsh else
-                     "请在启动环境中设置 DEEPSEEK_API_KEY" if not key else
+                     "DSH 隔离执行需要在启动环境中设置 DEEPSEEK_API_KEY" if not key else
                      "已找到客户端和环境变量，密钥有效性未验证")
     ]
     return dict(checks=[c for c in checks if c["id"] == "project" or c["id"] in agents])
@@ -170,6 +173,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 require(original == signature, "该请求已提交，请核对原任务")
                 return reply
             require(not self.stopping.is_set(), "服务正在停止")
+            launch_issue = None
             if execute:
                 require(len(self.jobs) < LIMIT and not (self.jobs and (write or any(j[2] for j in self.jobs.values()))),
                         "当前目录的执行名额已满或有补丁在处理，请稍后重试")
@@ -177,24 +181,33 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 require(not write or level != 0, "提示词要求只读，无法生成补丁")
                 minimum = 3 if write or level == 3 else 2 if level >= 2 else 1
                 require(calls >= minimum, f"本次任务至少需要 {minimum} 次调用，请调整调用上限")
-                checks = diagnostics(self.project, self.board.path, adapters.doctor(agent))["checks"]
+                plain = bool(launch) and plain_directory(self.project)
+                checks = diagnostics(self.project, self.board.path, adapters.doctor(agent),
+                                     allow_plain=plain and not write)["checks"]
                 for check in checks:
-                    if not check["ok"]:
-                        suffix = "。请检查后台启动环境并重启服务" if check["id"] == agent else ""
-                        suffix += "。也可在需求开头写「仅登记」保存任务"
-                        raise ValueError(check["message"]+suffix)
+                    if check["ok"]:
+                        continue
+                    if plain and write and check["id"] == "project":
+                        launch_issue = "任务已保存，尚未执行。生成补丁需要有提交且无待提交改动的 Git 仓库根目录。"
+                    elif launch and check["id"] == agent:
+                        launch_issue = "任务已保存，尚未执行。"+check["message"]+"。请完成配置后重启服务，再发起任务。"
+                    else:
+                        raise ValueError(check["message"])
+                    break
             require(not self.stopping.is_set(), "服务正在停止")
             root_key(self.project, self.root_key)
-            task = self.board.invoke(create, args, launch=launch)
+            task = self.board.invoke(create, args, launch=launch, launch_issue=launch_issue)
             ident = task["id"]
             reply = dict(id=ident, state=task["state"], started=False)
             if launch:
                 reply.update(mode=mode, deliverable=deliverable)
             if task["high"]:
                 reply["reason"] = "高影响任务已登记，等待独立监督，尚未调用模型"
+            elif launch_issue:
+                reply["reason"] = launch_issue
             elif execute:
                 stop = threading.Event()
-                thread = threading.Thread(target=self._execute, args=(ident, agent, calls, write, stop), daemon=False)
+                thread = threading.Thread(target=self._execute, args=(ident, agent, calls, write, stop, plain), daemon=False)
                 self.jobs[ident] = thread, stop, write
                 try:
                     thread.start()
@@ -208,10 +221,10 @@ class ConsoleHTTP(ThreadingHTTPServer):
             self.receipts[request] = signature, reply
             return reply
 
-    def _execute(self, ident, agent, calls, write, stop):
+    def _execute(self, ident, agent, calls, write, stop, plain):
         from runner import run_prompt
         try:
-            run_prompt(self.project, self.board, ident, self.root_key, agent, calls, write, stop)
+            run_prompt(self.project, self.board, ident, self.root_key, agent, calls, write, stop, plain=plain)
         except Exception as exc:
             # 领取后的错误由执行器记录。这里只补上领取之前失败的原因。
             message = str(exc)[:260] if isinstance(exc, ValueError) else "请检查运行环境和目录权限"
@@ -322,6 +335,7 @@ class Request(BaseHTTPRequestHandler):
             return self._send(diagnostics(srv.project, srv.board.path, adapters.doctor(selected)))
         if get and path == "/api/state":
             return self._send(dict(project=str(srv.project), rootKey=srv.root_key, entry=srv.entry, instance=srv.instance,
+                                   plainDirectory=plain_directory(srv.project),
                                    storeDir=str(srv.board.path.parent.resolve()),
                                    tasks=srv.summaries()))
         if get and path.startswith("/api/tasks/"):
@@ -436,7 +450,7 @@ def _run(project, board, port, statefile, asset, key):
         with ConsoleHTTP(project, board, port, files) as server:
             if server.root_key != key:
                 raise ValueError("项目目录已变化")
-            state = dict(project=str(project), root_key=key, prompt="auto", pid=os.getpid(), port=server.server_port,
+            state = dict(project=str(project), root_key=key, prompt=PROMPT_CAPABILITY, pid=os.getpid(), port=server.server_port,
                          token=server.token, control=server.control, instance=server.instance)
             with tempfile.NamedTemporaryFile(dir=statefile.parent, delete=False) as f:
                 f.write(_encode(state))
@@ -496,8 +510,8 @@ def service(args, project, board, entry, asset):
     if state:
         if args.cmd == "start" and state.get("root_key") != key:
             raise ValueError("目录已变化或后台版本过旧，请先停止旧服务并重新选择目录")
-        if args.cmd == "start" and state.get("prompt") != "auto":
-            raise ValueError("当前后台尚不支持自动判断交付目标。请在旧客户端停止该目录的服务，再用新版打开。任务记录会保留。")
+        if args.cmd == "start" and state.get("prompt") != PROMPT_CAPABILITY:
+            raise ValueError("此项目仍在使用旧后台，暂不支持普通目录只读分析。请在旧客户端点「停止服务」，再用新应用打开同一目录。任务记录会保留。")
         if args.cmd == "start" and args.port and args.port != state["port"]:
             raise ValueError("项目已在其他端口运行，请先停止")
         return _public(state)
@@ -513,7 +527,7 @@ def service(args, project, board, entry, asset):
         for _ in range(160):
             state = _active(path)
             if state:
-                if state.get("root_key") != key or state.get("prompt") != "auto":
+                if state.get("root_key") != key or state.get("prompt") != PROMPT_CAPABILITY:
                     raise ValueError("项目目录身份不一致或后台过旧，请先停止旧服务后再打开")
                 return _public(state, state["pid"] == child.pid)
             if child.poll() is not None:

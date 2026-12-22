@@ -473,6 +473,9 @@ class Run:
         used = None
         key = None
         try:
+            if self.ws.plain:
+                prompt = ("普通目录只读分析。副本仅含筛选后的源码和说明，可能为空。请明确区分可核实的事实与建议，"
+                          "说明缺少的依据，不要假定能看到正在运行的客户端或其他目录。\n"+prompt)
             result = adapters.run_agent(agent, path, RULES+"\n"+prompt, self.a.timeout, write=write, cancel=self.stop,
                                         sources=getattr(self.a, "sources", (self.ws.project,)),
                                         executor=self.a.executor if agent == "external" else None, role=role,
@@ -597,7 +600,8 @@ class Run:
 
     def claim(self):
         self.claim_ref = self.actor["ref"]
-        self.step("claim", "独立副本 · "+self.ws.head+" · "+self.a.agent+" · "+("生成补丁" if self.a.write else "只读分析"),
+        scope = "普通目录只读副本" if self.ws.plain else "独立副本"
+        self.step("claim", scope+" · "+self.ws.head+" · "+self.a.agent+" · "+("生成补丁" if self.a.write else "只读分析"),
                   scope="run/"+str(self.task["id"]))
 
     def guard(self):
@@ -1038,7 +1042,7 @@ def project_lock(project, key, write):
         os.close(fd)
 
 
-def run_prompt(project, board, ident, key, agent, calls, write, stop):
+def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=False):
     """只运行服务端确定的内置流程，不接受网页提供的命令或程序路径。"""
     parser = argparse.ArgumentParser()
     options(parser)
@@ -1047,6 +1051,7 @@ def run_prompt(project, board, ident, key, agent, calls, write, stop):
         argv += ["--write", "--verify", PROMPT_VERIFY]
     args = parser.parse_args(argv)
     args.quick = True
+    args.plain = plain
     return run(args, project, board, stop=stop)
 
 
@@ -1157,7 +1162,11 @@ def _run_locked(args, project, board, *, stop=None):
     stop = stop or threading.Event()
     require(not stop.is_set(), "任务已取消")
     with tempfile.TemporaryDirectory(prefix="ensemble-run-") as root:
-        engine = Run(args, board, Workspace(project, Path(root)), stop)
+        allow_plain = not args.write and (getattr(args, "plain", False) or args.resume)
+        ws = Workspace(project, Path(root), allow_plain=allow_plain)
+        if getattr(args, "quick", False):
+            require(ws.plain == args.plain, "目录类型已变化，请重新发起")
+        engine = Run(args, board, ws, stop)
         watch = threading.Thread(target=engine.watch, daemon=True)
         watch.start()
         main = threading.current_thread() is threading.main_thread()

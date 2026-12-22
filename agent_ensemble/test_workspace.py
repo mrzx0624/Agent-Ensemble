@@ -1,4 +1,4 @@
-"""只在临时 Git 仓库中演练隔离、范围校验与补丁回放。"""
+"""只在临时目录和临时 Git 仓库中演练隔离、范围校验与补丁回放。"""
 import os
 import subprocess
 import tempfile
@@ -6,7 +6,133 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from workspace import Workspace, baseline
+from workspace import Workspace, baseline, plain_directory
+
+
+@unittest.skipUnless(os.name == "posix", "普通目录隔离需要目录描述符")
+class PlainWorkspaceTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.source, self.area = self.root/"docs", self.root/"temp"
+        self.source.mkdir()
+        self.area.mkdir()
+
+    def workspace(self):
+        return Workspace(self.source, self.area, allow_plain=True)
+
+    def test_empty_source_needs_opt_in_and_never_writes_or_discovers_git(self):
+        (self.root/".git").mkdir()
+        (self.root/"other.py").write_text("outside")
+        self.assertTrue(plain_directory(self.source))
+        self.assertIsNotNone(baseline(self.source, self.area))
+        with self.assertRaises(ValueError):
+            Workspace(self.source, self.area)
+        with patch("workspace._git",side_effect=AssertionError), patch("shutil.which",return_value=None):
+            self.assertIsNone(baseline(self.source, self.area, allow_plain=True))
+            self.assertIsNotNone(baseline(self.source, self.source/"state", allow_plain=True))
+            work = self.workspace()
+            self.assertTrue(work.plain)
+            self.assertEqual(work.head,self.workspace().head)
+            copy = work.fork()
+            self.assertFalse(list(copy.iterdir()))
+            work.merge([(copy, [])])
+            work.restore(b"", [])
+            work.check()
+            self.assertFalse(work.patch())
+        self.assertFalse(list(self.source.iterdir()))
+
+    def test_allowlist_links_binary_credentials_ignored_and_nested_repositories(self):
+        for name in ("README","文档/API.md","pkg/main.py","ignored.py","tmp/out.js","pkg/omit.py","secret.py",
+                     "API_KEY.md","logs.txt","store.json",".env","credentials/hello.md","node_modules/a.js",
+                     "build/a.swift",".hidden/x.py","child/src/x.py","hard.md","pkg/.env.py"):
+            path = self.source/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        (self.source/"child/.git").write_text("gitdir: elsewhere")
+        (self.source/".gitignore").write_text("ignored.py\ntmp/\n")
+        (self.source/"pkg/.ignore").write_text("omit.py\n")
+        (self.source/"blob.md").write_bytes(b"\xff\x00")
+        (self.source/"client.py").write_text('API_KEY = "private-fixture-value"')
+        (self.source/"big.md").write_bytes(b"x"*524289)
+        (self.source/"link.md").symlink_to(self.root/"external.md")
+        (self.source/"link").symlink_to(self.root)
+        os.link(self.source/"hard.md",self.root/"alias")
+        os.mkfifo(self.source/"pipe.py")
+        work = self.workspace()
+        copy = work.fork(scope=[])
+        self.assertEqual({p.relative_to(copy).as_posix():p.read_text() for p in copy.rglob("*") if p.is_file()},
+                         {name:name for name in ("README","文档/API.md","pkg/main.py")})
+        work.merge([(copy, [])])
+        work.check()
+
+    def test_plain_permissions_and_source_changes(self):
+        path = self.source/"main.py"
+        path.write_text("old")
+        work = self.workspace()
+        with self.assertRaises(ValueError):
+            work.fork(scope=["main.py"])
+        with self.assertRaises(ValueError):
+            work.restore(b"patch",["main.py"])
+        for allowed in ([], None, ["main.py"]):
+            copy = work.fork()
+            (copy/"main.py").write_text("changed")
+            with self.assertRaises(ValueError):
+                work.merge([(copy, allowed)])
+        self.assertEqual(path.read_text(),"old")
+        path.write_text("new")
+        self.assertNotEqual(work.head,self.workspace().head)
+        with self.assertRaises(ValueError):
+            work.check()
+        work = self.workspace()
+        self.source.rename(self.root/"original")
+        self.source.mkdir()
+        path.write_text("new")
+        with self.assertRaises(ValueError):
+            work.check()
+
+    def test_no_fallback_for_suspicious_git_or_ignore_file(self):
+        marker = self.source/".git"
+        marker.symlink_to(self.area/"missing")
+        self.assertFalse(plain_directory(self.source))
+        self.assertIsNotNone(baseline(self.source, self.area, allow_plain=True))
+        with self.assertRaises(ValueError):
+            self.workspace()
+        marker.unlink()
+        (self.source/"a.py").write_text("untrusted")
+        (self.source/".gitignore").symlink_to(self.area/"missing")
+        self.assertFalse(list(self.workspace().fork().iterdir()))
+
+    def test_collection_limits_and_source_change(self):
+        (self.source/"a.py").write_text("abcd")
+        with patch("workspace._BYTE_LIMIT",3):
+            self.assertIsNotNone(baseline(self.source,self.area,allow_plain=True))
+        with patch("workspace._ENTRY_LIMIT",0), self.assertRaises(ValueError):
+            self.workspace()
+        nested = self.source.joinpath(*["src"]*9)
+        nested.mkdir(parents=True)
+        (nested/"x.js").write_text("too deep")
+        work = self.workspace()
+        self.assertEqual([p.name for p in work.fork().iterdir()],["a.py"])
+        (self.source/".git").mkdir()
+        with self.assertRaises(ValueError):
+            work.check()
+
+    def test_file_replaced_with_link_between_stat_and_read(self):
+        original = self.source/"code.py"
+        original.write_text("old")
+        outside = self.area/"external.py"
+        outside.write_text("outside")
+        real_open = os.open
+        def replace(name, *args, **kwargs):
+            if name == "code.py" and not original.is_symlink():
+                original.unlink()
+                original.symlink_to(outside)
+            return real_open(name,*args,**kwargs)
+        with patch("workspace.os.open",side_effect=replace), self.assertRaises(ValueError):
+            self.workspace()
+        self.assertFalse(list(self.area.glob("base-*/code.py")))
 
 
 class WorkspaceTest(unittest.TestCase):
@@ -240,7 +366,11 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_source_guards(self):
         w = Workspace(self.repo, self.area)
+        self.assertFalse(Workspace(self.repo, self.area, allow_plain=True).plain)
         (self.repo / "new").write_text("dirty")
+        self.assertIsNotNone(baseline(self.repo,self.area,allow_plain=True))
+        with self.assertRaises(ValueError):
+            Workspace(self.repo,self.area,allow_plain=True)
         with self.assertRaises(ValueError):
             w.check()
         with self.assertRaises(ValueError):
