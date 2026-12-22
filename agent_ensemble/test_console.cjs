@@ -21,7 +21,7 @@ function node(id){
 }
 const context = vm.createContext({
   document:{getElementById:node,querySelectorAll:()=>[],addEventListener:noop},
-  navigator:{platform:'MacIntel'},location:{hash:''},URLSearchParams,clearTimeout,matchMedia:()=>({addEventListener:noop}),
+  navigator:{platform:'MacIntel'},location:{hash:''},URLSearchParams,TextEncoder,clearTimeout,matchMedia:()=>({addEventListener:noop}),
   FormData:class {constructor({elements}){
     return Object.entries(elements).filter(([,el])=>!el.disabled&&el.checked!==false).map(([k,v])=>[k,v.value]);
   }}
@@ -37,10 +37,14 @@ const stored=new Map();
 const sessionStorage={getItem:k=>stored.get(k)??null,setItem:(k,v)=>stored.set(k,v)};
 function fromLink(hash,id='first'){
   let cleared=false;
-  const state=vm.createContext({...context,location:{hash},sessionStorage,history:{replaceState:()=>cleared=true}});
+  const sent=[];
+  const webkit={messageHandlers:{selectedAgent:{postMessage:value=>sent.push(value)}}};
+  const state=vm.createContext({...context,location:{hash},sessionStorage,webkit,history:{replaceState:()=>cleared=true}});
   vm.runInContext(source.replace(/\nconnect\(\);\s*$/,''),state);
   assert.equal(cleared,!!hash);
-  return vm.runInContext(`enterProject('${id}');tabAgent`,state);
+  const choice=vm.runInContext(`enterProject('${id}');tabAgent`,state);
+  assert.deepEqual(sent,[choice]);
+  return choice;
 }
 assert.equal(fromLink('#token=t&agent=codex'),'codex');
 assert.equal(fromLink(''),'codex');
@@ -49,6 +53,8 @@ assert.equal(fromLink('#token=t&agent=dsh'),'dsh');
 assert.equal(fromLink('#token=t'),'');
 for(const link of ['#token=t&agent=external','#token=t&agent=other','#token=t&agent=dsh&agent=codex','#agent=codex'])
   assert.equal(fromLink(link),'');
+stored.set('agent:invalid','/path#token=t');
+assert.equal(fromLink('','invalid'),'');
 const snapshotLine=run(`(()=>{
   ${rehearsal.slice(rehearsal.indexOf('const uuid='),rehearsal.indexOf('if(snapshot)book='))}
   ${rehearsal.slice(rehearsal.indexOf('function sessionModel('),rehearsal.indexOf('function drawEntry('))}
@@ -298,6 +304,60 @@ assert.equal(elements.agent.value,'codex');
 assert.match(preview(),/--agent codex/);
 run("tabAgent=''");
 
+// 在浏览器里只形成命令。路径必须手填，不借用当前项目，也不请求新目录的权限。
+async function newProject(){
+  const native=[];
+  context.webkit={messageHandlers:{selectedAgent:{postMessage:value=>native.push(value)}}};
+  run('loaded=true;setup()');
+  assert.match(node('modal').innerHTML,/data-do="newProject".*新建项目/);
+  node('setupAgent').value='dsh';
+  node('setupAgent').onchange();
+  run("runDialog('codex')");
+  input('agent',{value:'dsh'});
+  assert.deepEqual(native,[]);
+  Object.assign(elements,{folderName:{value:''},saveParent:{value:''},initGit:{value:'on',checked:true}});
+  run('newProjectDialog()');
+  const command=()=>node('newProjectPreview').value;
+  assert.match(node('modal').innerHTML,/name="initGit"[^>]*checked/);
+  assert.equal(command(),'');
+  input('folderName',{value:"-Team's $(example)"});
+  assert.equal(command(),'');
+  assert.equal(send.disabled,true);
+  input('saveParent',{value:"/工作区/Ann's files/"});
+  assert.equal(send.disabled,false);
+  assert.equal(command(),String.raw`AGENT_ENSEMBLE_HOME='/data/Team'\''s' python3 '/cli app/agent-ensemble.pyz' --project '/工作区/Ann'\''s files' new --open -- '-Team'\''s $(example)'`);
+  input('initGit',{checked:false});
+  assert.match(command(),/ new --open --directory-only -- /);
+  let copied;
+  context.navigator.clipboard={writeText:text=>{copied=text}};
+  node('modal').contains=()=>true;
+  node('modal').close=noop;
+  run('toast=()=>{}');
+  await form.onsubmit({preventDefault:noop});
+  assert.equal(copied,command());
+  context.webkit={messageHandlers:{newProject:{postMessage:value=>native.push(value)}}};
+  run('newProjectDialog()');
+  assert.deepEqual(native,['choose']);
+  delete context.webkit;
+  for(const value of ['', 'relative', '/', '/project/../outside', '/dir/./project', '/bad\npath']){
+    input('saveParent',{value});
+    assert.equal(command(),'');
+    assert.equal(send.disabled,true);
+  }
+  input('saveParent',{value:'/工作区'});
+  for(const value of ['', '..', '.git', 'a/b', 'a:b', 'a\\b', 'x.', 'x ', 'a\nb', 'a\u202eb', '文'.repeat(86)]){
+    input('folderName',{value});
+    assert.equal(command(),'');
+    assert.equal(send.disabled,true);
+  }
+  assert.equal(run('project'),'/workspace/演示');
+  delete elements.folderName;
+  delete elements.saveParent;
+  delete elements.initGit;
+  send.disabled=false;
+  run('loaded=false');
+}
+
 // 多选使用重复的字段名，提交时要保留所有编号。用内存表单截获请求，无需启动服务。
 async function submitFields(){
   let payload,fields;
@@ -333,6 +393,9 @@ async function submitFields(){
 }
 async function quickTasks(){
   const prompt={},agent={},error={},notice={};
+  const sent=[];
+  context.sessionStorage=sessionStorage;
+  context.webkit={messageHandlers:{selectedAgent:{postMessage:value=>sent.push(value)}}};
   const controls={'[type=submit]':{setAttribute:noop},'.promptHint':{},'.promptError':error};
   const send=controls['[type=submit]'],requests=[];
   let respond,selected,hotkeys=0;
@@ -360,6 +423,7 @@ async function quickTasks(){
   assert.equal(agent.value,'codex');
   assert.match(controls['.promptHint'].textContent,/隔离副本.*费用/);
   prompt.value='修复重复日志';quick.oninput();
+  assert.deepEqual(sent,['','codex']);
   assert.equal(send.disabled,false);
   run('welcome()');
   assert.equal(prompt.value,'修复重复日志');
@@ -372,7 +436,9 @@ async function quickTasks(){
   assert.equal(send.disabled,true);
   await submit();
   assert.equal(requests.length,0);
-  agent.value='codex';quick.oninput();
+  agent.value='codex';quick.oninput({target:agent});
+  assert.deepEqual(sent,['','codex','','codex']);
+  assert.equal(stored.get('agent:manual'),'codex');
   assert.equal(send.disabled,false);
   for(const keys of [{metaKey:true},{ctrlKey:true},{ctrlKey:true,isComposing:true},{}])
     prompt.onkeydown({key:'Enter',preventDefault:noop,...keys});
@@ -394,7 +460,9 @@ async function quickTasks(){
   run('promptDialog()');
   assert.equal(agent.value,'codex');
   assert.equal(prompt.value,'');
-  prompt.value='查询日志';agent.value='dsh';quick.oninput();
+  prompt.value='查询日志';agent.value='dsh';quick.oninput({target:agent});
+  assert.deepEqual(sent,['','codex','','codex','dsh']);
+  assert.equal(stored.get('agent:manual'),'dsh');
   assert.match(controls['.promptHint'].textContent,/只读/);
   await submit();
   assert.equal(requests[2].agent,'dsh');
@@ -419,5 +487,7 @@ async function quickTasks(){
   await submit();
   assert.equal(requests[4].mode,'auto');
   assert.equal(notice.last,'已登记任务 #28');
+  assert.deepEqual(sent,['','codex','','codex','dsh']);
+  assert.equal(fromLink('','manual'),'dsh');
 }
-submitFields().then(quickTasks).then(()=>console.log('PASS console · workspace agent, prompt, retry, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));
+newProject().then(submitFields).then(quickTasks).then(()=>console.log('PASS console · new project, workspace agent, prompt, retry, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));

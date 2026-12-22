@@ -165,6 +165,26 @@ struct ProjectCatalog: Decodable {
     }
 }
 
+struct ProjectLocation: Decodable, Sendable {
+    let project, root_key: String
+    let initialized: Bool?
+    var url: URL { URL(fileURLWithPath: project, isDirectory: true) }
+
+    static func validName(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 255 && !name.hasPrefix(".") && !name.hasSuffix(".") &&
+        name == name.trimmingCharacters(in: .whitespacesAndNewlines) &&
+        name.rangeOfCharacter(from: .controlCharacters.union(CharacterSet(charactersIn: "/\\:"))) == nil
+    }
+
+    static func checked(_ data: Data, expected: URL, initialized: Bool? = nil) throws -> Self {
+        guard let location = try? JSONDecoder().decode(Self.self, from: data),
+              location.project == expected.path, location.initialized == initialized,
+              location.root_key.range(of: "^[a-f0-9]{24}$", options: .regularExpression) != nil
+        else { throw ClientError("返回的目录与所选位置不一致，请重新选择。") }
+        return location
+    }
+}
+
 enum SetupReport {
     case codex(Plugin)
     case dsh(Doctor, String)
@@ -257,6 +277,18 @@ enum Backend {
             throw ClientError("缺少内置服务组件。请重新解压应用。")
         }
         return try run(python, [package.path, "--project", folder.path] + args)
+    }
+
+    static func creationParent(_ folder: URL, run: (URL, [String]) throws -> Data = invoke) throws -> ProjectLocation {
+        try ProjectLocation.checked(run(folder, ["new", "--check-parent"]), expected: folder)
+    }
+
+    static func createProject(in parent: ProjectLocation, name: String, initialize: Bool,
+                              run: (URL, [String]) throws -> Data = invoke) throws -> ProjectLocation {
+        guard ProjectLocation.validName(name) else { throw ClientError("请填写单个有效的项目名称。") }
+        let args = ["new", "--root-key", parent.root_key] + (initialize ? [] : ["--directory-only"]) + ["--", name]
+        let target = parent.url.appendingPathComponent(name, isDirectory: true)
+        return try ProjectLocation.checked(run(parent.url, args), expected: target, initialized: initialize)
     }
 
     static func projects(for choice: AgentChoice, run: (URL, [String]) throws -> Data = invoke) throws -> ProjectCatalog {
@@ -357,6 +389,65 @@ func recentPaths(_ items: [String], adding path: String) -> [String] {
 }
 
 @MainActor
+private final class NewProjectForm: NSObject, NSTextFieldDelegate {
+    private let name = NSTextField()
+    private let initialize = NSButton(checkboxWithTitle: "初始化 Git 仓库", target: nil, action: nil)
+    private let hint = NSTextField(labelWithString: "")
+    private let create = NSAlert()
+
+    func show(in window: NSWindow, parent: ProjectLocation, agent: AgentChoice?,
+              draft: String, git: Bool, error: String?, submit: @escaping (String, Bool) -> Void) {
+        create.messageText = "新建项目"
+        create.informativeText = error ?? (agent.map { "新任务默认使用 \($0.rawValue)，开始前可切换。" } ?? "创建后可在任务输入框选择 Agent。")
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 370, height: 125))
+        let location = NSTextField(labelWithString: "保存位置　" + parent.project)
+        location.frame = NSRect(x: 0, y: 105, width: 370, height: 19)
+        location.lineBreakMode = .byTruncatingMiddle
+        location.toolTip = parent.project
+        location.textColor = .secondaryLabelColor
+        name.frame = NSRect(x: 0, y: 65, width: 370, height: 30)
+        name.controlSize = .large
+        name.placeholderString = "项目名称"
+        name.setAccessibilityLabel("项目名称")
+        name.stringValue = draft
+        name.delegate = self
+        initialize.frame = NSRect(x: 0, y: 30, width: 370, height: 22)
+        initialize.state = git ? .on : .off
+        initialize.target = self
+        initialize.action = #selector(update)
+        hint.frame = NSRect(x: 0, y: 3, width: 370, height: 20)
+        hint.font = .systemFont(ofSize: 12)
+        for view in [location, name, initialize, hint] { content.addSubview(view) }
+        create.accessoryView = content
+        create.addButton(withTitle: "创建并打开")
+        create.addButton(withTitle: "取消")
+        create.window.initialFirstResponder = name
+        update()
+        create.beginSheetModal(for: window) { [self] response in
+            if response == .alertFirstButtonReturn && ProjectLocation.validName(name.stringValue) {
+                submit(name.stringValue, initialize.state == .on)
+            }
+        }
+    }
+
+    func controlTextDidChange(_ notification: Notification) { update() }
+
+    @objc private func update() {
+        let valid = ProjectLocation.validName(name.stringValue)
+        create.buttons.first?.isEnabled = valid
+        if !valid && !name.stringValue.isEmpty {
+            hint.textColor = .systemRed
+            hint.stringValue = "请填写单个目录名，避免路径、首尾空格或点号。"
+        } else {
+            hint.textColor = .secondaryLabelColor
+            hint.stringValue = initialize.state == .on
+                ? "创建本地空提交，支持隔离执行。不会连接远程仓库。"
+                : "只建空目录，可先登记任务。执行前需准备 Git 提交。"
+        }
+    }
+}
+
+@MainActor
 private final class ProjectPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate,
                                    NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
     private var catalog: ProjectCatalog
@@ -411,7 +502,8 @@ private final class ProjectPicker: NSObject, NSTableViewDataSource, NSTableViewD
     }
 
     func show(in window: NSWindow, source: AgentChoice,
-              open: @escaping (ProjectCatalog.Root, ProjectCatalog.Item) -> Void, manual: @escaping () -> Void) {
+              open: @escaping (ProjectCatalog.Root, ProjectCatalog.Item) -> Void,
+              manual: @escaping () -> Void, create: @escaping () -> Void) {
         let alert = NSAlert()
         alert.messageText = "\(source.rawValue) 项目"
         alert.informativeText = "只打开选中的目录。新任务默认使用 \(source.rawValue)，开始前可切换。"
@@ -447,11 +539,13 @@ private final class ProjectPicker: NSObject, NSTableViewDataSource, NSTableViewD
         openButton = alert.addButton(withTitle: "打开目录")
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: "手动选择目录…")
+        alert.addButton(withTitle: "新建项目…")
         alert.window.initialFirstResponder = search
         filter()
         alert.beginSheetModal(for: window) { [self] response in
             revision += 1
             if response == .alertThirdButtonReturn { manual(); return }
+            if response.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1 { create(); return }
             guard response == .alertFirstButtonReturn, let root = selection, let overview else { return }
             open(root, overview)
         }
@@ -483,7 +577,7 @@ private final class ProjectPicker: NSObject, NSTableViewDataSource, NSTableViewD
         rows = catalog.matching(search.stringValue)
         list.reloadData()
         heading.stringValue = "\(rows.count) 个项目" + (catalog.skipped > 0 ? "　跳过 \(catalog.skipped) 项" : "")
-        reset(rows.isEmpty ? "没有匹配的项目，可手动选择目录" : "选择左侧项目查看目录和任务")
+        reset(rows.isEmpty ? "无匹配结果，可新建项目或手动选择目录" : "选择左侧项目查看目录和任务")
     }
     func controlTextDidChange(_ notification: Notification) {
         if notification.object as? NSTextField === search { filter(); return }
@@ -642,7 +736,7 @@ private final class ProjectPicker: NSObject, NSTableViewDataSource, NSTableViewD
 }
 
 @MainActor
-final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 810),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                   backing: .buffered, defer: false)
@@ -650,6 +744,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private let state = NSTextField(labelWithString: "未连接")
     private let message = NSTextField(wrappingLabelWithString: "")
     private let retry = NSButton(), agentProjects = NSButton(), startFromAgent = NSButton()
+    private let createButton = NSButton(), startNew = NSButton()
     private let setup = NSButton(), recent = NSButton()
     private let recentMenu = NSMenu(title: "最近项目")
     private var history = UserDefaults.standard.stringArray(forKey: "recentPaths") ?? []
@@ -658,6 +753,8 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private var project: URL?
     private var projectKey: String?
     private var projectAgent: AgentChoice?
+    // The task composer may override the workspace default for this window only.
+    private var selectedAgent: AgentChoice?
     private var console: Console?
     private var web: WKWebView?
     private var timer: Timer?
@@ -681,10 +778,12 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         window.toolbarStyle = .unifiedCompact
         window.titleVisibility = .hidden
         configure(folder, "选择项目", "folder", #selector(selectProject))
+        configure(createButton, "", "folder.badge.plus", #selector(newProject), "新建项目")
+        configure(startNew, "新建项目", "folder.badge.plus", #selector(newProject))
         for button in [agentProjects, startFromAgent] {
             configure(button, "打开 Agent 项目", "list.bullet.rectangle", #selector(chooseAgentProject))
         }
-        configure(recent, "", "clock.arrow.circlepath", #selector(showRecent), "最近项目")
+        configure(recent, "", "clock.arrow.circlepath", #selector(showRecent), "最近项目 · 移除或清除记录")
         configure(setup, "设置", "slider.horizontal.3", #selector(wizard), "选择要接入的 Agent")
         configure(refresh, "", "arrow.clockwise", #selector(reload), "刷新控制台")
         configure(browser, "", "safari", #selector(openBrowser), "在默认浏览器中打开")
@@ -704,7 +803,8 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         configure(retry, "选择项目", "folder", #selector(retryAction))
         retry.controlSize = .large
         startFromAgent.controlSize = .large
-        let actions = NSStackView(views: [startFromAgent, retry])
+        startNew.controlSize = .large
+        let actions = NSStackView(views: [startNew, startFromAgent, retry])
         actions.spacing = 12
         let stack = NSStackView(views: [icon, title, message, actions])
         stack.orientation = .vertical
@@ -718,7 +818,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
             stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
             message.widthAnchor.constraint(equalToConstant: 460)
         ])
-        idle("打开 Codex 或 DSH 项目，写下任务即可开始。\n系统沿用所选 Agent。也可以手动选择本机目录。")
+        idle("新建本地项目，或打开 Codex、DSH 中的已有项目。\n也可以直接选择本机目录。")
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -786,6 +886,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         options.addItem(withTitle: "退出万籁有声", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let projectMenu = NSMenu(title: "项目")
         projectMenu.addItem(withTitle: "显示主窗口", action: #selector(showWindow), keyEquivalent: "0").target = self
+        projectMenu.addItem(withTitle: "新建项目…", action: #selector(newProject), keyEquivalent: "n").target = self
         let fromAgent = projectMenu.addItem(withTitle: "打开 Agent 项目…", action: #selector(chooseAgentProject), keyEquivalent: "o")
         fromAgent.keyEquivalentModifierMask = [.command, .shift]
         fromAgent.target = self
@@ -821,7 +922,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.init("agentProjects"), .init("project"), .init("recent"), .init("status"), .flexibleSpace, .init("setup"),
+        [.init("create"), .init("agentProjects"), .init("project"), .init("recent"), .init("status"), .flexibleSpace, .init("setup"),
          .init("reload"), .init("browser"), .init("power")]
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -830,13 +931,65 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         let views: [String: NSView] = ["agentProjects":agentProjects, "project":folder, "recent":recent, "setup":setup, "status":state, "reload":refresh,
-                                      "browser":browser, "power":power]
+                                      "browser":browser, "power":power, "create":createButton]
         guard let view = views[id.rawValue] else { return nil }
         let item = NSToolbarItem(itemIdentifier: id)
         item.view = view
         item.label = view.toolTip ?? "服务状态"
         item.autovalidates = false
         return item
+    }
+
+    @objc private func newProject() { chooseParent(agent: nil) }
+
+    private func chooseParent(agent: AgentChoice?) {
+        guard !busy, window.attachedSheet == nil else { return }
+        if !window.isVisible { showWindow() }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.resolvesAliases = false
+        panel.canCreateDirectories = false
+        panel.prompt = "选择位置"
+        panel.message = "选择保存位置，下一步在这里创建新的项目目录。已有目录不会被覆盖。"
+        panel.beginSheetModal(for: window) { [weak self] answer in
+            guard let self, !self.busy, answer == .OK, let folder = panel.url else { return }
+            self.busy = true
+            self.controls("正在核对保存位置…")
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                let result = Result { try Backend.creationParent(folder) }
+                DispatchQueue.main.async {
+                    guard self.finishOperation() else { return }
+                    switch result {
+                    case .success(let parent): self.nameProject(in: parent, agent: agent)
+                    case .failure(let error): self.notice("保存位置不可用", error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+
+    private func nameProject(in parent: ProjectLocation, agent: AgentChoice?,
+                             draft: String = "", git: Bool = true, error: String? = nil) {
+        NewProjectForm().show(in: window, parent: parent, agent: agent, draft: draft, git: git, error: error) {
+            [weak self] name, initialize in
+            guard let self, !self.busy else { return }
+            self.busy = true
+            self.controls("正在创建项目…")
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                let result = Result { try Backend.createProject(in: parent, name: name, initialize: initialize) }
+                DispatchQueue.main.async {
+                    guard self.finishOperation() else { return }
+                    switch result {
+                    case .success(let created):
+                        self.connect(created.url, key: created.root_key, agent: agent)
+                    case .failure(let error):
+                        self.nameProject(in: parent, agent: agent, draft: name, git: initialize,
+                                         error: error.localizedDescription)
+                    }
+                }
+            }
+        }
     }
 
     @objc private func selectProject() {
@@ -881,22 +1034,25 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                             open: { [weak self] root, item in
                                 self?.openExisting(root.path, key: root.key, source: (choice, item))
                             },
-                            manual: { [weak self] in self?.selectProject() })
-                    case .success: self.offerDirectory("未找到可打开的 \(choice.rawValue) 项目")
-                    case .failure: self.offerDirectory("暂时无法读取 \(choice.rawValue) 的项目列表")
+                            manual: { [weak self] in self?.selectProject() },
+                            create: { [weak self] in self?.chooseParent(agent: choice) })
+                    case .success: self.offerDirectory("未找到可打开的 \(choice.rawValue) 项目", agent: choice)
+                    case .failure: self.offerDirectory("暂时无法读取 \(choice.rawValue) 的项目列表", agent: choice)
                     }
                 }
             }
         }
     }
-    private func offerDirectory(_ title: String) {
+    private func offerDirectory(_ title: String, agent: AgentChoice? = nil) {
         let alert = NSAlert()
         alert.messageText = title
-        alert.informativeText = "可直接选择本机项目目录，原有的任务记录会继续保留。"
+        alert.informativeText = "可以新建项目，或选择已有目录继续原来的任务。"
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: "手动选择目录…")
+        alert.addButton(withTitle: "新建项目…")
         alert.beginSheetModal(for: window) { [weak self] response in
             if response == .alertSecondButtonReturn { self?.selectProject() }
+            if response == .alertThirdButtonReturn { self?.chooseParent(agent: agent) }
         }
     }
 
@@ -907,6 +1063,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         historyAgents = historyAgents.filter { historyKeys.values.contains($0.key) && AgentChoice.workspace($0.value) != nil }
         UserDefaults.standard.set(historyAgents, forKey: "recentAgents")
         recentMenu.removeAllItems()
+        let removeMenu = NSMenu(title: "移除单条记录")
         for path in history {
             let url = URL(fileURLWithPath: path, isDirectory: true)
             let agent = historyKeys[path].flatMap { historyAgents[$0] }
@@ -917,13 +1074,26 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
             item.toolTip = path
             item.target = self
             item.state = project?.path == path ? .on : .off
+            let remove = removeMenu.addItem(withTitle: item.title, action: #selector(removeRecent(_:)), keyEquivalent: "")
+            remove.target = self
+            remove.representedObject = path
+            remove.toolTip = path
         }
         if history.isEmpty {
             recentMenu.addItem(withTitle: "选择项目…", action: #selector(selectProject), keyEquivalent: "").target = self
         } else {
             recentMenu.addItem(.separator())
-            recentMenu.addItem(withTitle: "清除最近记录", action: #selector(clearRecent), keyEquivalent: "").target = self
+            recentMenu.addItem(withTitle: removeMenu.title, action: nil, keyEquivalent: "").submenu = removeMenu
+            let clear = recentMenu.addItem(withTitle: "清除最近记录", action: #selector(clearRecent), keyEquivalent: "")
+            clear.target = self
+            clear.toolTip = "仅清除本应用的最近项目列表，保留项目文件、任务和运行中的服务。"
         }
+    }
+
+    @objc private func removeRecent(_ sender: NSMenuItem) {
+        guard !busy, let path = sender.representedObject as? String else { return }
+        history.removeAll { $0 == path }
+        updateRecent()
     }
 
     @objc private func clearRecent() {
@@ -965,7 +1135,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
             stopForQuit()
             return false
         }
-        if let console { controls("本机服务 · \(console.url.port!)", color: .systemGreen) }
+        if console != nil { showAgentStatus() }
         else { controls("未连接") }
         return true
     }
@@ -1089,11 +1259,18 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         }
     }
 
+    private func showAgentStatus() {
+        controls(selectedAgent?.rawValue ?? "未选择 Agent",
+                 color: selectedAgent == nil ? .secondaryLabelColor : .systemGreen)
+    }
+
     private func controls(_ text: String, color: NSColor = .secondaryLabelColor) {
         state.stringValue = text
         state.textColor = color
         state.sizeToFit()
         agentProjects.isEnabled = !busy
+        createButton.isEnabled = !busy
+        startNew.isEnabled = !busy
         startFromAgent.isEnabled = !busy
         retry.isEnabled = !busy
         folder.isEnabled = !busy
@@ -1109,13 +1286,17 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private func idle(_ info: String, _ label: String = "未连接") {
         timer?.invalidate()
         web?.stopLoading()
+        web?.configuration.userContentController.removeScriptMessageHandler(forName: "newProject")
+        web?.configuration.userContentController.removeScriptMessageHandler(forName: "selectedAgent")
         web?.removeFromSuperview()
         web = nil
         console = nil
+        selectedAgent = nil
         state.toolTip = nil
         message.stringValue = info
         retry.isHidden = busy
         startFromAgent.isHidden = busy
+        startNew.isHidden = busy
         configure(retry, projectKey == nil ? "选择项目…" : "重新连接", projectKey == nil ? "folder" : "arrow.clockwise",
                   #selector(retryAction))
         controls(label)
@@ -1182,11 +1363,14 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
 
     private func display(_ session: Console) {
         console = session
+        selectedAgent = projectAgent
         state.toolTip = services.owned[session.project] == session.instance
             ? "关闭窗口后继续运行，退出应用时停止。"
             : "已连接独立启动的服务，退出应用后该服务仍会运行。"
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(self, name: "newProject")
+        config.userContentController.add(self, name: "selectedAgent")
         let page = WKWebView(frame: window.contentView!.bounds, configuration: config)
         page.autoresizingMask = [.width, .height]
         page.navigationDelegate = self
@@ -1195,7 +1379,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         window.contentView!.addSubview(page)
         window.makeFirstResponder(page)
         page.load(URLRequest(url: session.url))
-        controls("本机服务 · \(session.url.port!)", color: .systemGreen)
+        showAgentStatus()
         timer = Timer.scheduledTimer(withTimeInterval: 12, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkConnection() }
         }
@@ -1214,6 +1398,22 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                 }
             }
         }.resume()
+    }
+
+    // Only the current main frame can request a picker or update its Agent label.
+    // No filesystem paths or creation settings cross this bridge.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let web, message.webView === web, message.frameInfo.isMainFrame, !quitting,
+              console?.allows(web.url) == true, let value = message.body as? String else { return }
+        switch message.name {
+        case "newProject" where value == "choose" && window.isVisible: newProject()
+        case "selectedAgent":
+            let agent = AgentChoice.sources.first { $0.rawValue.lowercased() == value }
+            guard value.isEmpty || agent != nil else { return }
+            selectedAgent = agent
+            if !busy { showAgentStatus() }
+        default: return
+        }
     }
 
     func webView(_ page: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -1275,6 +1475,32 @@ if CommandLine.arguments.contains("--self-test") {
         precondition(AgentChoice.selected(fourth) == .external)
         let sources = AgentChoice.sources
         precondition(AgentChoice.selected(fourth, from: sources) == nil)
+        let parentID = String(repeating: "a", count: 24)
+        let childID = String(repeating: "b", count: 24)
+        let parent = try Backend.creationParent(project) { folder, args in
+            precondition(folder == project && args == ["new", "--check-parent"])
+            return try JSONSerialization.data(withJSONObject: ["project": project.path, "root_key": parentID])
+        }
+        for invalid in ["", ".git", "..", "../next", "a/b", "a\\b", "/tmp", "bad:", " x", "x.", "x\n", String(repeating: "字", count: 86)] {
+            precondition((try? Backend.createProject(in: parent, name: invalid, initialize: true) {
+                _, _ in fatalError("invalid directory name")
+            }) == nil)
+        }
+        for git in [true, false] {
+            let name = "示例 项目"
+            let path = project.appendingPathComponent(name, isDirectory: true)
+            let created = try Backend.createProject(in: parent, name: name, initialize: git) { folder, args in
+                precondition(folder.path == project.path)
+                precondition(args == ["new", "--root-key", parentID] + (git ? [] : ["--directory-only"]) + ["--", name])
+                return try JSONSerialization.data(withJSONObject: ["project": path.path, "root_key": childID, "initialized": git])
+            }
+            precondition(created.url.path == path.path && created.root_key == childID)
+            for (returned, key, initialized) in [(project.path, childID, git), (path.path, "wrong", git), (path.path, childID, !git)] {
+                precondition((try? Backend.createProject(in: parent, name: name, initialize: git) { _, _ in
+                    try JSONSerialization.data(withJSONObject: ["project": returned, "root_key": key, "initialized": initialized])
+                }) == nil)
+            }
+        }
         precondition(AgentChoice.selected(.alertFirstButtonReturn, from: sources) == nil)
         // A stub command never reads the host's project history.
         let group = #"{"id":"alpha","name":"示例","stamp":"snap","roots":[{"path":"/First/示例","key":"a","available":true},{"path":"/Second/示例","key":"b","available":true},{"path":"/Missing","key":"","available":false}]}"#
@@ -1414,7 +1640,7 @@ if CommandLine.arguments.contains("--self-test") {
             }
             precondition(invalid == nil && stopped == started)
         }
-        print("PASS Agent Ensemble · embedded CLI, workspace Agent defaults, grouped projects, root identity, task summaries, recent projects, owned services and quit")
+        print("PASS Agent Ensemble · embedded CLI, project creation, workspace Agent defaults, grouped projects, root identity, task summaries, recent projects, owned services and quit")
     } catch {
         FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
         exit(1)

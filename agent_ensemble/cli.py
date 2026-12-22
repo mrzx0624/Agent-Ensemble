@@ -66,6 +66,12 @@ def cli():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--project", type=Path, help="绑定项目目录，默认为当前目录")
     commands = p.add_subparsers(dest="cmd", required=True)
+    new = commands.add_parser("new", help="在 --project 指定的父目录下新建本地项目，默认初始化 Git 空提交")
+    new.add_argument("name", nargs="?", help="新目录名称，只能为单层目录")
+    new.add_argument("--directory-only", action="store_true", help="仅创建空目录，不初始化 Git")
+    new.add_argument("--open", action="store_true", help="创建成功后启动新目录的本机控制台")
+    new.add_argument("--check-parent", action="store_true", help="仅核对父目录身份，不创建目录")
+    new.add_argument("--root-key", help="父目录身份，防止选定后被替换")
     projects = commands.add_parser("projects", help="只读列出手选 Agent 的本地项目目录")
     projects.add_argument("--agent", required=True, choices=["codex", "dsh"], help="项目来源，不会连接模型")
     projects.add_argument("--open", action="store_true", help="按编号选择一个已有项目，启动或复用本机控制台")
@@ -125,6 +131,17 @@ def cli():
     cmd.add_argument("client", choices=["codex", "dsh"])
     cmd.add_argument("--timeout", type=int, default=180)
     a = p.parse_args()
+    if a.cmd == "new":
+        from projects import create_project, creation_parent
+        if a.check_parent:
+            if a.name is not None or a.open or a.directory_only:
+                p.error("--check-parent 仅校验父目录，不能同时创建或打开项目")
+            parent, key = creation_parent(a.project, a.root_key)
+            return dict(project=str(parent), root_key=key)
+        created = create_project(a.project, a.name, a.root_key, directory_only=a.directory_only)
+        if not a.open:
+            return created
+        a.cmd, a.project, a.port, a.root_key = "start", Path(created["project"]), 0, created["root_key"]
     if a.cmd == "projects":
         from projects import catalog, select_project, checked_project, inspect_project
         if a.open and a.project is not None:
@@ -186,7 +203,7 @@ def cli():
     if a.cmd in ("start", "serve", "status", "stop"):
         from service import service
         result = service(a, project, board, ENTRY, asset)
-        if a.cmd == "start" and getattr(a, "open", False):
+        if a.cmd == "start" and getattr(a, "open", False) and getattr(a, "agent", None):
             # 仅标明这一次打开工作空间的来源，不污染共用服务和其他窗口。
             result["url"] += "&agent="+a.agent
         return result

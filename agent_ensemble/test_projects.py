@@ -5,8 +5,10 @@ import unittest
 from pathlib import Path
 import io
 import sqlite3
+import subprocess
+import sys
 from unittest.mock import patch
-from projects import catalog, checked_project, dsh_projects, inspect_project, root_key, select_project
+from projects import catalog, checked_project, create_project, dsh_projects, inspect_project, root_key, select_project
 from stdio_mcp import database_path
 from workflow import Board
 
@@ -150,3 +152,135 @@ class ProjectSelectionTest(unittest.TestCase):
         self.assertEqual(inspect_project(one,linked=linked)["linked"]["shared"],[root_key(self.a)])
         with self.assertRaisesRegex(ValueError, "真实目录"):
             inspect_project(two,linked=linked)
+
+
+@unittest.skipUnless(os.name == "posix", "创建项目需要目录描述符")
+class NewProjectTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.area = Path(tmp.name).resolve()
+        self.parent = self.area/"父目录"
+        self.parent.mkdir()
+        isolate = patch.dict(os.environ, AGENT_ENSEMBLE_HOME=str(self.area/"state"))
+        isolate.start()
+        self.addCleanup(isolate.stop)
+
+    def cli(self, *args, succeeds=True):
+        env = dict(os.environ, AGENT_ENSEMBLE_HOME=str(self.area/"state"), HOME=str(self.area),
+                   GIT_DIR=str(self.area/"outside"), GIT_TEMPLATE_DIR=str(self.area))
+        command = [sys.executable,"-B",Path(__file__).with_name("cli.py").resolve(),*args]
+        proc = subprocess.run(command, cwd=self.area, capture_output=True, env=env, timeout=15)
+        self.assertEqual(proc.returncode == 0, succeeds, proc.stderr.decode())
+        if succeeds:
+            return json.loads(proc.stdout)
+
+    def test_new_git_can_generate_first_patch(self):
+        from workspace import Workspace, baseline
+        parent = self.cli("--project",self.parent,"new","--check-parent")
+        self.assertEqual(parent,dict(project=str(self.parent),root_key=root_key(self.parent)))
+        self.assertFalse(list(self.parent.iterdir()))
+        folder = self.parent/"项目 一"
+        result = self.cli("--project",self.parent,"new","--root-key",parent["root_key"],"--",folder.name)
+        self.assertEqual(result,dict(project=str(folder),root_key=root_key(folder),initialized=True))
+        self.assertEqual((folder/".git/HEAD").read_text().strip(),"ref: refs/heads/main")
+        self.assertNotIn("remote",(folder/".git/config").read_text())
+        self.assertFalse((self.area/"outside").exists())
+        self.assertFalse((self.area/"state").exists())
+        self.assertIsNone(baseline(folder, self.area/"state"))
+        work = Workspace(folder,self.area)
+        copy = work.fork(scope=["README.md"])
+        (copy/"README.md").write_text("new")
+        work.merge([(copy,["README.md"])])
+        self.assertIn(b"new file mode",work.patch())
+        self.assertEqual(list(folder.iterdir()),[folder/".git"])
+
+    def test_directory_only_and_ambiguous_targets(self):
+        folder = self.parent/"-docs"
+        result = self.cli("--project",self.parent,"new","--directory-only","--",folder.name)
+        self.assertEqual(result,dict(project=str(folder),root_key=root_key(folder),initialized=False))
+        self.assertFalse(list(folder.iterdir()))
+        self.cli("new","implicit",succeeds=False)
+        self.cli("--project",".","new","implicit",succeeds=False)
+        self.assertFalse((self.area/"implicit").exists())
+        for options in ([],["--check-parent","name"],["--check-parent","--open"],
+                        ["--check-parent","--directory-only"],["--","../escape"]):
+            self.cli("--project",self.parent,"new",*options,succeeds=False)
+        self.assertFalse((self.area/"escape").exists())
+        self.assertEqual(list(self.parent.iterdir()),[folder])
+
+    def test_refuse_invalid_paths_conflicts_and_replaced_parent(self):
+        key = root_key(self.parent)
+        (self.parent/"existing").mkdir()
+        (self.parent/"file").write_text("keep")
+        (self.parent/"alias").symlink_to(self.area)
+        (self.parent/"dangling").symlink_to(self.area/"missing")
+        protected = self.parent/".Git"/"refs"
+        protected.mkdir(parents=True)
+        for name in ("", "  ", " x", "y ", ".", "..", ".git", ".codex", "x.", "a:b", "a\\b", "a/b",
+                     "../other", str(self.area/"outside"), "a\nb", "字"*86, "existing", "file", "alias", "dangling"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                create_project(self.parent, name, key)
+        self.assertFalse(list((self.parent/"existing").iterdir()))
+        self.assertEqual((self.parent/"file").read_text(),"keep")
+        for parent in (self.parent/"alias", protected):
+            with self.assertRaises(ValueError):
+                create_project(parent,"new",None)
+        self.cli("--project",protected,"new","--check-parent",succeeds=False)
+        self.parent.rename(self.area/"before")
+        self.parent.mkdir()
+        with self.assertRaises(ValueError):
+            create_project(self.parent,"new",key)
+        self.assertFalse(list(self.parent.iterdir()))
+        self.assertFalse((self.area/"new").exists())
+
+    def test_path_bound_state_cannot_be_inherited(self):
+        key = root_key(self.parent)
+        path = self.parent/"new"
+        store = database_path(path)
+        store.parent.mkdir()
+        for marker in (store, store.with_suffix(".service.json")):
+            marker.write_text("keep")
+            with self.assertRaisesRegex(ValueError,"任务记录"):
+                create_project(self.parent, path.name, key)
+            self.assertEqual(marker.read_text(),"keep")
+            self.assertFalse(path.exists())
+            marker.unlink()
+        store.with_suffix(".service.lock").touch()
+        create_project(self.parent, path.name, key, directory_only=True)
+        self.assertEqual(list(path.iterdir()),[])
+
+    def test_rollback_never_removes_unrelated_data(self):
+        key = root_key(self.parent)
+        project = self.parent/"new"
+        real_open = os.open
+        with patch("workspace.empty_repository",side_effect=ValueError("Git unavailable")):
+            with self.assertRaises(ValueError):
+                create_project(self.parent,project.name,key)
+            self.assertFalse(project.exists())
+
+        def fail(name, *args, **kwargs):
+            if name == trigger:
+                if concurrent:
+                    (project/"unrelated").write_text("keep")
+                raise OSError("write failed")
+            return real_open(name,*args,**kwargs)
+        for trigger,concurrent in ((project.name,False),("HEAD",False),("HEAD",True)):
+            with patch("projects.os.open",side_effect=fail), self.assertRaises(OSError):
+                create_project(self.parent,project.name,key)
+            if concurrent:
+                self.assertEqual(list(project.iterdir()),[project/"unrelated"])
+            else:
+                self.assertFalse(project.exists())
+
+    def test_open_binds_the_child_without_an_agent(self):
+        from cli import cli
+        parent_key = root_key(self.parent)
+        args = ["cli.py","--project",str(self.parent),"new","--root-key",parent_key,"--open","--","child"]
+        with patch("sys.argv",args), patch("service.service",return_value={"url":"local"}) as start:
+            self.assertEqual(cli(), {"url":"local"})
+        options, project, board = start.call_args.args[:3]
+        self.assertEqual(project,self.parent/"child")
+        self.assertEqual(options.cmd,"start")
+        self.assertEqual(options.root_key,root_key(project))
+        self.assertEqual(board.path,database_path(project))

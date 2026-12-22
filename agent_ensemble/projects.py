@@ -1,5 +1,5 @@
-"""只读已选客户端的本地项目索引。项目名称和目录不进入任务库。"""
-from contextlib import closing
+"""只读已选客户端的本地项目索引。新建本机目录不修改客户端索引。"""
+from contextlib import ExitStack, closing
 import hashlib
 import json
 import os
@@ -121,6 +121,87 @@ def root_key(path, expected=None):
     if expected is not None and key != expected:
         raise ValueError("项目目录身份已变化，请刷新并重新选择")
     return key
+
+
+def creation_parent(path, expected=None):
+    if not path or not Path(path).is_absolute():
+        raise ValueError("请用 --project 明确指定父目录的绝对路径")
+    parent = project_path(path)
+    if any(part.casefold() == ".git" for part in parent.parts):
+        raise ValueError("不能在 .git 目录中创建项目")
+    return parent, root_key(parent, expected)
+
+
+def _undo_creation(parent, name, info):
+    # 回退只移除本次独占创建且身份未变的条目。目录非空时保留，不递归删除。
+    try:
+        if os.path.samestat(os.stat(name, dir_fd=parent, follow_symlinks=False), info):
+            remove = os.rmdir if stat.S_ISDIR(info.st_mode) else os.unlink
+            remove(name, dir_fd=parent)
+    except OSError:
+        pass
+
+
+def create_project(parent, name, key, *, directory_only=False):
+    """只在所选父目录内独占新建一个子目录，不初始化已有目录。"""
+    from stdio_mcp import database_path
+    if os.name != "posix":
+        raise ValueError("创建项目需要 macOS 或 Linux")
+    if (not isinstance(name, str) or not name or name.strip() != name or not name.isprintable()
+            or name.startswith(".") or name.endswith(".") or any(c in name for c in "/\\:")):
+        raise ValueError("请输入单个可见目录名，不能包含路径分隔符、冒号、首尾空格或首尾句点")
+    if len(name.encode()) > 255:
+        raise ValueError("目录名过长，请缩短到 255 个 UTF-8 字节以内")
+    parent, key = creation_parent(parent, key)
+    project = parent/name
+    # 任务库按路径定位。原目录已移走也不能把其交接记录直接交给同名新项目。
+    store = database_path(project)
+    if os.path.lexists(store) or os.path.lexists(store.with_suffix(".service.json")):
+        raise ValueError("这个路径已有任务记录或后台，请更换名称或直接打开已有目录")
+    if store.is_relative_to(project):
+        raise ValueError("请将任务数据目录设在项目之外")
+    with ExitStack() as handles, ExitStack() as rollback:
+        def open_dir(path, fd=None):
+            result = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            handles.callback(os.close, result)
+            return result
+
+        def make_dir(fd, child):
+            os.mkdir(child, mode=0o700, dir_fd=fd)
+            info = os.stat(child, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError("新建目录已被替换")
+            rollback.callback(_undo_creation, fd, child, info)
+            result = open_dir(child, fd)
+            if not os.path.samestat(info, os.fstat(result)):
+                raise ValueError("新建目录已被替换")
+            return result
+
+        base = open_dir(parent)
+        root_key(parent, key)
+        if not os.path.samestat(os.fstat(base), parent.lstat()):
+            raise ValueError("父目录已变化，请重新选择")
+        try:
+            root = make_dir(base, name)
+        except FileExistsError:
+            raise ValueError("该名称已存在，请更换名称或直接打开已有目录") from None
+        from workspace import empty_repository
+        dirs = {Path("."): root}
+        seed = {} if directory_only else empty_repository()
+        for path, content in seed.items():
+            fd = dirs[path.parent]
+            if content is None:
+                dirs[path] = make_dir(fd, path.name)
+            else:
+                target = os.open(path.name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
+                with os.fdopen(target, "wb") as stream:
+                    rollback.callback(_undo_creation, fd, path.name, os.fstat(target))
+                    stream.write(content)
+        child_key = root_key(project)
+        if not os.path.samestat(os.fstat(root), project.lstat()):
+            raise ValueError("新建目录已变化，请重新选择")
+        rollback.pop_all()
+        return dict(project=str(project), root_key=child_key, initialized=not directory_only)
 
 
 def catalog(agent, home=None):

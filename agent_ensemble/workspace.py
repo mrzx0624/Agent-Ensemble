@@ -43,6 +43,17 @@ def _git(cwd, *args, data=None, source=None, output=subprocess.PIPE, probe=None)
     return proc.stdout
 
 
+@_guard
+def empty_repository():
+    """先在私有临时目录生成可执行基线，Git 不接触所选父目录或其中的配置。"""
+    with tempfile.TemporaryDirectory(prefix="ensemble-init-") as tmp:
+        root = Path(tmp)
+        _git(root, "init", "-q", "--template=", "--initial-branch=main")
+        _git(root, "-c", "user.name=Agent Ensemble", "-c", "user.email=agent-ensemble@example.invalid",
+             "commit", "--allow-empty", "-qm", "初始化项目")
+        return {p.relative_to(root): None if p.is_dir() else p.read_bytes() for p in sorted(root.rglob("*"))}
+
+
 def _name(name):
     if not isinstance(name, str) or not name or any(ord(c) < 32 or c in ":\\" for c in name):
         raise ValueError("仅接受项目内的相对文件名")

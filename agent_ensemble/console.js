@@ -39,9 +39,11 @@ const link=new URLSearchParams(location.hash.slice(1));
 const nativeAgent=value=>['codex','dsh'].includes(value)?value:'';
 let token=link.get('token'),signer='local',tabAgent='',draft=null,pendingPrompt=null,launchNotice=null;
 let linkedAgent=link.has('token')?(token&&link.getAll('agent').length===1?nativeAgent(link.get('agent')):''):null;
-function rememberAgent(agent){
+function rememberAgent(agent,persist=true){
   tabAgent=nativeAgent(agent);
-  try{sessionStorage.setItem('agent:'+instance,tabAgent)}catch{}
+  if(persist)try{sessionStorage.setItem('agent:'+instance,tabAgent)}catch{}
+  // 原生状态栏只接收当前任务入口的选择，不传项目或连接信息。
+  try{globalThis.webkit?.messageHandlers?.selectedAgent?.postMessage(tabAgent)}catch{}
 }
 function enterProject(id){
   instance=id;
@@ -50,8 +52,9 @@ function enterProject(id){
     // 每个带令牌的链接都是一次新选择。手选的目录即使复用原后台，也不继承其他来源。
     rememberAgent(linkedAgent);linkedAgent=null;
   }else{
-    tabAgent='';
-    try{tabAgent=nativeAgent(sessionStorage.getItem('agent:'+id))}catch{}
+    let saved='';
+    try{saved=sessionStorage.getItem('agent:'+id)}catch{}
+    rememberAgent(saved,false);
   }
 }
 try{
@@ -602,12 +605,56 @@ function commandBase(mode,path){
   const script=mode==='installed'&&entryPath?shellQuote(entryPath):mode==='source'?'-B agent_ensemble/cli.py':'agent-ensemble.pyz';
   return pythonCommand()+script+(path===undefined?'':' --project '+shellQuote(path));
 }
+function newProjectCommand({folderName,saveParent,initGit}){
+  const parent=saveParent.replace(/\/$/,'');
+  if(!parent.startsWith('/')||parent.split('/').slice(1).some(p=>!p||p==='.'||p==='..'||p.toLowerCase()==='.git'))
+    throw Error('请填写已有父目录的绝对路径。');
+  if(!folderName||folderName.trim()!==folderName||/^\.|\.$|[\\/:]/.test(folderName))
+    throw Error('请填写单级名称，首尾不能有空格或点，不能包含路径分隔符或冒号。');
+  if(new TextEncoder().encode(folderName).length>255)throw Error('目录名超过 255 字节，请缩短名称。');
+  if(/[\p{C}\p{Z}]/u.test((parent+folderName).replaceAll(' ','')))throw Error('请移除路径或名称中的不可见字符。');
+  return commandBase('installed',parent)+' new --open '+(initGit?'':'--directory-only ')+'-- '+shellQuote(folderName);
+}
+function newProjectDialog(){
+  if(!loaded)return;
+  const picker=globalThis.webkit?.messageHandlers?.newProject;
+  if(picker){
+    modal.close();
+    picker.postMessage('choose');
+    return;
+  }
+  popup('新建项目',`<p>Mac 客户端可直接按 ⌘N，或选「项目 → 新建项目…」。网页只在本地生成命令。</p>
+    <label>项目名称<input name="folderName" required autofocus autocomplete="off" placeholder="新目录的名称"></label>
+    <label>保存位置<input name="saveParent" required autocomplete="off" spellcheck="false" placeholder="已有父目录的绝对路径，例如 /Users/me/Projects"></label>
+    <label class="checkbox"><input type="checkbox" name="initGit" checked>初始化 Git 仓库</label>
+    <p id="initHint"></p>
+    <label>终端命令<textarea class="helpCode" readonly id="newProjectPreview" rows="4" spellcheck="false" placeholder="填写名称和位置后生成"></textarea></label>
+    <p>同名文件或目录不会被覆盖。核对后在${entryPath?'终端':'单文件包所在目录的终端'}运行命令，再打开输出中的私有链接。</p>`,'复制命令',async data=>{
+      const cmd=newProjectCommand(data);
+      if(cmd!==$('newProjectPreview').value)throw Error('命令已变化，请重新核对。');
+      await copy(cmd);
+    });
+  const form=modal.querySelector('form'),send=form.querySelector('[type=submit]');
+  form.oninput=()=>{
+    const data=Object.fromEntries(new FormData(form));
+    $('initHint').textContent=data.initGit?'创建一条空提交，便于在隔离副本中执行任务。':'仅建空目录，可先登记任务。执行前需初始化 Git 并提交。';
+    let cmd='';
+    $('error').textContent='';
+    if(data.folderName&&data.saveParent){
+      try{cmd=newProjectCommand(data)}catch(e){$('error').textContent=e.message}
+    }
+    $('newProjectPreview').value=cmd;
+    send.disabled=!cmd;
+  };
+  form.oninput();
+}
 function setup(){
   if(!loaded)return help();
   let base;
   try{base=commandBase('installed',project)}catch{}
   const snippet=(id,cmd)=>base?`<div class="codeRow"><code id="${id}" class="helpCode">${esc(cmd)}</code>${iconBtn('copyCode','复制命令','copy','data-code="'+id+'"')}</div>`:'<p>路径包含控制字符，请在终端手动核对。</p>';
-  popup('项目与接入',`<div class="between"><p class="body" id="projectPath">${esc(project)}</p>${iconBtn('copyCode','复制项目路径','copy','data-code="projectPath"')}</div>
+  popup('项目与接入',`<div class="between"><span class="small">当前目录</span>${button('newProject','新建项目','link','plus')}</div>
+    <div class="between"><p class="body" id="projectPath">${esc(project)}</p>${iconBtn('copyCode','复制项目路径','copy','data-code="projectPath"')}</div>
     <label>接入 Agent<select id="setupAgent">${agentOptions}</select></label>
     <p>选择后查看接入步骤。连接本机控制台不会启动 Agent。</p>
     <div id="accessSteps"></div>
@@ -951,10 +998,12 @@ function bindPrompt(form){
     const text=scope+'调用模型可能产生费用，请勿输入密钥。';
     if(hint.textContent!==text)hint.textContent=text;
   }
-  form.oninput=()=>{
+  form.oninput=e=>{
+    if(!loaded||key!==rootKey||session!==instance)return;
+    if(e?.target===agent&&nativeAgent(agent.value)!==tabAgent)rememberAgent(agent.value);
     error.textContent='';
     preview();
-    draft={prompt:prompt.value,agent:agent.value};
+    draft={prompt:prompt.value,agent:tabAgent};
   };
   prompt.onkeydown=e=>{
     if(!e.isComposing&&e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.altKey&&!e.shiftKey){
@@ -994,7 +1043,7 @@ function bindPrompt(form){
     }
     if(session!==instance)return;
     pendingPrompt=draft=null;
-    rememberAgent(data.agent);
+    if(data.agent!==tabAgent)rememberAgent(data.agent);
     if(modal.contains(form))modal.close();
     launchNotice=result.reason?result:null;
     $('search').value='';filter='all';
@@ -1190,6 +1239,7 @@ document.addEventListener('click',async e=>{
       case 'identity':identity();break;
       case 'help':help();break;
       case 'setup':setup();break;
+      case 'newProject':newProjectDialog();break;
       case 'diagnose':await diagnose();break;
       case 'copyCode':{
         const part=$(d.code);

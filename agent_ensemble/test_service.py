@@ -168,16 +168,17 @@ class ServiceTest(unittest.TestCase):
             self.assertTrue(result["deliverable"].strip())
             self.assertEqual(task["deliverable"],result["deliverable"])
 
-    def prompt_project(self):
+    def prompt_project(self, *, new=False):
         project = self.root/"app"
-        project.mkdir()
         def git(*args):
             return subprocess.check_output(["git","-c","user.name=test","-c","user.email=test@example.invalid",
                 "-c","core.hooksPath="+os.devnull,"-c","commit.gpgsign=false",*args],cwd=project,env=self.env)
-        git("init","-q","--template=")
-        (project/"sample").write_text("old\n")
-        git("add","sample")
-        git("commit","-qm","baseline")
+        if not new:
+            project.mkdir()
+            git("init","-q","--template=")
+            (project/"sample").write_text("old\n")
+            git("add","sample")
+            git("commit","-qm","baseline")
         # 两个模拟客户端只按真实进程协议读写，不连接模型。
         script = r'''
 import json,os,re,sys,uuid
@@ -222,7 +223,13 @@ else:
             path.write_text("#!"+sys.executable+"\n"+script)
             path.chmod(0o700)
         self.env.update(PATH=str(self.root)+os.pathsep+os.defpath, CODEX_API_KEY="fixture", CODEX_HOME=str(self.root))
-        value=self.start(project)
+        if new:
+            value = self.cli("new", "--open", "--", project.name)
+            self.addCleanup(self.cli, "stop", "--instance", value["instance"], project=project)
+            self.assertEqual(value["project"],str(project))
+            self.assertNotIn("agent=",value["url"])
+        else:
+            value=self.start(project)
         self.url=urlsplit(value["url"])
         self.token=parse_qs(self.url.fragment)["token"][0]
         return project, value, git
@@ -243,8 +250,11 @@ else:
             ("dsh","auto","修改 sample 文案为 fixed","read"),
         ])
 
-    def check_prompt_runs(self, cases):
-        project, value, git = self.prompt_project()
+    def test_new_project_opens_and_runs_first_isolated_task(self):
+        self.check_prompt_runs([("codex","auto","新建 sample 文件，内容为 fixed","patch")],new=True)
+
+    def check_prompt_runs(self, cases, *, new=False):
+        project, value, git = self.prompt_project(new=new)
         for i,(agent,mode,prompt,expected) in enumerate(cases,1):
             prompt += "，尾部标记"
             payload=dict(agent=agent,prompt=prompt,ref="lead",rootKey=value["root_key"],requestId=str(i)*32)
@@ -275,7 +285,10 @@ else:
             clients = {e["agent"].lower() for e in task["events"]} & {"codex","dsh"}
             self.assertEqual(clients,{agent})
             self.assertEqual(git("status","--porcelain"),b"")
-        self.assertEqual((project/"sample").read_text(),"old\n")
+        if new:
+            self.assertFalse((project/"sample").exists())
+        else:
+            self.assertEqual((project/"sample").read_text(),"old\n")
 
     @unittest.skipUnless(os.name == "posix", "进程隔离依赖 POSIX")
     def test_stop_cancels_active_prompt_and_releases_worker(self):
