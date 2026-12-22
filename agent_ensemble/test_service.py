@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -103,6 +104,7 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(choose(b"\n")["cancelled"])
         reused = choose(b"1\n1\n")
         self.assertEqual(reused["instance"], self.first["instance"])
+        self.assertFalse(reused["started"])
         self.assertEqual(reused["url"],self.first["url"]+"&agent=codex")
         self.assertEqual(self.cli("status")["url"],self.first["url"])
         opened = choose(b"1\n2\n")
@@ -150,7 +152,7 @@ class ServiceTest(unittest.TestCase):
         self.request("/api/prompt",dict(base,requestId="b"*32,agent="codex"),status=400)
         self.assertEqual(len(self.cli("list")["tasks"]),2)
 
-    def test_prompt_runs_selected_client_and_isolated_patch(self):
+    def prompt_project(self):
         project = self.root/"app"
         project.mkdir()
         def git(*args):
@@ -166,6 +168,11 @@ import json,os,re,sys,uuid
 from pathlib import Path
 prompt=sys.stdin.read()
 assert "尾部标记" in prompt
+if "等待停止" in prompt:
+    import fcntl,time
+    lease=open(__file__,"rb")
+    fcntl.flock(lease,fcntl.LOCK_EX)
+    time.sleep(30)
 path=Path("sample")
 ref=str(uuid.uuid4())
 def emit(kind,**data):
@@ -200,6 +207,10 @@ else:
         value=self.start(project)
         self.url=urlsplit(value["url"])
         self.token=parse_qs(self.url.fragment)["token"][0]
+        return project, value, git
+
+    def test_prompt_runs_selected_client_and_isolated_patch(self):
+        project, value, git = self.prompt_project()
         for i,(agent,mode) in enumerate([("codex","read"),("dsh","read"),("codex","patch")],1):
             prompt=("只读分析 sample"+"文字"*450 if mode=="read" else "修改 sample 文案为 fixed")+"，尾部标记"
             payload=dict(agent=agent,prompt=prompt,ref="lead",mode=mode,rootKey=value["root_key"],requestId=str(i)*32)
@@ -221,6 +232,34 @@ else:
             self.assertEqual(git("status","--porcelain"),b"")
         self.assertEqual((project/"sample").read_text(),"old\n")
 
+    @unittest.skipUnless(os.name == "posix", "进程隔离依赖 POSIX")
+    def test_stop_cancels_active_prompt_and_releases_worker(self):
+        import fcntl
+        project, value, git = self.prompt_project()
+        payload = dict(agent="codex",prompt="只读分析，等待停止，尾部标记",ref="lead",
+                       rootKey=value["root_key"],requestId="a"*32)
+        result = json.load(self.request("/api/prompt",payload))
+        self.assertTrue(result["started"])
+        with (self.root/"codex").open("rb") as lease:
+            deadline = time.monotonic()+10
+            while time.monotonic() < deadline:
+                try:
+                    fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:
+                    break
+                fcntl.flock(lease,fcntl.LOCK_UN)
+                time.sleep(.02)
+            else:
+                self.fail("模拟客户端未开始执行")
+            stopped = self.cli("stop","--instance",value["instance"],project=project)
+            self.assertEqual(stopped, dict(running=False,project=str(project)))
+            fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        task = self.cli("list",str(result["id"]),project=project)
+        self.assertEqual(task["events"][-1]["action"],"release")
+        self.assertTrue(task["resumable"])
+        self.assertEqual(git("status","--porcelain"),b"")
+        self.assertEqual(self.cli("status")["instance"],self.first["instance"])
+
     def test_prompt_does_not_silently_reuse_old_console(self):
         statefile, = (self.root/"state").glob("*.service.json")
         state = json.loads(statefile.read_bytes())
@@ -239,6 +278,20 @@ else:
         self.assertEqual(self.cli("status")["instance"], instance)
         self.assertFalse(self.cli("stop", "--instance", instance)["running"])
         self.assertFalse(self.cli("status")["running"])
+
+    def test_stop_waits_for_shutdown_even_after_health_stops(self):
+        from service import _lock
+        instance = self.first["instance"]
+        statefile, = (self.root/"state").glob("*.service.json")
+        self.cli("stop","--instance",instance)
+        # 模拟服务已停止接收请求，最后一项清理仍占有服务锁。
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with _lock(statefile.with_suffix(".lock")) as held:
+                self.assertTrue(held)
+                stop = pool.submit(self.cli,"stop","--instance",instance)
+                with self.assertRaises(FutureTimeout):
+                    stop.result(timeout=.4)
+            self.assertFalse(stop.result(timeout=4)["running"])
 
     def test_doctor_is_explicit_authenticated_and_redacted(self):
         self.request("/api/doctor", status=401, Authorization="")

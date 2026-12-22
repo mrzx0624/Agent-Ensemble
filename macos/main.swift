@@ -15,7 +15,7 @@ struct Console: Decodable {
     let instance: String
     private(set) var url: URL
     let project, root_key: String
-    let running: Bool
+    let running, started: Bool
     var origin: String { "http://127.0.0.1:\(url.port!)" }
 
     static func parse(_ data: Data, for folder: URL, expectedKey: String? = nil) throws -> Self {
@@ -46,6 +46,40 @@ struct Console: Decodable {
     func allows(_ target: URL?) -> Bool {
         guard let target else { return false }
         return target.absoluteString == origin + "/" || target == url
+    }
+}
+
+// Only retain the project and instance, never a console URL or its access token.
+struct AppServices: Sendable {
+    private(set) var owned: [String:String] = [:]
+
+    mutating func connected(_ session: Console) {
+        // Reopening our own service reports started=false. A different instance is independent.
+        if session.started || owned[session.project] != session.instance {
+            owned[session.project] = session.started ? session.instance : nil
+        }
+    }
+
+    mutating func stopped(_ path: String, instance: String) {
+        if owned[path] == instance { owned.removeValue(forKey: path) }
+    }
+
+    func remainingAfterQuit(run: (URL, [String]) throws -> Data = Backend.invoke) -> Self {
+        var remaining = self
+        for (path, instance) in owned {
+            let folder = URL(fileURLWithPath: path, isDirectory: true)
+            do {
+                try Backend.stop(folder, instance: instance, run: run)
+            } catch {
+                // Another process may have replaced this instance. Never stop the replacement.
+                guard let data = try? run(folder, ["status"]),
+                      let state = try? JSONDecoder().decode(Backend.ServiceState.self, from: data),
+                      state.project == path, state.running, let current = state.instance,
+                      !current.isEmpty, current != instance else { continue }
+            }
+            remaining.stopped(path, instance: instance)
+        }
+        return remaining
     }
 }
 
@@ -250,7 +284,33 @@ enum Backend {
     static func start(_ folder: URL, key: String?, agent: AgentChoice? = nil,
                       run: (URL, [String]) throws -> Data = invoke) throws -> Console {
         let args = ["start"] + (key.map { ["--root-key", $0] } ?? [])
-        return try Console.parse(run(folder, args), for: folder, expectedKey: key).selecting(agent)
+        let data = try run(folder, args)
+        do {
+            return try Console.parse(data, for: folder, expectedKey: key).selecting(agent)
+        } catch {
+            // The directory may have moved after start. Only undo a verified launch of our own.
+            if let receipt = try? JSONDecoder().decode(ServiceState.self, from: data),
+               receipt.started == true, receipt.running, receipt.project == folder.path,
+               let id = receipt.instance, id.range(of: "^[a-f0-9]{24}$", options: .regularExpression) != nil {
+                try stop(folder, instance: id, run: run)
+            }
+            throw error
+        }
+    }
+
+    struct ServiceState: Decodable {
+        let project: String
+        let running: Bool
+        let started: Bool?
+        let instance: String?
+    }
+
+    static func stop(_ folder: URL, instance: String, run: (URL, [String]) throws -> Data = invoke) throws {
+        let data = try run(folder, ["stop", "--instance", instance])
+        let state = try JSONDecoder().decode(ServiceState.self, from: data)
+        guard !state.running, state.project == folder.path else {
+            throw ClientError("未能确认服务已停止，请重试。")
+        }
     }
 
     private static func installer(_ arguments: [String], store: String? = nil) throws -> Data {
@@ -602,6 +662,8 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private var web: WKWebView?
     private var timer: Timer?
     private var busy = false
+    private var services = AppServices()
+    private var quitting = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let preferences = UserDefaults.standard
@@ -661,13 +723,69 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showWindow()
+        return false
+    }
+
+    @objc private func showWindow() {
+        guard !quitting else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        checkConnection()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if quitting { return .terminateLater }
+        guard busy || !services.owned.isEmpty else { return .terminateNow }
+        quitting = true
+        // A start/restart already in flight must register its result before we take the snapshot.
+        if !busy { stopForQuit() }
+        return .terminateLater
+    }
+
+    private func stopForQuit() {
+        busy = true
+        controls("正在停止后台服务…")
+        let pending = services
+        DispatchQueue.global(qos: .userInitiated).async {
+            let remaining = pending.remainingAfterQuit()
+            DispatchQueue.main.async {
+                self.services = remaining
+                guard !remaining.owned.isEmpty else {
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                    return
+                }
+                self.quitting = false
+                self.busy = false
+                NSApp.reply(toApplicationShouldTerminate: false)
+                if self.console == nil {
+                    self.idle("部分服务尚未停止。请重试退出，或重新连接检查状态。", "退出已暂停")
+                } else {
+                    self.controls("退出已暂停")
+                }
+                self.showWindow()
+                let alert = NSAlert()
+                alert.messageText = "尚有 \(remaining.owned.count) 个后台服务未确认停止"
+                alert.informativeText = "已暂停退出。请重试，或返回应用检查服务状态。\n" +
+                    remaining.owned.keys.sorted().prefix(4).joined(separator: "\n")
+                alert.addButton(withTitle: "重试退出")
+                alert.addButton(withTitle: "返回应用")
+                alert.beginSheetModal(for: self.window) { response in
+                    if response == .alertFirstButtonReturn { NSApp.terminate(nil) }
+                }
+            }
+        }
+    }
 
     private func menus() {
         let menu = NSMenu()
         let options = NSMenu(title: "万籁有声")
         options.addItem(withTitle: "退出万籁有声", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let projectMenu = NSMenu(title: "项目")
+        projectMenu.addItem(withTitle: "显示主窗口", action: #selector(showWindow), keyEquivalent: "0").target = self
         let fromAgent = projectMenu.addItem(withTitle: "打开 Agent 项目…", action: #selector(chooseAgentProject), keyEquivalent: "o")
         fromAgent.keyEquivalentModifierMask = [.command, .shift]
         fromAgent.target = self
@@ -726,12 +844,13 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
     private func chooseProject(showSetup: Bool) {
         guard !busy else { return }
+        if !window.isVisible { showWindow() }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.resolvesAliases = false
         panel.prompt = "打开项目"
-        panel.message = "仅连接本机控制台。切换项目或退出应用后，后台服务继续运行。"
+        panel.message = "关闭窗口后任务继续运行。退出应用会停止本次启动的所有项目服务。"
         panel.directoryURL = project
         panel.beginSheetModal(for: window) { [weak self] answer in
             guard answer == .OK, let path = panel.url else { return }
@@ -741,6 +860,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
 
     @objc private func chooseAgentProject() {
         guard !busy, window.attachedSheet == nil else { return }
+        if !window.isVisible { showWindow() }
         let sources = AgentChoice.sources
         let alert = NSAlert()
         alert.messageText = "从哪里打开项目？"
@@ -754,7 +874,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 let result = Result { try Backend.projects(for: choice) }
                 DispatchQueue.main.async {
-                    self.finishSetupStep()
+                    guard self.finishOperation() else { return }
                     switch result {
                     case .success(let catalog) where !catalog.projects.isEmpty:
                         ProjectPicker(catalog).show(in: self.window, source: choice,
@@ -817,6 +937,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
     @objc private func openRecent(_ sender: NSMenuItem) {
         guard !busy, let path = sender.representedObject as? String else { return }
+        if !window.isVisible { showWindow() }
         guard let key = historyKeys[path], !key.isEmpty else {
             offerDirectory("旧版最近记录缺少目录身份，请重新选择。")
             return
@@ -838,13 +959,19 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         alert.informativeText = info
         alert.beginSheetModal(for: window)
     }
-    private func finishSetupStep() {
+    private func finishOperation() -> Bool {
         busy = false
+        if quitting {
+            stopForQuit()
+            return false
+        }
         if let console { controls("本机服务 · \(console.url.port!)", color: .systemGreen) }
         else { controls("未连接") }
+        return true
     }
     @objc private func wizard() {
         guard !busy else { return }
+        if !window.isVisible { showWindow() }
         guard let project else { chooseProject(showSetup: true); return }
         let alert = NSAlert()
         alert.messageText = "选择要接入的 Agent"
@@ -864,8 +991,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try Backend.inspect(project, choice: choice, key: key) }
             DispatchQueue.main.async {
-                self.finishSetupStep()
-                guard self.project == project else { return }
+                guard self.finishOperation(), self.project == project else { return }
                 switch result {
                 case .success(let report): self.showSetup(report, for: project)
                 case .failure(let error): self.notice("暂时无法检查 \(choice.rawValue)", error.localizedDescription)
@@ -921,7 +1047,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = Result { try Backend.install(report, key: projectKey) }
                 DispatchQueue.main.async {
-                    self.finishSetupStep()
+                    guard self.finishOperation() else { return }
                     switch result {
                     case .success:
                         self.notice("轻量插件已安装", "在 Codex 新会话中选择「万籁有声 · Agent Ensemble」，请它列出绑定项目的任务。")
@@ -947,11 +1073,12 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
 
     private func changeService(restart: Bool) {
         guard !busy, let project else { return }
+        if !window.isVisible { showWindow() }
         guard let console else { retryAction(); return }
         let verb = restart ? "重新启动" : "停止"
         let alert = NSAlert()
         alert.messageText = "\(verb)「\(project.lastPathComponent)」的后台服务？"
-        alert.informativeText = "其他已打开的实时控制台会断开，任务记录会保留。"
+        alert.informativeText = "该服务发起的任务将停止，其他已打开的实时控制台会断开。任务记录会保留。"
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: verb + "服务")
         alert.beginSheetModal(for: window) { [weak self] result in
@@ -985,6 +1112,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         web?.removeFromSuperview()
         web = nil
         console = nil
+        state.toolTip = nil
         message.stringValue = info
         retry.isHidden = busy
         startFromAgent.isHidden = busy
@@ -1009,7 +1137,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { () -> Console? in
                 if let stopping {
-                    _ = try Backend.invoke(path, ["stop", "--instance", stopping])
+                    try Backend.stop(path, instance: stopping)
                     if !restart { return nil }
                 }
                 if let item {
@@ -1022,7 +1150,11 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                 return try Backend.start(path, key: key, agent: agent)
             }
             DispatchQueue.main.async {
-                self.busy = false
+                if case .success(let session) = result {
+                    if let stopping { self.services.stopped(path.path, instance: stopping) }
+                    if let session { self.services.connected(session) }
+                }
+                guard self.finishOperation() else { return }
                 switch result {
                 case .success(let session?):
                     self.projectKey = session.root_key
@@ -1050,6 +1182,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
 
     private func display(_ session: Console) {
         console = session
+        state.toolTip = services.owned[session.project] == session.instance
+            ? "关闭窗口后继续运行，退出应用时停止。"
+            : "已连接独立启动的服务，退出应用后该服务仍会运行。"
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let page = WKWebView(frame: window.contentView!.bounds, configuration: config)
@@ -1067,14 +1202,14 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
 
     private func checkConnection() {
-        guard let console, window.isVisible else { return }
+        guard let console, window.isVisible, !quitting else { return }
         let health = URLRequest(url: URL(string: console.origin + "/health")!,
                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         URLSession.shared.dataTask(with: health) { data, _, _ in
             let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let ok = json?["instance"] as? String == console.instance
             DispatchQueue.main.async {
-                if !ok && self.console?.instance == console.instance {
+                if !ok && !self.quitting && self.console?.instance == console.instance {
                     self.idle("服务已停止或连接已更换。请重新连接。", "已断开")
                 }
             }
@@ -1205,12 +1340,13 @@ if CommandLine.arguments.contains("--self-test") {
                   FileManager.default.isReadableFile(atPath: url.path) else { throw ClientError("缺少内置安装资源") }
         }
         let url = "http://127.0.0.1:50100/#token=0123456789abcdef"
-        func check(_ candidate: String, expected: String? = "root", agent: AgentChoice? = nil) throws -> Console {
-            try Backend.start(project, key: expected, agent: agent) { folder, args in
-                precondition(folder == project)
+        func check(_ candidate: String, expected: String? = "root", agent: AgentChoice? = nil,
+                   started: Bool = true, instance: String = "test", at directory: URL = project) throws -> Console {
+            try Backend.start(directory, key: expected, agent: agent) { folder, args in
+                precondition(folder == directory)
                 precondition(args == (expected.map { ["start", "--root-key", $0] } ?? ["start"]))
-                return try JSONSerialization.data(withJSONObject: ["project": project.path, "url": candidate,
-                    "running": true, "instance": "test", "root_key":"root"])
+                return try JSONSerialization.data(withJSONObject: ["project": directory.path, "url": candidate,
+                    "running": true, "started": started, "instance": instance, "root_key":"root"])
             }
         }
         precondition((try? check(url, expected: "changed")) == nil)
@@ -1232,7 +1368,53 @@ if CommandLine.arguments.contains("--self-test") {
                     url.replacingOccurrences(of: "/#", with: "/?")] {
             precondition((try? check(bad)) == nil)
         }
-        print("PASS Agent Ensemble · embedded CLI, loopback URL, workspace Agent defaults, grouped projects, root identity, task summaries, setup and recent projects")
+        // Reopening, switching and clearing recent projects must not change ownership.
+        var services = AppServices()
+        let other = project.appendingPathComponent("other", isDirectory: true)
+        let reused = try check(url, started: false)
+        services.connected(reused)
+        precondition(services.owned.isEmpty)
+        services.connected(session)
+        services.connected(reused)
+        services.connected(try check(url, instance: "old", at: other))
+        services.connected(try check(url, instance: "new", at: other))
+        services.stopped(other.path, instance: "old")
+        precondition(services.owned == [project.path: "test", other.path: "new"])
+        var calls = 0
+        let pending = services.remainingAfterQuit { folder, args in
+            if args == ["status"] {
+                precondition(folder.path == other.path)
+                return try JSONSerialization.data(withJSONObject: ["project": other.path, "running": true, "instance": "new"])
+            }
+            calls += 1
+            precondition(args == ["stop", "--instance", services.owned[folder.path]!])
+            return try JSONSerialization.data(withJSONObject: ["project": folder.path, "running": folder.path == other.path])
+        }
+        precondition(calls == 2 && pending.owned == [other.path: "new"])
+        let replaced = pending.remainingAfterQuit { folder, args in
+            if args == ["stop", "--instance", "new"] { throw ClientError("已更换") }
+            precondition(args == ["status"])
+            return try JSONSerialization.data(withJSONObject: ["project": folder.path, "running": true, "instance": "external"])
+        }
+        precondition(replaced.owned.isEmpty)
+        services.connected(try check(url, started: false, instance: "external", at: other))
+        services.stopped(project.path, instance: session.instance)
+        precondition(services.owned.isEmpty)
+        for started in [false, true] {
+            let id = String(repeating: "a", count: 24)
+            var stopped = false
+            let invalid = try? Backend.start(project, key: "root") { folder, args in
+                if args.first == "stop" {
+                    precondition(args == ["stop", "--instance", id])
+                    stopped = true
+                    return try JSONSerialization.data(withJSONObject: ["project": folder.path, "running": false])
+                }
+                return try JSONSerialization.data(withJSONObject: ["project": folder.path, "url": "https://example.org",
+                    "running": true, "started": started, "instance": id, "root_key": "root"])
+            }
+            precondition(invalid == nil && stopped == started)
+        }
+        print("PASS Agent Ensemble · embedded CLI, workspace Agent defaults, grouped projects, root identity, task summaries, recent projects, owned services and quit")
     } catch {
         FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
         exit(1)

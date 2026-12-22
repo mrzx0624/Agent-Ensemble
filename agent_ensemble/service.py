@@ -453,17 +453,33 @@ def service(args, project, board, entry, asset):
     state = _active(path)
     stopped = dict(running=False, project=str(project))
     if args.cmd == "stop":
-        if not state:
-            return stopped
-        if args.instance and args.instance != state["instance"]:
-            raise ValueError("后台实例已变更，未执行停止")
-        if not _probe(state, stop=True):
-            raise ValueError("服务未确认停止")
-        for _ in range(50):
-            if not path.exists() or not _active(path):
+        # /health 可能先于执行线程停止响应。服务锁直到任务收尾和套接字关闭后才会释放。
+        lock = path.with_suffix(".lock")
+        target, sent = args.instance, False
+        deadline = time.monotonic()+10
+        while True:
+            if state:
+                if target and target != state["instance"]:
+                    raise ValueError("后台实例已变更，未执行停止")
+                target = state["instance"]
+                sent = _probe(state, stop=True)
+            if not lock.exists():
+                require(not state or sent, "服务未确认停止")
                 return stopped
+            with _lock(lock) as released:
+                if released:
+                    return stopped
+            if time.monotonic() >= deadline:
+                raise ValueError("后台仍忙，未确认停止，请稍后重试")
             time.sleep(.05)
-        raise ValueError("后台仍忙，请稍后查看 status")
+            # 只向匹配的实例发停服请求。若新后台已取得同一把锁，旧实例一定已完成清理。
+            if sent:
+                with contextlib.suppress(FileNotFoundError, ValueError, KeyError, TypeError):
+                    if json.loads(path.read_bytes())["instance"] != target:
+                        return stopped
+                state = None
+            else:
+                state = _active(path)
     if state:
         if args.cmd == "start" and state.get("root_key") != key:
             raise ValueError("目录已变化或后台版本过旧，请先停止旧服务并重新选择目录")
