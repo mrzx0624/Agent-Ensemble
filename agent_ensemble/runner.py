@@ -19,6 +19,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePosixPath
 
 import adapters
+from conversations import Conversation
 from inference import Router, complexity
 from practice import Practice
 from scheduler import PRIORITIES, slot
@@ -273,6 +274,7 @@ class Run:
         self.actor = {"agent": "Local", "ref": "run-" + secrets.token_hex(8)}
         self.lock = threading.Lock()
         self.sessions = set()
+        self.thread_ids = {}
         self.router = Router()
         self.calls = self.tokens = self.unknown = 0
         self.left = args.retries
@@ -311,13 +313,14 @@ class Run:
                      reservation=self.a.reserve_tokens, receipts=True, head=self.ws.head, goal=self.goal, review_context=self.review_context,
                      criteria=self.criteria, steps=steps, runner=self.claim_ref,
                      allowed=self.allowed, repairs=self.repairs, correction=self.correction, title=self.task["title"],
-                     output=self.output, events=self.events, verify=command_id(self.a.argv),
+                     output=self.output, events=self.events, threads=self.thread_ids.copy(), verify=command_id(self.a.argv),
                      calls=self.a.max_calls, tokens=self.a.max_tokens, independent=self.independent,
                      failed=list(self.failed), artifact=self.artifact, file=self.path.name if self.path else None)
         phase = "review" if self.task["state"] == "review" else "work"
         patch = self.ws.patch()
         with self.lock:
-            self.progress.save(self.task["control_rev"], self.mode, phase, state, patch, self.meter())
+            rev = self.task["delivery"] if phase == "review" else self.task["control_rev"]
+            self.progress.save(rev, self.mode, phase, state, patch, self.meter())
 
     def resume(self):
         a, t = self.a, self.task
@@ -354,6 +357,7 @@ class Run:
         require(data.get("receipts") or not any(i in self.output for s in steps for i in s["after"]),
                 "旧断点缺少前置完成回执，请重新规划或人工复核")
         self.events = {int(k): v for k, v in data["events"].items()}
+        self.thread_ids = {int(k): v for k,v in data.get("threads",{}).items()}
         self.failed = set(data["failed"])
         self.calls, self.tokens, self.unknown = used["calls"], used["tokens"], used["unknown"]
         self.sessions = set(map(tuple, used["sessions"]))
@@ -418,7 +422,11 @@ class Run:
         args = dict(id=current["id"], rev=current["rev"], action=action,
                     note=short(note, 700), **(actor or self.actor), **options)
         flags["inference"] = args.pop("inference", None)
-        self.task = self.board.invoke(TOOL_PREFIX+"step", args, follow_notes=True, **flags)
+        # 交付与用户停止请求共用同一把锁。收到停止后只允许交还占用、登记原因。
+        with getattr(self.a, "transition_lock", None) or ExitStack():
+            if action not in ("release","note"):
+                require(not self.stop.is_set(), "已停止")
+            self.task = self.board.invoke(TOOL_PREFIX+"step", args, follow_notes=True, **flags)
         return self.task["rev"]
 
     def note(self, role, note, actor=None, **kwargs):
@@ -426,6 +434,8 @@ class Run:
 
     def usage(self):
         usage = f"已知 {self.tokens} tokens" + (f"，{self.unknown} 次用量未知" if self.unknown else "")
+        if self.unknown and self.unknown == self.calls:
+            usage = "Token 用量未知"
         return f"{self.calls} 次调用，{usage}，{round(time.monotonic()-self.started,1)} 秒"
 
     def profile(self, agent, role, index=0, *, merge=False, finishing=False, preview=False, goal=""):
@@ -442,6 +452,8 @@ class Run:
             return self._call(agent, path, prompt, write, role, context)
 
     def _call(self, agent, path, prompt, write, role, context):
+        after = context.pop("after", ())
+        index = context.get("index") or 0
         # 先占用调用预算。并行分支、检验不通过的答复和重试都不能绕过限额。
         with self.lock:
             require(not self.stop.is_set(), "已停止")
@@ -460,6 +472,11 @@ class Run:
             if stat["method"] in METHODS.get(role, ()):
                 prompt = "本轮方法："+stat["method"]+"\n"+prompt
             inference = self.profile(agent, role, **context)
+            prior = [self.thread_ids[i] for i in after if i in self.thread_ids]
+            if role in ("评审","互测") and self.output:
+                prior = [self.thread_ids[i] for i in sorted(self.output) if i in self.thread_ids]
+            if role in ("分析","开发") and 0 in self.thread_ids and not prior:
+                prior.append(self.thread_ids[0])
             self.inflight += 1
             self.pending_roles[role] = self.pending_roles.get(role, 0) + 1
             self.peak = max(self.peak, self.inflight)
@@ -472,11 +489,18 @@ class Run:
         start = time.monotonic()
         used = None
         key = None
+        result = reason = None
+        goal = context.get("goal")
+        if not goal or goal == "完成目标并给出依据":
+            goal = self.task.get("prompt") or self.task["title"] if self.task else self.a.goal
+        conversation = Conversation(self.board.path,self.task and self.task["id"],role,agent,goal,index,prior,inference)
         try:
             if self.ws.plain:
                 prompt = ("普通目录只读分析。副本仅含筛选后的源码和说明，可能为空。请明确区分可核实的事实与建议，"
                           "说明缺少的依据，不要假定能看到正在运行的客户端或其他目录。\n"+prompt)
-            result = adapters.run_agent(agent, path, RULES+"\n"+prompt, self.a.timeout, write=write, cancel=self.stop,
+            result = adapters.run_agent(agent, path, RULES+"\n"+prompt, getattr(self.a,"session_timeout",self.a.timeout),
+                                        write=write, cancel=self.stop,
+                                        conversation=conversation, idle_timeout=600 if getattr(self.a,"quick",False) else None,
                                         auth=getattr(self.a, "codex_auth", None) if agent == "codex" else None,
                                         sources=getattr(self.a, "sources", (self.ws.project,)),
                                         executor=self.a.executor if agent == "external" else None, role=role,
@@ -485,13 +509,17 @@ class Run:
             used = result.get("tokens")
             key = (result["agent"].casefold(), result["ref"].casefold())
         except ValueError as exc:
+            reason = str(exc)
             if agent == "external":
                 raise ValueError(f"外部执行器的用量或结果无法确认，停止重试。{exc}") from exc
             if self.a.max_tokens:
                 raise ValueError("调用失败且用量未知，停止重试") from exc
             raise AgentFailure(str(exc)) from exc
         finally:
+            conversation.finish(result, self.stop.is_set(), reason)
             with self.lock:
+                if result and role in ("规划","分析","开发"):
+                    self.thread_ids[index] = conversation.data["id"]
                 self.inflight -= 1
                 self.pending_roles[role] -= 1
                 stat["seconds"] += time.monotonic()-start
@@ -529,6 +557,7 @@ class Run:
         if a.id is not None:
             self.task = self.request("list", id=a.id)
             t = self.task
+            require(not t.get("control"), "任务已暂停或终止，请在控制台查看")
             if getattr(a, "quick", False):
                 require(t["rev"] == a.expected_rev, "任务已有其他操作，已取消自动启动")
                 require(bool(t.get("resumable")) == a.resume, "断点状态已变化，请刷新后重试")
@@ -719,7 +748,7 @@ class Run:
                             prompt += ('\n接口不明时，可在动工前向一个直接上游提问一次。本轮副本将丢弃。'
                                        '只返回 {"status":"consult","peer":上游步骤编号,"question":"具体问题"}。')
                         role, agent = team[i]["role"], team[i]["agent"]
-                        job = pool.submit(self.call, agent, path, prompt, bool(files), role, **ready[i])
+                        job = pool.submit(self.call, agent, path, prompt, bool(files), role, after=step["after"], **ready[i])
                         running[job] = i, step, path, batch
                     if not running and blocked:
                         break
@@ -1048,7 +1077,7 @@ def project_lock(project, key, write):
 
 
 def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=False, rev=1, resume=False, launch=None,
-               codex_auth=None):
+               codex_auth=None, transition_lock=None):
     """只运行服务端确定的内置流程，不接受网页提供的命令或程序路径。"""
     parser = argparse.ArgumentParser()
     options(parser)
@@ -1061,10 +1090,13 @@ def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=F
         argv += ["--write", "--verify", PROMPT_VERIFY]
     args = parser.parse_args(argv)
     args.quick = True
+    # 交互任务按真实进展续等，保留绝对上限。终端显式超时和独立验证保持原样。
+    args.session_timeout = 1800
     args.plain = plain
     args.expected_rev = rev
     args.launch = launch
     args.codex_auth = codex_auth
+    args.transition_lock = transition_lock
     return run(args, project, board, stop=stop)
 
 

@@ -12,18 +12,20 @@ import sys
 import tempfile
 import threading
 import time
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 
 import codex_auth
+import conversations
 from workflow import (TOOL_PREFIX, display_events, execution_goal, infer_route, prompt_plan, prompt_risk,
                       read, require, summary, validate, visible_tasks)
 from progress import PROMPT_VERIFY, resume_info
 from projects import root_key
 from workspace import baseline, plain_directory
 
-PROMPT_CAPABILITY = "codex-auth"
+PROMPT_CAPABILITY = "live-control"
 
 
 def diagnostics(project, store, agents, *, allow_plain=True, auth=None):
@@ -53,7 +55,7 @@ def _encode(data):
 def _attention(t, db, waiting=False):
     """仅提示，不改变工作状态。普通留言不能遮掉中断或停写提示。"""
     state = t["state"]
-    if state == "done":
+    if state == "done" or t.get("control") == "terminated":
         return {}
     events = t["events"]
     last = next(e for e in reversed(events) if e["action"] != "note" or e.get("contributor") or
@@ -75,6 +77,7 @@ def _attention(t, db, waiting=False):
 def _run_options(task):
     """仅根据已保存的任务决定执行范围。网页不能传入目标、写权限、程序路径或验证命令。"""
     resume = task.get("resumable", False)
+    require(task.get("control") != "terminated", "任务已终止")
     require(not task["high"], "高影响任务需要独立监督，不能直接启动")
     require(task["state"] == "ready" or resume and task["state"] == "review", "当前任务不能启动，请刷新查看进度")
     require(not task["waiting_for"], "请先完成前置任务的验收")
@@ -116,8 +119,12 @@ def _snapshot(board, task_id=None):
         db.execute("BEGIN")
         if task_id is not None:
             t = read(db, task_id)
-            return dict(summary(t, db, detail=True), **resume_info(db, t), check=t["check"], lead=t["lead"], events=list(display_events(t)),
+            task = dict(summary(t, db, detail=True), check=t["check"], lead=t["lead"], events=list(display_events(t)),
                         upstream=t["upstream"], children=dict(db.execute("SELECT id,state FROM tasks WHERE parent=?", (task_id,))))
+            if task.get("control") != "terminated":
+                task.update(resume_info(db,t))
+            task["conversations"] = conversations.history(db, task)
+            return task
         result = []
         for (data,) in visible_tasks(db, newest=True):
             task = json.loads(data)
@@ -134,6 +141,22 @@ def _version(path):
         return f"{stat.st_ino}-{stat.st_mtime_ns}-{stat.st_size}"
     except FileNotFoundError:
         return "empty"
+
+
+@dataclass
+class Job:
+    thread: threading.Thread
+    stop: threading.Event
+    write: bool
+    auth: str
+    key: str = field(default_factory=lambda: secrets.token_hex(12))
+    action: str = ""
+
+    def view(self):
+        fields = dict(running=True, jobId=self.key)
+        if self.action:
+            fields["control"] = "pausing" if self.action == "pause" else "terminating"
+        return fields
 
 
 class ConsoleHTTP(ThreadingHTTPServer):
@@ -166,20 +189,29 @@ class ConsoleHTTP(ThreadingHTTPServer):
     def summaries(self):
         # 同一项目的多个窗口会同时响应一次推送，只保留最新一份列表，不缓存详情与权限。
         with self.snapshot_lock:
+            running = self.jobs.copy()
             version = _version(self.board.path)
             if self.snapshot is None or version != self.snapshot[0] or time.monotonic() >= self.snapshot[1]:
                 self.snapshot = version, time.monotonic()+2, _snapshot(self.board)
             rows = self.snapshot[2]
-            running = self.jobs.copy()
-            return [dict(t, running=True) if t["id"] in running else t for t in rows] if running else rows
+            running.update(self.jobs)
+            return [dict(t, **running[t["id"]].view()) if t["id"] in running else t for t in rows] if running else rows
 
     def task(self, ident):
+        # 读取期间可能刚好结束。旧快照仍显示“终止中”，避免提前开放删除和重启。
+        before = self.jobs.get(ident)
         task = _snapshot(self.board, ident)
-        job = self.jobs.get(ident)
+        job = self.jobs.get(ident, before)
         if job:
-            task["running"] = True
-            if job[3]:
-                task["codexAuth"] = job[3]
+            task.update(job.view())
+            if job.auth:
+                task["codexAuth"] = job.auth
+        if task.get("control") == "terminated":
+            return task
+        if task["state"] in ("accept", "done") and task.get("artifact"):
+            result = conversations.delivery(self.board.path, task)
+            if result:
+                task["deliveryResult"] = result
         # 只预览本人手动停写后的选择。派发时仍须核对实际的 ready 状态及最新版本。
         owner = task["owner"]
         manual = task["state"] == "active" and owner and owner[0] == "local" and not owner[1].startswith("run-")
@@ -191,10 +223,34 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 task["run_blocked"] = str(exc)
         return task
 
+    def control_task(self, data):
+        action, ident, rev = (data.get(k) for k in ("action", "id", "rev"))
+        fields = {"action", "id", "rev", "rootKey"}
+        require(set(data) in (fields, fields|{"jobId"}) and data["rootKey"] == self.root_key,
+                "请在原项目中操作")
+        require(type(ident) is int and 0 < ident < 2**63 and type(rev) is int and rev > 0, "请核对任务编号和版本")
+        with self.launch_lock:
+            job = self.jobs.get(ident)
+            if not job:
+                require("jobId" not in data and action in ("delete", "restore", "terminate"), "任务运行状态已改变，请刷新")
+                if action == "terminate":
+                    require(self.task(ident).get("control") == "paused", "只能终止运行中或暂停的任务")
+                return self.board.control(ident, rev, action)
+            require(action in ("pause", "terminate") and data.get("jobId") == job.key, "任务运行状态已改变，请刷新")
+            live = self.task(ident)
+            require(rev == live["rev"], "任务版本已变，请刷新")
+            require(live["state"] in ("active","ready","review") and not live["high"], "任务阶段已变化，请刷新")
+            require(not live["parent"] or action == "pause", "子任务仅可暂停")
+            require(not job.action or job.action == action, "正在停止任务，请稍后重试")
+            job.action = action
+            job.stop.set()
+            self.job_epoch += 1
+            return dict(id=ident, **job.view())
+
     def _preflight(self, agent, write, automatic, preference):
         import adapters
         from scheduler import LIMIT
-        require(len(self.jobs) < LIMIT and not (self.jobs and (write or any(j[2] for j in self.jobs.values()))),
+        require(len(self.jobs) < LIMIT and not (self.jobs and (write or any(j.write for j in self.jobs.values()))),
                 "当前目录的执行名额已满或有补丁在处理，请稍后重试")
         plain = automatic and plain_directory(self.project)
         agents = adapters.doctor(agent)
@@ -294,11 +350,14 @@ class ConsoleHTTP(ThreadingHTTPServer):
             elif launch_issue:
                 reply["reason"] = launch_issue
             elif execute:
+                paused = task.get("control") == "paused"
+                if paused:
+                    rev = self.board.control(ident, rev, "resume")["rev"]
                 stop = threading.Event()
                 thread = threading.Thread(target=self._execute, args=(ident, agent, calls, write, stop),
                                           kwargs=dict(plain=plain, rev=rev, resume=resume, launch=launch,
-                                                      codex_auth=auth), daemon=False)
-                self.jobs[ident] = thread, stop, write, auth.selected if auth else None
+                                                      codex_auth=auth, transition_lock=self.launch_lock), daemon=False)
+                self.jobs[ident] = Job(thread, stop, write, auth.selected if auth else None)
                 self.job_epoch += 1
                 try:
                     thread.start()
@@ -308,6 +367,8 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 except RuntimeError:
                     self.jobs.pop(ident)
                     self.job_epoch += 1
+                    if paused:
+                        self.board.control(ident, rev, "pause")
                     if existing:
                         raise ValueError("后台未能启动执行，请稍后重试") from None
                     reply["reason"] = "任务已登记，后台未能启动执行，请检查后重试"
@@ -329,16 +390,23 @@ class ConsoleHTTP(ThreadingHTTPServer):
                     agent="Local", ref="run-"+secrets.token_hex(8), note=f"运行停止 · {agent} · {message}"))
         finally:
             with self.launch_lock:
+                job = self.jobs.get(ident)
+                # 等执行器回收整组子进程、释放占用后，才允许恢复或删除。
+                if job and job.action:
+                    with contextlib.suppress(ValueError, sqlite3.Error, OSError):
+                        task = self.board.invoke(TOOL_PREFIX+"list", dict(id=ident))
+                        if task["state"] in ("ready","review"):
+                            self.board.control(ident, task["rev"], job.action)
                 self.jobs.pop(ident, None)
                 self.job_epoch += 1
 
     def stop_jobs(self):
         with self.launch_lock:
             jobs = list(self.jobs.values())
-            for _, stop, _, _ in jobs:
-                stop.set()
-        for thread, _, _, _ in jobs:
-            thread.join()
+            for job in jobs:
+                job.stop.set()
+        for job in jobs:
+            job.thread.join()
 
 
 class Request(BaseHTTPRequestHandler):
@@ -423,6 +491,8 @@ class Request(BaseHTTPRequestHandler):
             return self._send(dict(Practice(srv.board.path).summary(), queue=snapshot(srv.board.path)))
         if get and path == "/api/archive":
             return self._send(srv.board.archive())
+        if get and path == "/api/trash":
+            return self._send(srv.board.trash())
         if get and path == "/api/benchmark":
             from benchmark import compare
             return self._send(compare(srv.board))
@@ -446,7 +516,7 @@ class Request(BaseHTTPRequestHandler):
             arg = path[len("/api/export/"):]
             if arg.isascii() and arg.isdigit() and len(arg) <= 18:
                 return self._send(srv.board.export(int(arg)))
-        if not get and path in ("/api/create", "/api/step", "/api/archive", "/api/prompt", "/api/run"):
+        if not get and path in ("/api/create", "/api/step", "/api/archive", "/api/prompt", "/api/run", "/api/control"):
             if self.headers.get_content_type() != "application/json":
                 return self._send({"error": "请求需为 JSON"}, 415)
             size = int(self.headers.get("Content-Length", 0))
@@ -457,6 +527,8 @@ class Request(BaseHTTPRequestHandler):
                 raise ValueError("请求需为对象")
             if path in ("/api/prompt", "/api/run"):
                 return self._send(srv.prompt(args, existing=path == "/api/run"))
+            if path == "/api/control":
+                return self._send(srv.control_task(args))
             if path == "/api/archive":
                 if set(args) != {"id", "restore"} or type(args["id"]) is not int:
                     raise ValueError("请指定归档操作和任务编号")
@@ -611,7 +683,7 @@ def service(args, project, board, entry, asset):
         if args.cmd == "start" and state.get("root_key") != key:
             raise ValueError("目录已变化或后台版本过旧，请先停止旧服务并重新选择目录")
         if args.cmd == "start" and state.get("prompt") != PROMPT_CAPABILITY:
-            raise ValueError("此项目仍在使用旧后台，暂不支持自动检测认证方式。请在旧客户端点「停止服务」，再用新应用打开同一目录。任务记录会保留。")
+            raise ValueError("此项目仍在使用旧后台，暂不支持实时会话和任务控制。请在旧客户端点「停止服务」，再用新应用打开同一目录。任务记录会保留。")
         if args.cmd == "start" and args.port and args.port != state["port"]:
             raise ValueError("项目已在其他端口运行，请先停止")
         return _public(state)

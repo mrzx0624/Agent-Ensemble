@@ -287,6 +287,8 @@ def event(t, a, action, **metadata):
 
 
 def subtree(db, task_id):
+    if _listed(db, "task_trash", task_id):
+        return []
     rows = db.execute("""WITH RECURSIVE tree(id) AS (
         SELECT ? UNION ALL SELECT tasks.id FROM tasks JOIN tree ON tasks.parent=tree.id)
         SELECT data FROM tasks JOIN tree USING(id) ORDER BY id""", (task_id,))
@@ -386,6 +388,7 @@ def delivery_fields(t, a):
 
 def change(t, a, db, recover=False, *, contributor=False, independent=False):
     state, action = t["state"], a["action"]
+    require(not t.get("control"), "任务已暂停或终止，不能操作")
     actor = [a["agent"].casefold(), a["ref"].casefold()]
     require(a["rev"] == len(t["events"]), f"版本已变，请先刷新 {TOOL_PREFIX}list")
     require(state != "done" and action in NEXT[state]+["note", "flag"], "当前状态不能执行此操作")
@@ -459,6 +462,8 @@ def change(t, a, db, recover=False, *, contributor=False, independent=False):
         t.update(high=True, state="stopping" if t["owner"] else "hold")
         for child in subtree(db, t["id"])[1:]:
             if child["state"] != "done":
+                # 上游风险升级取代单任务暂停。只能经独立监督重新放行，不能按原断点自行继续。
+                child.pop("control", None)
                 child.update(high=True, state="stopping" if child["owner"] else "hold")
                 event(child, dict(a, note=f"上游 #{t['id']} 升级风险 · "+a["note"]), "flag")
                 save(db, child)
@@ -469,8 +474,9 @@ def change(t, a, db, recover=False, *, contributor=False, independent=False):
 
 
 def control_rev(t):
-    """只有普通留言不影响正在进行的操作。领取、登记实施会话和变更交付均使旧操作失效。"""
-    return next(e["seq"] for e in reversed(t["events"]) if e["action"] != "note" or e.get("contributor") or e.get("planned_level"))
+    """普通留言允许跨版本跟进，暂停、恢复等控制记录必须使旧操作失效。"""
+    return next(e["seq"] for e in reversed(t["events"]) if e["action"] != "note"
+                or e.get("contributor") or e.get("planned_level") or e.get("control"))
 
 
 def summary(t, db=None, *, detail=False):
@@ -493,12 +499,16 @@ def summary(t, db=None, *, detail=False):
         out["requires_artifact"] = True
     waiting, inputs = dependencies(t, db, detail)
     actions = [action for action in NEXT[t["state"]] if not waiting or action not in ("claim", "submit")]
+    if t.get("control"):
+        out["control"] = t["control"]
+        actions = []
     return dict(out, rev=len(t["events"]), control_rev=control_rev(t), level_name=LEVELS[t["level"]],
                 next=actions, depends_on=t.get("depends_on", []), waiting_for=waiting, inputs=inputs,
                 **current_delivery(t))
 
 
-def read(db, task_id):
+def read(db, task_id, *, trashed=False):
+    require(_listed(db, "task_trash", task_id) == trashed, "任务不存在")
     row = db.execute("SELECT data FROM tasks WHERE id=?", (task_id,)).fetchone()
     require(row, "任务不存在")
     return json.loads(row[0])
@@ -508,19 +518,72 @@ def has_table(db, name):
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
 
 
+def _listed(db, name, task_id):
+    return has_table(db, name) and bool(db.execute(f"SELECT 1 FROM {name} WHERE task=?", (task_id,)).fetchone())
+
+
 def visible_tasks(db, after=0, *, newest=False):
     """兼容旧库。归档以整棵任务树为单位，原始记录仍可按编号追溯。"""
     if not has_table(db, "tasks"):
         return ()
     query = "SELECT data FROM tasks WHERE id>?"
-    if has_table(db, "task_archive"):
-        query += " AND id NOT IN (SELECT task FROM task_archive)"
+    for table in ("task_archive", "task_trash"):
+        if has_table(db, table):
+            query += f" AND id NOT IN (SELECT task FROM {table})"
     return db.execute(query+(" ORDER BY id DESC" if newest else " ORDER BY id LIMIT 20"), (after,))
 
 
 class Board:
     def __init__(self, path):
         self.path = path
+
+    def control(self, ident, rev, action):
+        """已停写的单任务控制。保留工作状态与断点，用调度记录推进版本。"""
+        labels = {"pause":"暂停任务", "resume":"恢复任务", "terminate":"终止任务",
+                  "delete":"移入回收站", "restore":"从回收站恢复"}
+        require(type(ident) is int and 0 < ident < 2**63 and self.path.is_file(), "任务编号无效")
+        require(type(rev) is int and rev > 0, "任务版本无效")
+        require(isinstance(action, str) and action in labels, "任务控制操作无效")
+        with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            require(has_table(db, "tasks"), "任务不存在")
+            t = read(db, ident, trashed=action == "restore")
+            require(len(t["events"]) == rev, "任务版本已变，请刷新后重试")
+            require(not _listed(db, "task_archive", ident), "已归档任务须先取消归档")
+            require(not t["owner"] and not t["scope"] and t["state"] not in ("active", "stopping"),
+                    "请先确认执行会话已停写并释放占用")
+            require(not db.execute("SELECT 1 FROM tasks WHERE parent=?", (ident,)).fetchone(),
+                    "已拆分的父任务不能单独操作")
+            if action in ("delete", "restore", "terminate"):
+                require(not t["parent"], "子任务仅支持暂停和恢复")
+            if action in ("pause", "terminate"):
+                require(t["state"] in ("ready", "review"), "仅待执行或待复核的任务可以暂停或终止")
+                require(not t.get("control") or action == "terminate" and t["control"] == "paused",
+                        "任务已暂停或终止")
+                t["control"] = "paused" if action == "pause" else "terminated"
+            elif action == "resume":
+                require(t.get("control") == "paused", "仅暂停的任务可以恢复")
+                del t["control"]
+            event(t, dict(agent="Local", ref="control", role="调度", note=labels[action]), "note", control=action)
+            if action == "delete":
+                db.execute("CREATE TABLE IF NOT EXISTS task_trash(task INTEGER PRIMARY KEY,rev INTEGER,title TEXT,at TEXT)")
+                db.execute("INSERT INTO task_trash VALUES(?,?,?,?)", (ident,rev+1,t["title"],t["events"][-1]["at"]))
+            elif action == "restore":
+                db.execute("DELETE FROM task_trash WHERE task=?", (ident,))
+            save(db, t)
+            return dict(id=ident, rev=len(t["events"]), state=t["state"], control=t.get("control"))
+
+    def trash(self):
+        """只读回收站索引，不加载已删除任务的会话和交付内容。"""
+        if not self.path.is_file():
+            return []
+        with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            if not has_table(db, "task_trash"):
+                return []
+            rows = db.execute("SELECT task,rev,title,at FROM task_trash ORDER BY at DESC,task DESC")
+            return [dict(id=i, rev=rev, title=title, at=at) for i,rev,title,at in rows]
 
     def archive(self, task_id=None, *, restore=False):
         require(type(restore) is bool, "恢复标记无效")
@@ -576,7 +639,8 @@ class Board:
                 t = read(db, a["id"])
                 start = a.get("after", max(0, len(t["events"])-8))
                 children = db.execute("SELECT id,state FROM tasks WHERE parent=?", (t["id"],))
-                return dict(summary(t, db, detail=True), **resume_info(db, t), check=t["check"], lead=t["lead"],
+                progress = {} if t.get("control") == "terminated" else resume_info(db, t)
+                return dict(summary(t, db, detail=True), **progress, check=t["check"], lead=t["lead"],
                             children=dict(children), events=list(display_events(t, start, 8)))
             if action == "create":
                 high = a.get("high", False)
@@ -585,7 +649,7 @@ class Board:
                 require(not ids or "parent" in a, "仅子任务可指定前置任务")
                 if "parent" in a:
                     parent = read(db, a["parent"])
-                    require(parent["state"] == "active" and lead in (parent["lead"], parent["owner"]),
+                    require(not parent.get("control") and parent["state"] == "active" and lead in (parent["lead"], parent["owner"]),
                             "父任务执行期间，仅统筹或当前执行会话可拆分任务")
                     high |= parent["high"]
                     mark_version_required(db, parent)
@@ -593,6 +657,7 @@ class Board:
                     for ident in ids:
                         source = read(db, ident)
                         require(source["parent"] == parent["id"], "前置任务必须同属一个父任务")
+                        require(not source.get("control"), "不能引用暂停或终止的前置任务")
                         if source["state"] in ("review", "audit", "accept", "done"):
                             require(source_delivery(source), f"前置任务 #{ident} 缺少一致的交付版本，请选用有版本的任务")
                         else:
@@ -668,6 +733,7 @@ class Board:
     def export(self, task_id):
         require(self.path.is_file(), "任务不存在")
         with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN")
             tasks = subtree(db, task_id)
         require(tasks, "任务不存在")
         events = [(t, e) for t in tasks for e in display_events(t)]

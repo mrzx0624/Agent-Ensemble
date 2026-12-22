@@ -47,6 +47,14 @@ struct Console: Decodable {
         guard let target else { return false }
         return target.absoluteString == origin + "/" || target == url
     }
+
+    static func threadLink(_ url: URL?) -> URL? {
+        let prefix = "codex://threads/"
+        guard let url, url.absoluteString.hasPrefix(prefix),
+              let id = UUID(uuidString: String(url.absoluteString.dropFirst(prefix.count))),
+              url.absoluteString.lowercased() == prefix + id.uuidString.lowercased() else { return nil }
+        return url
+    }
 }
 
 // Only retain the project and instance, never a console URL or its access token.
@@ -1450,7 +1458,15 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     func webView(_ page: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
         guard page === web, let console else { decisionHandler(.cancel); return }
-        if action.shouldPerformDownload,
+        if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+           console.allows(page.url), let thread = Console.threadLink(action.request.url) {
+            decisionHandler(.cancel)
+            guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex") else {
+                notice("未找到 Codex", "可在本页查看公开会话记录或复制会话 ID。")
+                return
+            }
+            NSWorkspace.shared.open([thread], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        } else if action.shouldPerformDownload,
            action.request.url?.absoluteString.hasPrefix("blob:" + console.origin + "/") == true {
             decisionHandler(.download)
         } else {
@@ -1621,6 +1637,11 @@ if CommandLine.arguments.contains("--self-test") {
         precondition(AgentChoice.workspace("自定义程序") == nil && AgentChoice.workspace(nil) == nil)
         precondition(session.allows(URL(string: session.origin + "/")))
         precondition(!session.allows(URL(string: "https://example.org")))
+        let thread = "codex://threads/" + UUID().uuidString
+        precondition(Console.threadLink(URL(string: thread)) != nil)
+        for invalid in [thread + "?x=1", thread + "/more", "codex://threads/run-local", "codex://new"] {
+            precondition(Console.threadLink(URL(string: invalid)) == nil)
+        }
         for bad in [url + "&next=evil", url.replacingOccurrences(of: "127.0.0.1", with: "localhost"),
                     url.replacingOccurrences(of: "/#", with: "/?")] {
             precondition((try? check(bad)) == nil)

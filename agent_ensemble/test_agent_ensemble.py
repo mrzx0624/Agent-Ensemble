@@ -149,6 +149,141 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(create(parent=parent,depends_on=inputs[:1])["level"],2)
         self.assertEqual(create(parent=parent,depends_on=inputs)["level"],3)
 
+    def test_termination_keeps_job_visible_through_final_write(self):
+        import threading
+        import service
+        ident = self.create()
+        srv = object.__new__(service.ConsoleHTTP)
+        srv.project, srv.root_key, srv.board = self.root, "fixture", self.board
+        srv.launch_lock, srv.job_epoch = threading.Lock(), 0
+        job = service.Job(threading.current_thread(), threading.Event(), False, "", action="terminate")
+        srv.jobs = {ident: job}
+        snapshot, control = service._snapshot, self.board.control
+
+        def write(*args):
+            self.assertEqual(srv.task(ident)["control"], "terminating")
+            return control(*args)
+
+        def read_during_exit(*args):
+            old = snapshot(*args)
+            with patch("service._snapshot", snapshot), patch.object(self.board, "control", write):
+                srv._execute(ident, "codex", 3, False, job.stop)
+            return old
+
+        with patch("runner.run_prompt"), patch("service._snapshot", read_during_exit):
+            self.assertEqual(srv.task(ident)["control"], "terminating")
+        self.assertEqual(srv.task(ident)["control"], "terminated")
+        self.assertNotIn(ident, srv.jobs)
+
+    def test_control_pause_lock_and_resume_preserve_review_checkpoint(self):
+        self.create(level=2)
+        self.step("claim", "run-0000000000000000", scope="run/1")
+        with self.assertRaises(ValueError):
+            self.board.control(1, 2, "pause")
+        self.step("submit", "run-0000000000000000", artifact="fixed")
+        with sqlite3.connect(self.board.path) as db:
+            db.execute("CREATE TABLE run_progress (task,rev,mode,phase,token_cap,runner,data)")
+            db.execute("INSERT INTO run_progress VALUES(1,3,'read','review',NULL,'run-0000000000000000','{}')")
+        self.step("note")
+        self.assertTrue(self.detail()["resumable"])
+        self.assertEqual(self.board.control(1, 4, "pause")["rev"], 5)
+        t = self.detail()
+        self.assertEqual((t["state"], t["control"], t["next"], t["delivery"]), ("review", "paused", [], 3))
+        self.assertTrue(t["resumable"])
+        self.assertEqual(t["events"][-1]["role"], "系统 · 调度")
+        for action in ("note", "approve", "flag"):
+            with self.assertRaises(ValueError):
+                self.step(action, "peer")
+        for action, rev in (("resume",4), ("pause",5), ("restore",5)):
+            with self.assertRaises(ValueError):
+                self.board.control(1, rev, action)
+        self.board.control(1, 5, "resume")
+        self.assertNotIn("control", self.detail())
+        self.assertTrue(self.detail()["resumable"])
+        with self.assertRaises(ValueError):
+            self.board.invoke("agent_ensemble_step", dict(agent="Local", ref="peer", action="note",
+                              note="暂停前过期记录", rev=4, id=1), follow_notes=True)
+        self.board.control(1, 6, "terminate")
+        t = self.detail()
+        self.assertEqual((t["state"],t["control"],t["next"]), ("review","terminated",[]))
+        self.assertNotIn("resumable", t)
+        for action in ("resume", "pause", "terminate"):
+            with self.assertRaises(ValueError):
+                self.board.control(1, 7, action)
+
+    def test_control_trash_preserves_history_and_hides_deleted_tasks(self):
+        from workflow import read
+        self.assertEqual(self.board.trash(), [])
+        self.assertFalse(self.board.path.exists())
+        self.create()
+        for ident, rev, action in ((True,1,"delete"), (1,True,"delete"), (1,0,"pause"), (1,1,"unknown")):
+            with self.assertRaises(ValueError):
+                self.board.control(ident, rev, action)
+        self.board.control(1, 1, "pause")
+        self.board.control(1, 2, "delete")
+        item, = self.board.trash()
+        self.assertEqual(set(item), {"id","rev","title","at"})
+        self.assertEqual((item["id"], item["rev"]), (1,3))
+        self.assertEqual(self.board.invoke("agent_ensemble_list",{}), {"tasks":[]})
+        for call in (self.detail, lambda:self.board.export(1), lambda:self.board.archive(1),
+                     lambda:self.step("note",rev=3), lambda:self.board.control(1,3,"resume"),
+                     lambda:self.board.control(1,2,"restore")):
+            with self.assertRaises(ValueError):
+                call()
+        with sqlite3.connect(self.board.path) as db, self.assertRaises(ValueError):
+            read(db, 1)
+        self.assertEqual(self.create(), 2)
+        self.assertEqual(self.board.control(1,3,"restore")["rev"],4)
+        self.assertEqual(self.board.trash(),[])
+        self.assertEqual(self.detail()["control"], "paused")
+        self.board.control(1,4,"resume")
+        self.step("claim")
+        with self.assertRaises(ValueError):
+            self.board.control(1,6,"delete")
+        self.step("submit")
+        self.step("finish","lead")
+        self.board.archive(1)
+        with self.assertRaises(ValueError):
+            self.board.control(1,8,"delete")
+        self.board.archive(1,restore=True)
+        self.board.control(1,8,"delete")
+        with self.assertRaises(ValueError):
+            self.board.archive(1)
+        self.board.control(1,9,"restore")
+        self.assertEqual(self.detail()["state"],"done")
+
+    def test_control_child_and_concurrent_operations(self):
+        self.create()
+        self.step("claim")
+        child = self.create(parent=1)
+        self.board.control(child,1,"pause")
+        with self.assertRaises(ValueError):
+            self.create(parent=1,depends_on=[child])
+        with self.assertRaises(ValueError):
+            self.step("claim",task=child,scope="child")
+        self.board.control(child,2,"resume")
+        self.step("release")
+        for ident, action in ((1,"pause"), (1,"terminate"), (1,"delete"), (child,"delete"), (child,"terminate")):
+            with self.assertRaises(ValueError):
+                self.board.control(ident, self.detail(ident)["rev"], action)
+        self.board.control(child,3,"pause")
+        self.step("flag","peer")
+        flagged = self.detail(child)
+        self.assertEqual((flagged["state"], flagged["next"]), ("hold", ["inspect"]))
+        self.assertNotIn("control", flagged)
+        with self.assertRaises(ValueError):
+            self.board.control(child,flagged["rev"],"resume")
+        task = self.create()
+        def operate(action):
+            try:
+                self.board.control(task,1,action)
+                return True
+            except ValueError:
+                return False
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sum(pool.map(operate, ("pause","terminate"))),1)
+        self.assertEqual(self.detail(task)["rev"],2)
+
     def test_archive_requires_complete_tree_and_restores_original_evidence(self):
         self.assertEqual(self.board.archive(), [])
         self.create()

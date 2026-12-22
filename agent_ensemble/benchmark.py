@@ -44,8 +44,11 @@ def compare(board, window=5):
                        and e["agent"] == "Local" and re.fullmatch(r"run-[a-f0-9]{16}", e["ref"])}
             if len(runners) > 1:
                 continue
-            if t["events"][-1]["action"] == "finish" and kind.removesuffix("-strict") in ("read-"+str(t["level"]), "write-"+str(t["level"])):
-                by_kind[kind].append((t["events"][-1]["at"], ident, passed, tokens, seconds))
+            if t["events"][-1].get("control") == "delete":
+                continue
+            last = next(e for e in reversed(t["events"]) if not e.get("control"))
+            if last["action"] == "finish" and kind.removesuffix("-strict") in ("read-"+str(t["level"]), "write-"+str(t["level"])):
+                by_kind[kind].append((last["at"], ident, passed, tokens, seconds))
     for kind, samples in sorted(by_kind.items()):
         samples.sort(reverse=True)
         now, before = _window(samples[:window]), _window(samples[window:2*window])

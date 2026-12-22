@@ -1,6 +1,7 @@
 """临时 CLI 进程，不访问账户或启动模型。"""
 import json
 import os
+import sqlite3
 from pathlib import Path
 import sys
 import subprocess
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 import adapters
 import codex_auth
+import conversations
 import process_scope
 
 
@@ -214,6 +216,38 @@ class CodexAuthTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"登录已变化"):
                 prepare(tmp)
             self.assertFalse((Path(tmp)/"auth.json").exists())
+
+    def test_codex_link_requires_both_rollout_and_matching_native_index(self):
+        ref = "01234567-1234-1234-1234-123456789abc"
+        store = self.home/"board.sqlite"
+        store.touch()
+        call = conversations.Conversation(store,1,"分析","codex","只读分析",1,[],{})
+        with patch("codex_auth._status",return_value="login"):
+            choice = self.detect()
+        with codex_auth.session_home(choice,call) as folder, tempfile.TemporaryDirectory() as tmp:
+            args, env, _ = adapters._native_request("codex",self.app,False,tmp,"test","分析",auth=choice,home=folder)
+            self.assertNotIn("--ephemeral",args)
+            self.assertIn("sqlite_home="+json.dumps(str(self.home),ensure_ascii=False),args)
+            self.assertEqual(env["CODEX_HOME"],str(folder))
+            self.assertNotEqual(folder,self.home)
+            (folder/"auth.json").symlink_to(self.source)
+            rollout = folder/"sessions/2026/01/01"/("rollout-test-"+ref+".jsonl")
+            rollout.parent.mkdir(parents=True)
+            rollout.touch()
+            self.assertFalse(conversations._registered(folder,self.home,ref))
+            db = sqlite3.connect(self.home/"state_5.sqlite")
+            try:
+                db.execute("CREATE TABLE threads(id TEXT,rollout_path TEXT)")
+                db.execute("INSERT INTO threads VALUES(?,?)",(ref,str(rollout)))
+                db.commit()
+            finally:
+                db.close()
+            call.feed(dict(type="thread.started",thread_id=ref))
+        call.finish(dict(ref=ref,text="OK"),False,None)
+        self.assertTrue(call.data["native"])
+        self.assertFalse((folder/"auth.json").exists())
+        self.assertTrue(rollout.exists())
+        self.assertFalse(conversations._registered(folder,self.home,"../invalid"))
 
 
 @unittest.skipUnless(os.name == "posix", "自动执行依赖 POSIX 进程组")
@@ -444,3 +478,33 @@ for path in (Path("../outside"),Path("alias")):
                 except BlockingIOError:
                     time.sleep(0.01)
         self.fail("超时会话仍有进程残留")
+
+    def test_reconnect_must_be_followed_by_a_new_final_message(self):
+        events = [dict(type="thread.started", thread_id="one"),dict(type="turn.started"),
+                  dict(type="item.completed",item=dict(type="agent_message",text="partial"))]
+        reconnect = dict(type="error",message="Reconnecting... 1/5")
+        finish = dict(type="turn.completed")
+        def decode(*rest):
+            return adapters._answer("codex",b"\n".join(json.dumps(e).encode() for e in [*events,*rest,finish]))
+        for incomplete in ([reconnect], [dict(type="error",message="Failed to reconnect after 5 attempts")],
+                           [reconnect,dict(type="item.completed",item=dict(type="agent_message",text="still working",phase="commentary"))]):
+            with self.assertRaises(ValueError):
+                decode(*incomplete)
+        self.assertEqual(decode(reconnect,dict(type="item.completed",item=dict(type="agent_message",text="final")))["text"],"final")
+
+    def test_idle_limit_is_not_the_total_session_duration(self):
+        code = """import time,json
+for i in range(6):
+    print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",text=str(i)))),flush=True)
+    time.sleep(.1)
+"""
+        with subprocess.Popen([sys.executable,"-I","-B","-c",code],stdin=subprocess.PIPE,stdout=subprocess.PIPE) as proc:
+            result = adapters._exchange(proc,b"test",4,None,adapters._Progress(None,0),.4)
+            self.assertEqual(len(result.splitlines()),6)
+        with subprocess.Popen([sys.executable,"-I","-B","-c","import time;time.sleep(1)"],
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE) as proc:
+            try:
+                with self.assertRaisesRegex(ValueError,"无新进展"):
+                    adapters._exchange(proc,b"test",4,None,adapters._Progress(None,0),.1)
+            finally:
+                proc.terminate()

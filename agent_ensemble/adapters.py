@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 import codex_auth
+from conversations import diagnostic
 from inference import DSH, EFFORTS, MODEL_ID
 from process_scope import client_command, scoped_command
 
@@ -61,6 +62,11 @@ def _answer(agent, output, *, metered=False):
             continue
         event = json.loads(line.decode("utf-8"))
         kind = event["type"]
+        if (not done and agent == "codex" and kind == "error" and
+                re.match(r"^Reconnecting(?:\.{3}|…|\s+\d+\s*/\s*\d+)", str(event.get("message","")), re.I)):
+            # Codex 会先报告断流再重连。仍须收到同一轮的完整消息和 turn.completed。
+            text = None
+            continue
         if done or not isinstance(kind, str) or kind in ("error", "turn.failed"):
             raise ValueError
         if kind in metadata:
@@ -84,7 +90,7 @@ def _answer(agent, output, *, metered=False):
             elif kind == "item.completed" and event["item"]["type"] == "agent_message":
                 if ref is None:
                     raise ValueError
-                text = event["item"]["text"]
+                text = None if event["item"].get("phase") == "commentary" else event["item"]["text"]
             elif kind == "turn.completed":
                 usage = event.get("usage")
                 if isinstance(usage, dict):
@@ -166,7 +172,7 @@ def ask(agent: str, project: Path, prompt: str, timeout: int, *, sources=()) -> 
     return {key: result[key] for key in ("agent", "ref", "text")}
 
 
-def _native_request(agent, project, write, tmp, prompt, role, inference=None, *, auth=None):
+def _native_request(agent, project, write, tmp, prompt, role, inference=None, *, auth=None, home=None):
     """不接续现有会话，不携带父进程的项目、插件或工具设置。"""
     mode = "workspace-write" if write else "read-only"
     model, effort = ((inference or {}).get(k, "") for k in ("model", "effort"))
@@ -175,7 +181,7 @@ def _native_request(agent, project, write, tmp, prompt, role, inference=None, *,
     if agent == "codex":
         if (project / ".codex/config.toml").exists():
             raise ValueError("自动执行目录含 Codex 项目配置，无法保证工具隔离")
-        env["CODEX_HOME"] = tmp
+        env["CODEX_HOME"] = str(home or tmp)
         if auth is not None:
             if not auth.selected or auth.variable and not os.environ.get(auth.variable, "").strip():
                 raise ValueError("Codex 认证方式不可用，请重新检测")
@@ -186,8 +192,13 @@ def _native_request(agent, project, write, tmp, prompt, role, inference=None, *,
             if key:
                 env["CODEX_API_KEY"] = key
         if auth and auth.client:
-            scope = ["--ephemeral", "--ignore-rules", "--strict-config",
-                     *codex_auth.permissions(auth, Path(tmp).resolve(), write)]
+            scope = ["--ignore-rules", "--strict-config", *codex_auth.permissions(auth, Path(tmp).resolve(), write, home)]
+            if home:
+                # 仅共享官方客户端的历史索引。保留独立 CODEX_HOME，不加载个人指令、插件和记忆。
+                scope += ["-c", "sqlite_home="+json.dumps(str(auth.saved[0].parent),ensure_ascii=False),
+                          "-c", "memories.use_memories=false", "-c", "memories.generate_memories=false"]
+            else:
+                scope.append("--ephemeral")
         else:
             scope = ["--sandbox", mode, "-c", "sandbox_workspace_write.network_access=false",
                      "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
@@ -267,8 +278,9 @@ METERED = frozenset(k for k, engine in ENGINES.items() if engine.metered)
 
 class _Progress:
     """旁路观察 JSONL。只提醒，不改变客户端的终态、硬超时或取消条件。"""
-    def __init__(self, notify, stall_seconds):
+    def __init__(self, notify, stall_seconds, conversation=None):
         self.notify, self.stall = notify, stall_seconds
+        self.conversation, self.problem = conversation, None
         self.last = time.monotonic()
         self.buffer = bytearray()
         self.calls = {}
@@ -279,11 +291,16 @@ class _Progress:
         if self.alert is None:
             self.alert = reason
             try:
-                self.notify(message)
+                if self.conversation:
+                    self.conversation.add("status",message)
+                if self.notify:
+                    self.notify(message)
             except Exception:
                 pass  # 提醒发送失败不能中止工作或触发模型重试。
 
     def wait(self):
+        if self.conversation:
+            self.conversation.flush()
         if self.stall and not self.alert:
             delay = self.last + self.stall - time.monotonic()
             if delay > 0:
@@ -321,9 +338,15 @@ class _Progress:
                 event = json.loads(line.decode("utf-8"))
                 if not isinstance(event, dict) or event.get("truncated"):
                     continue
-                self.last = time.monotonic()
-                if self.alert == "silence":
-                    self.alert = None
+                if self.conversation:
+                    self.conversation.feed(event)
+                if event.get("type") in ("error","turn.failed"):
+                    self.problem = diagnostic(event, stopped=True)
+                if event.get("type") in ("session","thread.started","turn.started","turn.completed","item.started",
+                                          "item.completed","item.updated","text","tool_call","tool_result","final","status"):
+                    self.last = time.monotonic()
+                    if self.alert == "silence":
+                        self.alert = None
                 current = self.operation(event)
                 if current is None:
                     continue
@@ -340,7 +363,7 @@ class _Progress:
                 continue  # 仍由 _answer 校验完整记录。
 
 
-def _exchange(proc, data, timeout, cancel, progress=None):
+def _exchange(proc, data, timeout, cancel, progress=None, idle_timeout=None):
     """对 stdin 和 stdout 一并计时。即使对端不读提示或持续输出也能停止。"""
     deadline = time.monotonic() + timeout
     pending = memoryview(data)
@@ -353,10 +376,12 @@ def _exchange(proc, data, timeout, cancel, progress=None):
             if cancel is not None and cancel.is_set():
                 raise ValueError("会话已取消")
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ValueError("会话执行超时")
             if not poll.get_map() and proc.poll() is not None:
                 break
+            if remaining <= 0:
+                raise ValueError(f"会话执行超时，已达 {timeout} 秒上限")
+            if idle_timeout and progress and time.monotonic()-progress.last >= idle_timeout:
+                raise ValueError(f"会话连续 {idle_timeout} 秒无新进展，已停止等待")
             for key, _ in poll.select(min(remaining, progress.wait() if progress else .1)):
                 if key.fileobj is proc.stdin:
                     try:
@@ -379,7 +404,8 @@ def _exchange(proc, data, timeout, cancel, progress=None):
 
 
 def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=False, cancel=None,
-              on_alert=None, stall_seconds=90, executor=None, role="分析", inference=None, sources=(), auth=None) -> dict:
+              on_alert=None, stall_seconds=90, executor=None, role="分析", inference=None, sources=(), auth=None,
+              conversation=None, idle_timeout=None) -> dict:
     """在独立工作区运行新会话。提醒回调应及时返回，静默阈值设为 0 时只查重复操作。"""
     if os.name != "posix":
         raise ValueError("自动运行需要 POSIX 进程组支持")
@@ -396,20 +422,22 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
     exe = _executable(agent, project, prompt, timeout, executor, sources, client=auth.client if auth else None)
     engine = ENGINES[agent]
     try:
-        with tempfile.TemporaryDirectory(prefix="ensemble-cli-") as tmp:
-            opts = {"auth": auth} if auth else {}
+        with tempfile.TemporaryDirectory(prefix="ensemble-cli-") as tmp, codex_auth.session_home(auth, conversation) as home:
+            opts = {"auth": auth, "home": home} if auth else {}
             args, client_env, data = engine.prepare(project, write, tmp, prompt, role, inference, **opts)
             if auth and auth.client:
-                command, env = codex_auth.native_command(exe, args, project, tmp, write, auth)
+                command, env = codex_auth.native_command(exe, args, project, tmp, write, auth, home)
             else:
                 command, env = scoped_command([exe, *args], project, tmp, write=write, agent=agent)
+            if cancel is not None and cancel.is_set():
+                raise ValueError("会话已取消")
             with client_command(command, env, client_env) as launch, \
                     subprocess.Popen(launch[0], cwd=project, env=launch[1], pass_fds=launch[2], start_new_session=True,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL) as proc:
                 try:
-                    monitor = _Progress(on_alert, stall_seconds) if on_alert is not None else None
-                    output = _exchange(proc, data, timeout, cancel, monitor)
+                    monitor = _Progress(on_alert, stall_seconds, conversation) if on_alert or conversation else None
+                    output = _exchange(proc, data, timeout, cancel, monitor, idle_timeout)
                 finally:
                     # 即便 CLI 先退出，同一进程组的后台工具也不得继续写入。
                     try:
@@ -419,6 +447,8 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError(f"{agent} 会话进程异常") from exc
     if proc.returncode:
+        if monitor and monitor.problem:
+            raise ValueError(monitor.problem)
         hint = {
             "codex": "请检查当前认证方式、可用额度与项目隔离支持，必要时重新登录 Codex",
             "dsh": "项目隔离不读取桌面登录，请检查 DEEPSEEK_API_KEY 与客户端支持",
@@ -428,4 +458,6 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
     try:
         return engine.decode(output)
     except (ValueError, KeyError, TypeError, RecursionError):
+        if monitor and monitor.problem:
+            raise ValueError(monitor.problem) from None
         raise ValueError(f"{agent} 未返回有效的完整答复") from None

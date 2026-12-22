@@ -201,6 +201,10 @@ if "等待停止" in prompt:
     import fcntl,time
     lease=open(__file__,"rb")
     fcntl.flock(lease,fcntl.LOCK_EX)
+    print(json.dumps(dict(type="thread.started",thread_id=str(uuid.uuid4()))),flush=True)
+    print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",text="正在检查输入"))),flush=True)
+    print(json.dumps(dict(type="item.started",item=dict(type="command_execution",command="private-input"))),flush=True)
+    print(json.dumps(dict(type="item.completed",item=dict(type="reasoning",text="private-analysis"))),flush=True)
     time.sleep(30)
 path=Path("app.py" if plain else "sample")
 ref=str(uuid.uuid4())
@@ -434,6 +438,10 @@ else:
         self.assertEqual(final["level"],0)
         self.assertIn("比较不同方法",final["check"])
         self.assertIn("数据依据",final["deliverable"])
+        self.assertEqual(final["deliveryResult"]["kind"],"report")
+        self.assertIn("缺少地点和气象观测",final["deliveryResult"]["text"])
+        self.assertEqual(final["conversations"][0]["status"],"completed")
+        self.assertIn("知微",final["conversations"][0]["role_label"])
         note, = [e["note"] for e in final["events"] if e["action"]=="submit"]
         self.assertIn("缺少地点和气象观测，无法给出真实预报",note)
         self.assertEqual(len(self.cli("list",project=project)["tasks"]),1)
@@ -469,6 +477,11 @@ else:
                                            agent="Local",ref="peer",note="保留已有交接"))
             final = self.run_saved(value,task["id"],agent,mode)
             self.assertEqual(final["events"][1]["note"],"保留已有交接")
+            self.assertEqual(final["deliveryResult"]["kind"],"patch" if agent=="codex" else "report")
+            if agent=="codex":
+                sessions=final["conversations"]
+                self.assertEqual([s["role"] for s in sessions],["规划","开发","评审"])
+                self.assertEqual(sessions[-1]["prior"],[sessions[1]["id"]])
             self.assertEqual(git("status","--porcelain"),b"")
         self.assertEqual((project/"sample").read_text(),"old\n")
         self.assertEqual(len(self.cli("list",project=project)["tasks"]),2)
@@ -507,6 +520,62 @@ else:
         self.assertEqual(len(self.cli("list",project=project)["tasks"]),4)
 
     @unittest.skipUnless(os.name == "posix", "进程隔离依赖 POSIX")
+    def test_live_pause_resume_terminate_and_trash(self):
+        project, value, git = self.prompt_project()
+        key = value["root_key"]
+        reply = json.load(self.request("/api/prompt",dict(agent="codex",ref="lead",mode="auto",
+            prompt="只读分析，等待停止，尾部标记",rootKey=key,requestId="a"*32)))
+        ident = reply["id"]
+        def wait_for(test):
+            limit = time.monotonic()+8
+            while time.monotonic()<limit:
+                t = json.load(self.request("/api/tasks/"+str(ident)))
+                if test(t):
+                    return t
+                time.sleep(.05)
+            self.fail(str((t["state"],t.get("control"),t.get("conversations"))))
+        def control(t,action,**extra):
+            data = dict(id=ident,rev=t["rev"],rootKey=key,action=action)
+            if t.get("jobId"):
+                data["jobId"]=t["jobId"]
+            return json.load(self.request("/api/control",data,**extra))
+        active = wait_for(lambda t: "正在检查输入" in str(t.get("conversations")))
+        first = active["conversations"][0]
+        self.assertTrue(active["running"] and first["ref"] and not first["native"])
+        self.assertEqual(first["status"],"running")
+        self.assertNotIn("deliveryResult",active)
+        self.assertIn("tool",[e["kind"] for e in first["events"]])
+        self.assertNotIn("private-",str(active))
+        self.assertNotIn("conversations",str(json.load(self.request("/api/state"))))
+        control(active,"delete",status=400)
+        control(active,"pause")
+        paused = wait_for(lambda t: not t.get("running"))
+        self.assertEqual(paused.get("control"),"paused")
+        self.assertTrue(paused["resumable"])
+        self.assertEqual(paused["conversations"][0]["status"],"cancelled")
+        self.assertEqual(paused["conversations"][0]["events"][-1]["text"],"本次会话已停止")
+        self.assertIn("Token 用量未知",str(paused["events"]))
+        self.assertNotIn("deliveryResult",paused)
+        again = dict(id=ident,rev=paused["rev"],rootKey=key,agent="codex",requestId="b"*32)
+        self.assertTrue(json.load(self.request("/api/run",again))["resumed"])
+        second = wait_for(lambda t: len(t["conversations"])==2 and t["conversations"][-1]["ref"])
+        self.assertNotEqual(active["jobId"],second["jobId"])
+        control(dict(second,jobId=active["jobId"]),"terminate",status=400)
+        control(second,"terminate")
+        ended = wait_for(lambda t: not t.get("running"))
+        self.assertEqual(ended.get("control"),"terminated")
+        self.assertNotIn("run_modes",ended)
+        self.assertNotIn("deliveryResult",ended)
+        self.request("/api/run",dict(again,rev=ended["rev"],requestId="c"*32),status=400)
+        control(ended,"delete")
+        self.assertFalse(json.load(self.request("/api/state"))["tasks"])
+        trash = json.load(self.request("/api/trash"))
+        self.assertEqual([item["id"] for item in trash],[ident])
+        control(trash[0],"restore")
+        restored = wait_for(lambda t: t.get("control")=="terminated")
+        self.assertEqual(len(restored["conversations"]),2)
+        self.assertEqual(git("status","--porcelain"),b"")
+
     def test_stop_cancels_active_prompt_and_releases_worker(self):
         import fcntl
         project, value, git = self.prompt_project()
@@ -539,7 +608,7 @@ else:
         self.assertEqual(self.cli("status")["instance"],self.first["instance"])
         # 恢复时让模拟客户端直接返回结果，原任务和项目目录保持不变。
         client = self.root/"codex"
-        client.write_text(client.read_text().replace("time.sleep(30)", "pass"))
+        client.write_text(client.read_text().replace('if "等待停止" in prompt:', 'if False:'))
         restarted = self.start(project)
         self.url = urlsplit(restarted["url"])
         self.token = parse_qs(self.url.fragment)["token"][0]
@@ -550,8 +619,8 @@ else:
     def test_prompt_does_not_silently_reuse_old_console(self):
         statefile, = (self.root/"state").glob("*.service.json")
         state = json.loads(statefile.read_bytes())
-        self.assertEqual(state.pop("prompt"),"codex-auth")
-        for legacy in ({}, {"prompt": True}, {"prompt": "auto"}, {"prompt": "plain-read"}, {"prompt": "direct-run"}):
+        self.assertEqual(state.pop("prompt"),"live-control")
+        for legacy in ({}, {"prompt": True}, {"prompt": "auto"}, {"prompt": "plain-read"}, {"prompt": "direct-run"}, {"prompt":"codex-auth"}):
             state.update(legacy)
             statefile.write_text(json.dumps(state))
             with self.assertRaises(subprocess.CalledProcessError) as failure:

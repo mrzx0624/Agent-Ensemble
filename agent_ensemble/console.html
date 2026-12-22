@@ -102,6 +102,46 @@ textarea{resize:vertical;min-height:86px}
 .overline .link{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left}
 .title{margin:12px 0 8px}
 .body{line-height:1.75;overflow-wrap:anywhere;white-space:pre-wrap}
+.interrupted{color:var(--warn);background:#fff7eb;border-radius:8px;padding:9px 12px;margin:12px 0}
+.resultPreview{margin:14px 0;padding:12px 15px;border-radius:10px;background:#f8f7fc;border:1px solid var(--lav)}
+.resultPreview summary{color:var(--accent);font-weight:600;cursor:pointer}
+.resultPreview .between{margin-top:8px}
+.resultPreview .body{margin-top:8px;max-height:40vh;overflow:auto;scrollbar-width:thin}
+.resultPreview .diff{font:12px/1.7 ui-monospace,monospace;white-space:pre}
+#conversations:not(:empty){margin:18px 0 22px}
+#conversations h2{font-size:15px}
+.conversation{border:1px solid var(--line);border-radius:12px;padding:0 15px;margin-top:9px}
+.conversation[open]{padding-bottom:12px}
+.conversation:has(.activeState){border-color:#d9d2eb}
+.conversation summary{display:flex;align-items:center;gap:10px;padding:12px 0;cursor:pointer;list-style:none;overflow-wrap:anywhere}
+.conversation summary::-webkit-details-marker{display:none}
+.conversation summary:after{content:"";width:6px;height:6px;flex:none;border:solid var(--dim);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 2px 4px}
+.conversation[open] summary:after{transform:rotate(225deg);margin-bottom:-2px}
+.conversation summary:hover strong{color:var(--accent)}
+.conversation strong{font-weight:600}
+.chatModel{display:block;margin-top:2px}
+.chatState{display:grid;justify-items:end;gap:2px}
+.chatLinks{justify-content:space-between;row-gap:4px;border-top:1px solid var(--line);padding:9px 0}
+.chatLinks .link{min-width:0;font:12px/1.5 ui-monospace,monospace}
+.chatLinks a{text-decoration:none;font-weight:550}
+.chatLinks a:hover{text-decoration:underline}
+.chatGoal{background:var(--bg);border-radius:7px;padding:8px 11px;font-size:13px;color:var(--ink);max-height:9em;overflow:auto}
+.conversation .group+.chatGoal{margin-top:3px}
+.chatLog{max-height:34vh;overflow:auto;scrollbar-width:thin;font-variant-numeric:tabular-nums}
+.chatLog:empty{display:none}
+.chatEvent{display:grid;grid-template-columns:55px auto minmax(0,1fr);gap:10px;align-items:baseline;margin-top:10px;color:var(--sub);font-size:12px}
+.chatEvent p{color:inherit;font-size:13px}
+.chatEvent.message p{font-size:14px;color:var(--ink)}
+.chatEvent.message span,.chatEvent.handoff span{color:var(--accent);font-weight:550}
+.chatEvent.error{color:var(--red)}
+.conversation :focus-visible{outline:2px solid #ab97d2;outline-offset:1px}
+@media(max-width:520px){
+ .conversation{padding-inline:11px}
+ .conversation summary{gap:7px}
+ .chatEvent{gap:6px}
+ .chatEvent.message{grid-template-columns:55px auto;row-gap:3px}
+ .chatEvent.message p{grid-column:1/-1}
+}
 .facts{display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;font-size:12px;color:var(--sub);margin:16px 0}
 .facts .row{gap:5px;overflow-wrap:anywhere;min-width:0}
 .facts .ico{width:15px}
@@ -338,7 +378,7 @@ dialog:has(#traceBody){width:min(665px,94vw)}
  <button id="project" class="project row" data-do="setup" title="项目与接入"><span data-icon="folder"></span><span class="clip" id="projectName">实时控制台</span></button>
  <div class="grow"></div>
  <button id="connection" class="row" data-do="reconnect" title="重新连接" aria-live="polite"><i></i><span id="status">连接中</span></button>
- <button id="inbox" class="icon" title="项目待办与归档" aria-label="项目待办" data-do="inbox" disabled><span data-icon="bell"></span><span id="inboxCount" hidden></span></button>
+ <button id="inbox" class="icon" title="项目待办、已归档和回收站" aria-label="项目待办" data-do="inbox" disabled><span data-icon="bell"></span><span id="inboxCount" hidden></span></button>
  <button id="insights" class="icon" data-do="insights" title="协作成效" aria-label="协作成效" data-icon="chart" disabled></button>
  <button id="help" class="icon" data-do="help" title="使用指南" aria-label="使用指南" data-icon="help"></button>
  <button id="new" class="primary" data-do="create" disabled><span data-icon="plus"></span>新建任务</button>

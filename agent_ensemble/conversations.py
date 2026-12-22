@@ -1,0 +1,215 @@
+"""角色会话的本机可见记录。不把工作进度当作交付，也不改变任务的 rev。"""
+from contextlib import closing
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import time
+
+from workflow import display_events, has_table
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _registered(home, index, ref):
+    """只核对本轮 UUID 与文件的对应关系，不读其他会话或自行登记历史。"""
+    if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",ref):
+        return False
+    try:
+        file = next((home/"sessions").glob("*/*/*/*-"+ref+".jsonl"),None)
+        if not file or file.resolve() != file or not file.is_file():
+            return False
+        for path in index.glob("state_*.sqlite"):
+            if not re.fullmatch(r"state_\d+\.sqlite",path.name) or path.is_symlink() or not path.is_file():
+                continue
+            try:
+                with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=.05)) as db:
+                    db.execute("PRAGMA trusted_schema=OFF")
+                    if db.execute("SELECT 1 FROM threads WHERE id=? AND rollout_path=?",(ref,str(file))).fetchone():
+                        return True
+            except sqlite3.Error:
+                continue
+    except (OSError, RuntimeError):
+        pass
+    return False
+
+
+def _visible(text, limit=8192):
+    # 仅对白名单中的公开文本做额外遮盖。原始命令、参数、工具输出、推理与 stderr 均不采集。
+    if not isinstance(text, str):
+        return ""
+    text = text.replace("\0","").encode("utf-8","replace").decode().strip()
+    text = re.sub(r"(?i)\b(?:sk-[\w-]{8,}|bearer\s+\S+|[\w-]*(?:api[_-]?key|token|password|secret)\s*[\x22']?\s*[:=]\s*\S+)",
+                  "[已遮盖]", text)
+    return text if len(text) <= limit else text[:limit]+"…（已截断）"
+
+
+def history(db, task):
+    if not has_table(db,"role_sessions"):
+        return []
+    rows = db.execute("SELECT data,pid FROM role_sessions WHERE task=? ORDER BY rowid DESC LIMIT 32", (task["id"],))
+    result = []
+    for data, pid in rows:
+        item = json.loads(data)
+        if item["status"] in ("starting","running") and pid != os.getpid():
+            try:
+                os.kill(pid,0)
+            except OSError:
+                item["status"] = "interrupted"
+        result.append(item)
+    result.reverse()
+    # 交接已登记时使用同一署名，否则按会话启动顺序预览。
+    names = {(e["agent"].casefold(),e["ref"]):e["role"] for e in task["events"]}
+    visible = display_events(dict(events=[dict(row, ref=row["ref"] or row["id"]) for row in result]))
+    for row, display in zip(result,visible):
+        row["role_label"] = names.get((row["agent"],row["ref"]),display["role"])
+    return result
+
+
+def delivery(db_path, task):
+    """只读本机刚性命名的交付副本，须匹配提交事件和完整摘要，不解析留言中的路径。"""
+    seq, digest = task.get("delivery"), task["artifact"]
+    if not seq or not re.fullmatch("sha256:[0-9a-f]{64}",digest):
+        return
+    event = task["events"][seq-1]
+    folder = db_path.with_suffix(".runs")/str(task["id"])
+    if (event["action"] != "submit" or event["agent"] != "Local" or not re.fullmatch("run-[0-9a-f]{16}",event["ref"])
+            or folder.is_symlink() or folder.parent.is_symlink()):
+        return
+    for suffix, kind in ((".md","report"),(".patch","patch")):
+        path = folder/(event["ref"]+"-"+digest[7:23]+suffix)
+        try:
+            if not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1:
+                continue
+            with path.open("rb") as stream:
+                content = stream.read(5*1024*1024+1)
+            if "sha256:"+hashlib.sha256(content).hexdigest() == digest:
+                text = content.decode("utf-8","replace")
+                return dict(kind=kind,text=_visible(text,64000),truncated=len(text)>64000)
+        except OSError:
+            continue
+
+
+class Conversation:
+    def __init__(self, path, task, role, agent, goal, step, prior, inference):
+        self.path, self.task, self.home, self.index = path, task, None, None
+        self.next_check = 0
+        self.last_write, self.dirty = 0, True
+        self.data = dict(id=secrets.token_hex(12), role=role, agent=agent, goal=_visible(goal,1500),
+                         step=step or None, prior=prior, ref="", native=False, started=_now(), events=[],
+                         status="starting", model=inference.get("model",""), effort=inference.get("effort",""))
+        self.flush(force=True)
+
+    def flush(self, *, force=False):
+        if self.home and not self.data["native"] and self.data["ref"] and (force or time.monotonic() >= self.next_check):
+            self.next_check = time.monotonic()+1
+            # 原生索引可能稍晚于最后一条事件提交。只在退出时短暂复查。
+            for delay in ((0,.08,.2) if force else (0,)):
+                if delay:
+                    time.sleep(delay)
+                if _registered(self.home, self.index, self.data["ref"]):
+                    self.data["native"] = self.dirty = True
+                    break
+        if not self.task or not self.dirty or not force and time.monotonic()-self.last_write < .25:
+            return
+        self.last_write = time.monotonic()
+        self.data["updated"] = _now()
+        try:
+            with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=rw",uri=True,
+                                         timeout=1 if force else .06)) as db, db:
+                db.execute("""CREATE TABLE IF NOT EXISTS role_sessions(
+                    task INTEGER, id TEXT, data TEXT, pid INTEGER, PRIMARY KEY(task,id))""")
+                db.execute("""INSERT INTO role_sessions VALUES(?,?,?,?) ON CONFLICT(task,id)
+                              DO UPDATE SET data=excluded.data""",
+                           (self.task,self.data["id"],json.dumps(self.data,ensure_ascii=False),os.getpid()))
+                self.dirty = False
+        except (OSError,sqlite3.Error,UnicodeError):
+            pass  # 进度写入失败不能重跑模型或中断交付。
+
+    def add(self, kind, text):
+        text = _visible(text)
+        if not text:
+            return
+        events = self.data["events"]
+        if events and (kind,text) == (events[-1]["kind"],events[-1]["text"]):
+            return
+        events.append(dict(at=_now(),kind=kind,text=text))
+        while len(events)>48 or sum(len(e["text"]) for e in events)>24000:
+            events.pop(0)
+            self.data["truncated"] = True
+        self.dirty = True
+
+    def identify(self, ref):
+        if not self.data["ref"] and isinstance(ref,str) and re.fullmatch(r"[\w.:-]{1,160}",ref):
+            self.data.update(ref=ref,status="running")
+            self.dirty = True
+
+    def feed(self, event):
+        k = event.get("type")
+        if self.data["agent"]=="codex":
+            if k=="thread.started":
+                self.identify(event.get("thread_id"))
+            elif k=="turn.started":
+                self.add("status","已开始处理")
+            elif k in ("item.started","item.completed"):
+                item = event.get("item")
+                if not isinstance(item,dict):
+                    return
+                typ = item.get("type")
+                if typ=="agent_message" and k=="item.completed":
+                    self.add("message",item.get("text"))
+                elif typ in ("command_execution","file_change","mcp_tool_call","web_search"):
+                    label = {"command_execution":"运行命令","file_change":"修改文件",
+                             "mcp_tool_call":"调用工具","web_search":"检索资料"}[typ]
+                    state = "进行中" if k=="item.started" else "结束"
+                    if type(item.get("exit_code")) is int:
+                        state = f"退出码 {item['exit_code']}"
+                    elif item.get("status")=="failed":
+                        state = "失败"
+                    self.add("tool",label+" · "+state)
+            elif k in ("error","turn.failed"):
+                self.add("error",diagnostic(event))
+        elif self.data["agent"]=="dsh":
+            if k=="session":
+                self.identify(event.get("sessionId"))
+            elif k in ("text","final"):
+                self.add("message",event.get("text"))
+            elif k in ("tool_call","tool_result"):
+                self.add("tool","调用工具" if k=="tool_call" else "工具已返回")
+        self.flush()
+
+    def finish(self, result, cancelled, reason):
+        if result:
+            self.identify(result.get("ref"))
+            self.add("message",result.get("text"))
+            self.data.update({k:result[k] for k in ("actual_model","actual_effort","tokens") if k in result})
+        if cancelled:
+            self.add("status","本次会话已停止")
+        elif reason and not result:
+            self.add("error",reason)
+        self.data["status"] = "cancelled" if cancelled else "completed" if result else "failed"
+        self.dirty = True
+        self.flush(force=True)
+
+
+def diagnostic(event, stopped=False):
+    """只输出可操作的分类，不把客户端的原始报错带出执行环境。"""
+    detail = event.get("error") or event
+    msg = str(detail.get("message","") if isinstance(detail,dict) else detail).lower()
+    if "reconnect" in msg:
+        return "连接中断，重连未完成" if stopped or "failed" in msg else "连接中断，Codex 正在重连"
+    if any(term in msg for term in ("unauthorized","401","invalid_api_key","authentication")):
+        return "认证失败，请重新登录或检查所选认证方式"
+    if any(term in msg for term in ("rate limit","429","quota","usage limit")):
+        return "客户端报告额度或速率限制，请稍后继续"
+    if "model" in msg and any(term in msg for term in ("not found","unsupported","not supported","not available")):
+        return "当前账号不支持所选模型，请检查 Codex 可用模型"
+    if any(term in msg for term in ("stream","timeout","connect","network","dns")):
+        return "模型连接或响应流中断，请检查网络后继续"
+    return "客户端报告错误，尚未确认完整答复"

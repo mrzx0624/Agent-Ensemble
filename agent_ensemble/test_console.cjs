@@ -756,4 +756,144 @@ async function codexAccess(){
   assert.match(node('content').innerHTML,/请检查 Git 仓库根目录/);
   assert.ok(calls.every(([name,data])=>name==='codex-auth'&&data===undefined));
 }
-newProject().then(submitFields).then(quickTasks).then(existingRuns).then(codexAccess).then(()=>console.log('PASS console · new project, workspace agent, Codex auth, prompt, existing task, handover, retry, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));
+async function conversationsAndControl(){
+  const panel=node('conversations'), content=node('content'), actions=node('actions'), modal=node('modal');
+  const click=(action,extra={})=>listeners.click({target:{closest:()=>({dataset:{do:action,...extra}})}});
+  const requests=[];
+  const ref='019a1234-1234-4567-b890-123456789abc',at='2026-01-02T10:20:30Z';
+  const chat={id:'one',agent:'codex',ref,role:'分析',role_label:'知微 · 分析',step:1,model:'mini',effort:'high',
+    started:at,updated:at,status:'running',native:false,goal:'对比方法<unsafe>',events:[],prior:[]};
+  let task=run("({...weather,running:true,jobId:'job-a',conversations:[]})");
+  context.liveApi=async(name,data)=>{
+    if(name==='state')return {project:run('project'),instance:run('instance'),rootKey:run('rootKey'),tasks:[{...task}]};
+    if(name==='tasks/41')return {...task};
+    if(name==='trash')return [{id:42,title:'任务<unsafe>',rev:2,at}];
+    requests.push({name,...data});
+    return {};
+  };
+  modal.open=false;
+  modal.showModal=()=>modal.open=true;
+  modal.close=()=>modal.open=false;
+  modal.contains=()=>true;
+  modal.querySelector=()=>form;
+  run("loaded=true;api=liveApi;sync=refresh;tabAgent='codex';authChoice='auto';rootKey='e'.repeat(24);openTask()");
+  await syncState();
+  assert.match(actions.innerHTML,/暂停.*终止/s);
+  assert.match(panel.innerHTML,/等待.*客户端/);
+  // 模型事件和任务版本独立到达。不能重绘整页、关闭手头的弹窗或改变原任务对象。
+  modal.open=true;
+  const before=run('current');
+  content.innerHTML='原页面';
+  task.conversations=[chat];
+  await syncState();
+  assert.strictEqual(run('current'),before);
+  assert.equal(content.innerHTML,'原页面');
+  assert.equal(modal.open,true);
+  assert.match(panel.innerHTML,/details[^>]+open.*知微 · 分析.*mini.*对比方法&lt;unsafe&gt;/s);
+  assert.match(panel.innerHTML,/隔离会话/);
+  assert.doesNotMatch(panel.innerHTML,/codex:\/\/|<unsafe>/);
+  let copied;
+  context.navigator.clipboard={writeText:text=>{copied=text}};
+  await click('copySession',{id:'one'});
+  assert.equal(copied,ref);
+  // 既有会话增量追加，阅读旧消息时不抢滚动，保持在末尾时才跟随。
+  const log={innerHTML:'',clientHeight:80,scrollHeight:240,scrollTop:25,
+    insertAdjacentHTML(pos,html){this.innerHTML+=html;this.scrollHeight+=50}};
+  const card={dataset:{call:'one'},open:true,querySelector:name=>name==='.chatLog'?log:{},querySelectorAll:()=>[]};
+  Object.assign(panel,{dataset:{taskId:'41'},firstElementChild:{},querySelectorAll:()=>[card]});
+  let events=[{at,kind:'tool',text:'准备材料'}];
+  task.conversations=[{...chat,events}];
+  await syncState();
+  assert.equal(log.scrollTop,25);
+  assert.match(log.innerHTML,/准备材料/);
+  log.scrollTop=log.scrollHeight-log.clientHeight;
+  events=events.concat({at,kind:'message',text:'更新内容'},{at,kind:'reasoning',text:'私有内容'});
+  task.conversations=[{...chat,events}];
+  await syncState();
+  assert.equal(log.scrollTop,log.scrollHeight);
+  assert.equal((log.innerHTML.match(/准备材料/g)||[]).length,1);
+  assert.match(log.innerHTML,/更新内容/);
+  assert.doesNotMatch(log.innerHTML,/私有内容/);
+  panel.querySelectorAll=()=>[];
+  const finished={...chat,status:'completed',native:true,actual_model:'main',
+    events:[{at,kind:'tool',text:'运行测试'},{at,kind:'message',text:'说明<unsafe>'}]};
+  task.conversations=[finished,{...chat,id:'two',prior:['one'],native:true,ref:ref+'?q=<unsafe>'}];
+  await syncState();
+  assert.match(panel.innerHTML,/运行测试.*说明&lt;unsafe&gt;/s);
+  assert.match(panel.innerHTML,/承接/);
+  assert.match(panel.innerHTML,/main/);
+  assert.match(panel.innerHTML,new RegExp('codex://threads/'+ref+'"'));
+  assert.equal((panel.innerHTML.match(/codex:\/\//g)||[]).length,1);
+  assert.doesNotMatch(panel.innerHTML,/<unsafe>/);
+  assert.match(run("record({...weather.events[0],ref:'run-0123456789abcdef'})"),/调度 ID/);
+  modal.close();
+  await click('terminate');
+  task={...task,jobId:'job-b'};
+  await syncState();
+  await form.onsubmit({preventDefault:noop});
+  assert.equal(requests.length,0);
+  assert.match(node('error').textContent,/状态已变化/);
+  modal.close();
+  await click('pause');
+  assert.deepEqual(requests.pop(),{name:'control',id:41,rev:1,rootKey:'e'.repeat(24),jobId:'job-b',action:'pause'});
+  for(const control of ['pausing','terminating']){
+    task={...task,control};
+    await syncState();
+    assert.match(actions.innerHTML,control==='pausing'?/暂停中/:/终止中/);
+    assert.doesNotMatch(actions.innerHTML,/data-do="(?:run|pause|terminate|delete)"/);
+  }
+  task={...task,running:false,jobId:undefined,control:'paused',next:[]};
+  await syncState();
+  assert.match(actions.innerHTML,/重新执行.*恢复任务.*终止/s);
+  assert.match(node('taskList').innerHTML,/已暂停/);
+  assert.doesNotMatch(content.innerHTML,/data-do="reply"/);
+  await click('terminate');
+  assert.match(modal.innerHTML,/确认终止/);
+  await form.onsubmit({preventDefault:noop});
+  assert.deepEqual(requests.pop(),{name:'control',id:41,rev:1,rootKey:'e'.repeat(24),action:'terminate'});
+  task={...task,control:'terminated'};
+  await syncState();
+  assert.match(node('taskList').innerHTML,/已终止/);
+  assert.match(content.innerHTML,/删除任务/);
+  assert.doesNotMatch(actions.innerHTML+content.innerHTML,/data-do="(?:handoff|reply|run|step|terminal|pause|terminate)"/);
+  await click('delete');
+  assert.match(modal.innerHTML,/回收站.*项目.*Codex/s);
+  await form.onsubmit({preventDefault:noop});
+  assert.deepEqual(requests.pop(),{name:'control',id:41,rev:1,rootKey:'e'.repeat(24),action:'delete'});
+  await click('inbox');
+  assert.match(modal.innerHTML,/已归档.*回收站/s);
+  await click('trash');
+  assert.match(node('trashBody').innerHTML,/任务&lt;unsafe&gt;.*恢复/s);
+  await click('recover',{id:'42',rev:'2',instance:'other'});
+  assert.equal(requests.length,0);
+  await click('recover',{id:'42',rev:'2',instance:run('instance')});
+  assert.deepEqual(requests.pop(),{name:'control',id:42,rev:2,rootKey:'e'.repeat(24),action:'restore'});
+  run("openTask({state:'active',owner:['local','other']})");
+  assert.doesNotMatch(content.innerHTML+actions.innerHTML,/删除任务|data-do="pause"|data-do="terminate"/);
+  run("openTask({parent:2})");
+  assert.doesNotMatch(content.innerHTML,/删除任务/);
+  run("openTask({parent:2,running:true,jobId:'child'})");
+  assert.match(actions.innerHTML,/暂停/);
+  assert.doesNotMatch(actions.innerHTML,/终止/);
+  run("openTask({parent:2,control:'paused',next:[],resumable:true})");
+  assert.match(actions.innerHTML,/恢复任务/);
+  assert.doesNotMatch(actions.innerHTML,/终止|重新执行/);
+  run(`const stoppedTask={rev:2,events:[weather.events[0],{...weather.events[0],action:'release',seq:2,
+       ref:'run-1234567890abcdef',note:'运行停止 · 2 次调用，已知 0 tokens，90 秒 · 步骤受阻，未放行下游。1 会话执行超时'}]};
+       openTask(stoppedTask)`);
+  assert.match(content.innerHTML,/执行中断.*会话执行超时/);
+  assert.doesNotMatch(content.innerHTML,/交付报告|补丁预览|复制正文/);
+  for(const extra of ["control:'paused'","control:'terminated'","running:true","state:'accept'"]){
+    run(`openTask({...stoppedTask,${extra}})`);
+    assert.doesNotMatch(content.innerHTML,/执行中断/);
+  }
+  run(`openTask({state:'accept',deliveryResult:{kind:'report',text:'结论<unsafe>',truncated:false}})`);
+  assert.match(content.innerHTML,/交付报告.*结论&lt;unsafe&gt;/s);
+  assert.doesNotMatch(content.innerHTML,/<unsafe>/);
+  await click('copyResult');
+  assert.equal(copied,'结论<unsafe>');
+  run(`openTask({state:'review',deliveryResult:{kind:'patch',text:'diff --git <unsafe>',truncated:true}})`);
+  assert.match(content.innerHTML,/补丁预览.*部分.*diff --git &lt;unsafe&gt;/s);
+  assert.doesNotMatch(content.innerHTML,/复制正文/);
+}
+newProject().then(submitFields).then(quickTasks).then(existingRuns).then(codexAccess).then(conversationsAndControl).then(()=>console.log('PASS console · live sessions, task controls, new project, workspace agent, Codex auth, prompt, existing task, handover, retry, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));
