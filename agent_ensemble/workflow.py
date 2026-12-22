@@ -479,6 +479,22 @@ def control_rev(t):
                 or e.get("contributor") or e.get("planned_level") or e.get("control"))
 
 
+def run_status(task):
+    """只改变展示。普通备注不能盖住中断原因，也不能把手动交还误报成运行失败。"""
+    if task.get("control") or task["state"] not in ("ready", "review"):
+        return {}
+    for event in reversed(task["events"]):
+        if event.get("control") in ("delete", "restore"):
+            continue
+        if (event["action"] in ("release", "note") and event["agent"] == "Local"
+                and re.fullmatch(r"run-[0-9a-f]{16}", event["ref"]) and event["note"].startswith("运行停止")):
+            kind = "needs_input" if "待补充 · " in event["note"] else "interrupted"
+            return dict(interruption=kind, interruption_seq=event["seq"])
+        if event["action"] != "note" or event.get("control") or event.get("contributor"):
+            break
+    return {}
+
+
 def summary(t, db=None, *, detail=False):
     out = {k: t[k] for k in ("id", "title", "parent", "state", "level", "high", "returns", "scope", "owner")}
     if t.get("route_reason"):

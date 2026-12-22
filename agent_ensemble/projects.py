@@ -246,7 +246,7 @@ def checked_project(data, ident, stamp):
 
 def _overview(root):
     from stdio_mcp import database_path
-    from workflow import visible_tasks, has_table
+    from workflow import visible_tasks, has_table, run_status
     tasks, counts, usage = [], {}, dict(known_tokens=0, unknown=0, passed=0, failed=0)
     result = dict(root, tasks=tasks, counts=counts, usage=usage)
     if not root["available"]:
@@ -264,10 +264,10 @@ def _overview(root):
             db.execute("BEGIN")
             for (raw,) in visible_tasks(db, newest=True):
                 task = json.loads(raw)
-                state = task["state"]
+                state = task.get("control") or run_status(task).get("interruption") or task["state"]
                 counts[state] = counts.get(state, 0)+1
                 if len(tasks) < 50:
-                    tasks.append({k: task[k] for k in ("id", "title", "state")})
+                    tasks.append(dict(id=task["id"], title=task["title"], state=state))
             if has_table(db, "practice_samples"):
                 values = db.execute("""SELECT COALESCE(SUM(tokens),0),COUNT(*)-COUNT(tokens),
                                     COUNT(CASE outcome WHEN 'pass' THEN 1 END),

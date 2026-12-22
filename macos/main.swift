@@ -32,11 +32,12 @@ struct Console: Decodable {
         return result
     }
 
-    // The source belongs to this view. Never accept it from the shared service URL.
+    // The source belongs to this view. Reopening in a browser uses the current choice exactly once.
     func selecting(_ agent: AgentChoice?) throws -> Self {
-        guard let agent else { return self }
-        guard AgentChoice.sources.contains(agent),
-              let link = URL(string: url.absoluteString + "&agent=" + agent.rawValue.lowercased())
+        let base = url.absoluteString.prefix { $0 != "&" }
+        let source = agent.map { "&agent=" + $0.rawValue.lowercased() } ?? ""
+        guard agent.map({ AgentChoice.sources.contains($0) }) ?? true,
+              let link = URL(string: String(base) + source)
         else { throw ClientError("项目来源无效，请重新选择。") }
         var view = self
         view.url = link
@@ -54,6 +55,27 @@ struct Console: Decodable {
               let id = UUID(uuidString: String(url.absoluteString.dropFirst(prefix.count))),
               url.absoluteString.lowercased() == prefix + id.uuidString.lowercased() else { return nil }
         return url
+    }
+}
+
+// A probe for an old page cannot invalidate its replacement. Allow a single network hiccup
+// without destroying a live draft. A mismatched service identity disconnects immediately.
+struct ConsoleHealth {
+    private var latest: UUID?
+    private var missed = false
+
+    mutating func begin() -> UUID {
+        let id = UUID()
+        latest = id
+        return id
+    }
+
+    mutating func disconnected(_ id: UUID, expected: String, received: String?, transportError: Bool) -> Bool {
+        guard id == latest else { return false }
+        latest = nil
+        let previousMiss = missed
+        missed = transportError
+        return transportError ? previousMiss : received != expected
     }
 }
 
@@ -112,6 +134,7 @@ struct ProjectCatalog: Decodable {
         let title, state: String
         var stateName: String {
             ["hold":"待监督", "ready":"待执行", "active":"进行中", "stopping":"停写中",
+             "paused":"已暂停", "terminated":"已终止", "interrupted":"已中断", "needs_input":"待补充",
              "review":"待复核", "audit":"待核验", "accept":"待验收", "done":"已完成"][state] ?? state
         }
     }
@@ -152,7 +175,9 @@ struct ProjectCatalog: Decodable {
         var summary: String {
             let total = roots.reduce(0) { $0 + $1.total }
             let done = roots.reduce(0) { $0 + ($1.counts?["done"] ?? 0) }
-            var label = "\(roots.count) 个目录　未完成 \(total - done)　已完成 \(done)"
+            let terminated = roots.reduce(0) { $0 + ($1.counts?["terminated"] ?? 0) }
+            var label = "\(roots.count) 个目录　未完成 \(total - done - terminated)　已完成 \(done)"
+            if terminated > 0 { label += "　已终止 \(terminated)" }
             let tokens = usage?["known_tokens"] ?? 0
             let partial = (usage?["unknown"] ?? 0) > 0
             if tokens > 0 { label += "　" + (partial ? "已知 " : "") + tokens.formatted() + " Token" }
@@ -766,6 +791,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private var console: Console?
     private var web: WKWebView?
     private var timer: Timer?
+    private var health = ConsoleHealth()
     private var busy = false
     private var services = AppServices()
     private var quitting = false
@@ -1003,19 +1029,20 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     @objc private func selectProject() {
         chooseProject(showSetup: false)
     }
-    private func chooseProject(showSetup: Bool) {
-        guard !busy else { return }
+    private func chooseProject(showSetup: Bool, agent: AgentChoice? = nil) {
+        guard !busy, window.attachedSheet == nil else { return }
         if !window.isVisible { showWindow() }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.resolvesAliases = false
         panel.prompt = "打开项目"
-        panel.message = "关闭窗口后任务继续运行。退出应用会停止本次启动的所有项目服务。"
+        panel.message = agent.map { "新任务默认使用 \($0.rawValue)，开始前可切换。" }
+            ?? "关闭窗口后任务继续运行。退出应用会停止本次启动的所有项目服务。"
         panel.directoryURL = project
         panel.beginSheetModal(for: window) { [weak self] answer in
             guard answer == .OK, let path = panel.url else { return }
-            self?.connect(path, key: nil, showSetup: showSetup)
+            self?.connect(path, key: nil, agent: agent, showSetup: showSetup)
         }
     }
 
@@ -1042,7 +1069,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                             open: { [weak self] root, item in
                                 self?.openExisting(root.path, key: root.key, source: (choice, item))
                             },
-                            manual: { [weak self] in self?.selectProject() },
+                            manual: { [weak self] in self?.chooseProject(showSetup: false, agent: choice) },
                             create: { [weak self] in self?.chooseParent(agent: choice) })
                     case .success: self.offerDirectory("未找到可打开的 \(choice.rawValue) 项目", agent: choice)
                     case .failure: self.offerDirectory("暂时无法读取 \(choice.rawValue) 的项目列表", agent: choice)
@@ -1059,7 +1086,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         alert.addButton(withTitle: "手动选择目录…")
         alert.addButton(withTitle: "新建项目…")
         alert.beginSheetModal(for: window) { [weak self] response in
-            if response == .alertSecondButtonReturn { self?.selectProject() }
+            if response == .alertSecondButtonReturn { self?.chooseProject(showSetup: false, agent: agent) }
             if response == .alertThirdButtonReturn { self?.chooseParent(agent: agent) }
         }
     }
@@ -1271,7 +1298,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
 
     @objc private func openBrowser() {
-        if let console { NSWorkspace.shared.open(console.url) }
+        if let session = try? console?.selecting(selectedAgent) { NSWorkspace.shared.open(session.url) }
     }
     @objc private func retryAction() {
         if let project, let projectKey { connect(project, key: projectKey, agent: projectAgent, remember: false) } else { selectProject() }
@@ -1325,8 +1352,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                   console == nil ? "play.circle" : "stop.circle", #selector(toggleService))
     }
 
-    private func idle(_ info: String, _ label: String = "未连接") {
+    private func detachConsole() {
         timer?.invalidate()
+        health = ConsoleHealth()
         web?.stopLoading()
         web?.configuration.userContentController.removeScriptMessageHandler(forName: "newProject")
         web?.configuration.userContentController.removeScriptMessageHandler(forName: "selectedAgent")
@@ -1335,6 +1363,14 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         console = nil
         selectedAgent = nil
         state.toolTip = nil
+    }
+
+    private func idle(_ info: String, _ label: String = "未连接") {
+        detachConsole()
+        showLanding(info, label)
+    }
+
+    private func showLanding(_ info: String, _ label: String) {
         message.stringValue = info
         retry.isHidden = busy
         startFromAgent.isHidden = busy
@@ -1348,16 +1384,12 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                          stopping: String? = nil, restart: Bool = false, showSetup: Bool = false, remember: Bool = true) {
         guard !busy else { return }
         recentPopover.close()
-        // Send exactly the selected path. A replaced path must not silently select a symlink target.
-        project = path
-        projectKey = key
-        projectAgent = agent
-        let name = path.lastPathComponent
-        folder.title = name.count > 26 ? String(name.prefix(14)) + "…" + String(name.suffix(10)) : name
-        folder.toolTip = path.path
-        folder.sizeToFit()
         busy = true
-        idle(stopping == nil ? "正在连接本机服务…" : "正在停止本机服务…", "请稍候")
+        // Keep the previous page and any unsent draft until the replacement is validated.
+        // Explicitly stopping the service invalidates that page even if restart fails.
+        if stopping != nil { detachConsole() }
+        web?.isHidden = true
+        showLanding(stopping == nil ? "正在打开「\(path.lastPathComponent)」…" : "正在停止本机服务…", "请稍候")
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { () -> Console? in
                 if let stopping {
@@ -1374,6 +1406,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                 return try Backend.start(path, key: key, agent: agent)
             }
             DispatchQueue.main.async {
+                self.web?.isHidden = false
                 if case .success(let session) = result {
                     if let stopping { self.services.stopped(path.path, instance: stopping) }
                     if let session { self.services.connected(session) }
@@ -1381,20 +1414,26 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                 guard self.finishOperation() else { return }
                 switch result {
                 case .success(let session?):
+                    self.detachConsole()
+                    self.project = path
                     self.projectKey = session.root_key
+                    self.projectAgent = agent
+                    let name = path.lastPathComponent
+                    self.folder.title = name.count > 26 ? String(name.prefix(14)) + "…" + String(name.suffix(10)) : name
+                    self.folder.toolTip = path.path
+                    self.folder.sizeToFit()
                     if remember { self.rememberProject(path.path, key: session.root_key, agent: agent) }
                     self.display(session)
                     if showSetup { self.wizard() }
                 case .success(nil):
                     self.idle("服务已停止。可以重新连接，或选择其他项目。", "已停止")
                 case .failure(let error):
-                    self.project = nil
-                    self.projectKey = nil
-                    self.projectAgent = nil
-                    self.folder.title = "选择项目"
-                    self.folder.toolTip = "选择项目"
-                    self.folder.sizeToFit()
-                    self.idle(error.localizedDescription, "连接失败")
+                    if let web = self.web {
+                        self.window.makeFirstResponder(web)
+                        self.notice("未能打开「\(path.lastPathComponent)」，已保留当前项目", error.localizedDescription)
+                    } else {
+                        self.idle(error.localizedDescription, "连接失败")
+                    }
                 }
             }
         }
@@ -1425,14 +1464,16 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
 
     private func checkConnection() {
-        guard let console, window.isVisible, !quitting else { return }
-        let health = URLRequest(url: URL(string: console.origin + "/health")!,
-                                cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-        URLSession.shared.dataTask(with: health) { data, _, _ in
+        guard let console, window.isVisible, !busy, !quitting else { return }
+        let probe = health.begin()
+        let request = URLRequest(url: URL(string: console.origin + "/health")!,
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        URLSession.shared.dataTask(with: request) { data, _, error in
             let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            let ok = json?["instance"] as? String == console.instance
+            let instance = json?["instance"] as? String
             DispatchQueue.main.async {
-                if !ok && !self.quitting && self.console?.instance == console.instance {
+                if !self.busy && !self.quitting && self.health.disconnected(probe, expected: console.instance,
+                                                                           received: instance, transportError: error != nil) {
                     self.idle("服务已停止或连接已更换。请重新连接。", "已断开")
                 }
             }
@@ -1571,6 +1612,14 @@ if CommandLine.arguments.contains("--self-test") {
         }
         precondition(detail.summary.contains("未完成 1") && detail.summary.contains("已完成 2"))
         precondition(detail.roots[0].tasks?.first?.stateName == "进行中")
+        let states = ["paused", "terminated", "interrupted", "needs_input"]
+        let recovery = try Backend.overview(pick, from: catalog.agent) { _, _ in
+            let tasks = states.enumerated().map { #"{"id":\#($0.offset + 1),"title":"检查","state":"\#($0.element)"}"# }
+            return Data(group.replacingOccurrences(of: #""key":"a""#,
+                with: #""key":"a","tasks":[\#(tasks.joined(separator: ","))],"counts":{"paused":1,"terminated":1,"interrupted":1,"needs_input":1}"#).utf8)
+        }
+        precondition(recovery.summary.contains("未完成 3　已完成 0　已终止 1"))
+        precondition(recovery.roots[0].tasks?.map(\.stateName) == ["已暂停", "已终止", "已中断", "待补充"])
         let unknown = try Backend.overview(pick, from: catalog.agent) { _, _ in
             Data(group.replacingOccurrences(of: #""roots":"#, with: #""usage":{"unknown":1},"roots":"#).utf8)
         }
@@ -1629,6 +1678,19 @@ if CommandLine.arguments.contains("--self-test") {
         let dshView = try check(url, agent: .dsh)
         precondition(session.url.absoluteString == url && session.instance == codexView.instance && codexView.instance == dshView.instance)
         precondition(codexView.url.absoluteString == url + "&agent=codex" && dshView.url.absoluteString == url + "&agent=dsh")
+        precondition((try? codexView.selecting(.dsh))?.url == dshView.url)
+        precondition((try? dshView.selecting(nil))?.url == session.url)
+        precondition((try? dshView.selecting(.dsh))?.url == dshView.url)
+        precondition((try? check(url, expected: nil, agent: .codex))?.url == codexView.url)
+        var health = ConsoleHealth()
+        let stale = health.begin()
+        let current = health.begin()
+        precondition(!health.disconnected(stale, expected: "a", received: "b", transportError: false))
+        precondition(!health.disconnected(current, expected: "a", received: nil, transportError: true))
+        for (reply, disconnected) in [("a", false), (nil, false), (nil, true), ("b", true)] {
+            let probe = health.begin()
+            precondition(health.disconnected(probe, expected: "a", received: reply, transportError: reply == nil) == disconnected)
+        }
         precondition(codexView.allows(codexView.url) && !codexView.allows(dshView.url) && !session.allows(codexView.url))
         precondition((try? check(url, agent: .external)) == nil)
         precondition((try? check(url, expected: "changed", agent: .dsh)) == nil)

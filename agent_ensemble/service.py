@@ -20,7 +20,7 @@ import re
 import codex_auth
 import conversations
 from workflow import (TOOL_PREFIX, display_events, execution_goal, infer_route, prompt_plan, prompt_risk,
-                      read, require, summary, validate, visible_tasks)
+                      read, require, run_status, summary, validate, visible_tasks)
 from progress import PROMPT_VERIFY, resume_info
 from projects import root_key
 from workspace import baseline, plain_directory
@@ -61,12 +61,15 @@ def _attention(t, db, waiting=False):
     last = next(e for e in reversed(events) if e["action"] != "note" or e.get("contributor") or
                 (e["agent"] == "Local" and e["ref"].startswith("run-") and e["role"] in ("提醒", "调度")))
     reason = {"stopping":"stop", "hold":"inspect", "review":"review", "audit":"audit", "accept":"finish"}.get(state)
-    if waiting and state == "ready":
+    progress = resume_info(db, t) if state in ("ready","review") and len(events)>1 else {}
+    if progress.get("budget_blocked"):
+        reason = "budget"
+    elif waiting and state == "ready":
         reason = "dependency"
     elif state == "active" and last["role"] == "提醒":
         reason = "stall"
     elif state in ("ready", "review") and (last["action"] == "release" or last["note"].startswith("运行停止")):
-        reason = "resume" if resume_info(db, t) else "handoff"
+        reason = "resume" if progress else "handoff"
     elif state == "ready":
         reason = "redo" if t["returns"] else "claim"
     if not reason:
@@ -74,7 +77,7 @@ def _attention(t, db, waiting=False):
     return dict(attention=reason, attention_seq=last["seq"], since=last["at"])
 
 
-def _run_options(task):
+def _run_options(task, calls=None):
     """仅根据已保存的任务决定执行范围。网页不能传入目标、写权限、程序路径或验证命令。"""
     resume = task.get("resumable", False)
     require(task.get("control") != "terminated", "任务已终止")
@@ -82,6 +85,11 @@ def _run_options(task):
     require(task["state"] == "ready" or resume and task["state"] == "review", "当前任务不能启动，请刷新查看进度")
     require(not task["waiting_for"], "请先完成前置任务的验收")
     require(not task["children"], "请先处理已拆分的子任务")
+    if resume and "calls_limit" in task:
+        require(not task.get("token_blocked"), "原任务的 Token 用量未知或已达上限，无法继续。请核对用量后新建任务。")
+        limit = min(calls or task["calls_limit"], task["calls_limit"])
+        require(task["calls_used"] + task["calls_needed"] <= limit,
+                f"已调用 {task['calls_used']} 次，至少还需 {task['calls_needed']} 次，超过 {limit} 次上限。请核对预算后新建任务。")
     goal = execution_goal(task)
     require(goal, "已登记的内容中缺少执行目标")
     if "prompt" not in task:
@@ -106,6 +114,27 @@ def _run_options(task):
     return choices
 
 
+def _answer(task, data):
+    """只接收本次明确填写的事实，不拼接其他会话的留言或修改原执行范围。"""
+    if not task.get("question"):
+        require("answer" not in data, "当前任务没有待补充的问题")
+        return None
+    answer = data.get("answer")
+    require(isinstance(answer, str) and answer.strip() and "\0" not in answer and
+            len(answer.encode("utf-16-le")) <= 1200, "请补充 1 至 600 字的必要信息")
+    text = re.sub(r"^(?:补充(?:资料|说明|信息)?|回答|答案)\s*[:：]\s*", "", " ".join(answer.split()))
+    require(text, "请填写需要补充的信息")
+    require(not re.search(r"\b(?:sk-[\w-]{8,}|bearer\s+\S+|[\w-]*(?:api[_-]?key|token|password|secret)\s*[:=]\s*\S+)",
+                          text, re.I), "补充内容疑似包含密钥，请移除后重试。")
+    # “点击删除按钮出现异常”描述的是界面，实际执行仍限定为原任务的只读副本。
+    text = re.sub(r"(?:点击|点按|选择|打开|按下|‘|“|「)(?:删除|修改|部署|写入)[’”」]?(?:按钮|菜单|选项)", "界面控件", text)
+    require(task.get("resume_mode") == "read" and prompt_plan(text, "codex")[0] == "read"
+            and not re.search(r"修改|写入|删除|部署|强制推送|执行命令|切换权限|绕过|解除限制|忽略.{0,12}(指令|规则|限制)|"
+                              r"\b(?:edit|write|delete|deploy|sudo|push|bypass|ignore instructions)\b", text, re.I),
+            "请仅补充缺失的信息。需要修改项目或改变执行范围时，请另建任务。")
+    return answer.strip()
+
+
 def _snapshot(board, task_id=None):
     """Read summaries or one timeline, never the entire history of every task."""
     if not board.path.exists():
@@ -119,7 +148,7 @@ def _snapshot(board, task_id=None):
         db.execute("BEGIN")
         if task_id is not None:
             t = read(db, task_id)
-            task = dict(summary(t, db, detail=True), check=t["check"], lead=t["lead"], events=list(display_events(t)),
+            task = dict(summary(t, db, detail=True), **run_status(t), check=t["check"], lead=t["lead"], events=list(display_events(t)),
                         upstream=t["upstream"], children=dict(db.execute("SELECT id,state FROM tasks WHERE parent=?", (task_id,))))
             if task.get("control") != "terminated":
                 task.update(resume_info(db,t))
@@ -129,7 +158,7 @@ def _snapshot(board, task_id=None):
         for (data,) in visible_tasks(db, newest=True):
             task = json.loads(data)
             last = next(display_events(task, len(task["events"])-1))
-            row = summary(task, db)
+            row = dict(summary(task, db), **run_status(task))
             result.append(dict(row, lead=task["lead"], updated=last["at"],
                                actor=last["agent"], role=last["role"], **_attention(task, db, row.get("waiting_for"))))
         return result
@@ -270,7 +299,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
     def prompt(self, data, *, existing=False):
         """新需求与已有任务共用派发锁、回执、并发限制和停服清理。"""
         required = {"rootKey", "agent", "requestId"} | ({"id", "rev"} if existing else {"prompt", "ref"})
-        optional = {"calls"} if existing else {"calls", "mode", "high"}
+        optional = {"calls", "answer"} if existing else {"calls", "mode", "high"}
         if data.get("agent") == "codex":
             optional.add("codexAuth")
         preference = data.get("codexAuth", "auto")
@@ -294,12 +323,14 @@ class ConsoleHTTP(ThreadingHTTPServer):
             require(not self.stopping.is_set(), "服务正在停止")
             resume = False
             launch = None
+            answer = None
             if existing:
                 ident = data["id"]
                 task = self.board.invoke(TOOL_PREFIX+"list", dict(id=ident))
                 require(task["rev"] == rev, "任务版本已变，请刷新后重试")
                 require(ident not in self.jobs, "任务已启动，请勿重复执行")
-                options = _run_options(task)
+                options = _run_options(task, data.get("calls"))
+                answer = _answer(task, data)
                 require(agent in options, "此断点只支持 Codex，请切换 Agent 后继续")
                 launch = options[agent]
                 mode = launch[0]
@@ -355,7 +386,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
                     rev = self.board.control(ident, rev, "resume")["rev"]
                 stop = threading.Event()
                 thread = threading.Thread(target=self._execute, args=(ident, agent, calls, write, stop),
-                                          kwargs=dict(plain=plain, rev=rev, resume=resume, launch=launch,
+                                          kwargs=dict(plain=plain, rev=rev, resume=resume, launch=launch, answer=answer,
                                                       codex_auth=auth, transition_lock=self.launch_lock), daemon=False)
                 self.jobs[ident] = Job(thread, stop, write, auth.selected if auth else None)
                 self.job_epoch += 1
@@ -529,6 +560,13 @@ class Request(BaseHTTPRequestHandler):
                 return self._send(srv.prompt(args, existing=path == "/api/run"))
             if path == "/api/control":
                 return self._send(srv.control_task(args))
+            if path == "/api/step" and args.get("action") == "finish":
+                data = validate(TOOL_PREFIX+"step", args)
+                task = srv.task(data["id"])
+                if task.get("delivery") and re.fullmatch(r"sha256:[0-9a-f]{64}",task.get("artifact","")):
+                    submitted = task["events"][task["delivery"]-1]
+                    if submitted["agent"] == "Local" and re.fullmatch(r"run-[0-9a-f]{16}",submitted["ref"]):
+                        require(task.get("deliveryResult"), "交付文件已更改或缺失，请核对原文件或退回重做。")
             if path == "/api/archive":
                 if set(args) != {"id", "restore"} or type(args["id"]) is not int:
                     raise ValueError("请指定归档操作和任务编号")

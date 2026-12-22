@@ -7,16 +7,46 @@ import sqlite3
 PROMPT_VERIFY = "git diff --check --no-ext-diff --no-textconv HEAD --"
 
 
+def remaining_calls(task, remaining, independent, rigorous, cases):
+    reserve = int(bool(independent or task["level"] >= 2 or task["returns"] or task.get("independent")))
+    if rigorous and task["state"] != "review":
+        reserve += 1 + int(not cases)
+    return remaining + reserve
+
+
+def _budget(task, settings, remaining, cap, raw):
+    limit = settings.get("calls")
+    if not raw or type(limit) is not int:
+        return {}
+    try:
+        meter = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    if not isinstance(meter, dict) or type(meter.get("calls")) is not int:
+        return {}
+    needed = remaining_calls(task, remaining, settings.get("independent"),
+                             settings.get("rigorous"), settings.get("cases"))
+    fields = dict(calls_used=meter["calls"], calls_limit=limit, calls_needed=needed)
+    if meter["calls"]+needed > limit:
+        fields["budget_blocked"] = True
+    elif cap and (meter.get("unknown") or type(meter.get("tokens")) is not int or meter["tokens"] >= cap):
+        fields.update(budget_blocked=True, token_blocked=True)
+    return fields
+
+
 def resume_info(db, task):
     if task["high"] or task["state"] not in ("ready", "review"):
         return {}
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_progress'").fetchone():
+    # 早期断点没有独立计量列。列表不读补丁正文，执行前仍校验完整断点。
+    columns = {row[1] for row in db.execute("PRAGMA table_info(run_progress)")}
+    if not columns:
         return {}
-    row = db.execute("SELECT rev, mode, phase, token_cap, runner, data FROM run_progress WHERE task=?",
+    meter = "meter" if "meter" in columns else "NULL"
+    row = db.execute(f"SELECT rev, mode, phase, token_cap, runner, data, {meter} FROM run_progress WHERE task=?",
                      (task["id"],)).fetchone()
     if not row or db.execute("SELECT 1 FROM tasks WHERE parent=?", (task["id"],)).fetchone():
         return {}
-    rev, mode, phase, cap, runner, raw = row
+    rev, mode, phase, cap, runner, raw, usage = row
     if not 1 <= rev <= len(task["events"]):
         return {}
     later = [e["action"] for e in task["events"][rev:] if e["action"] != "note" or e.get("contributor")]
@@ -42,6 +72,13 @@ def resume_info(db, task):
             return {}
         result = dict(resumable=True, resume_mode=mode, resume_tokens=cap, resume_rigorous=bool(settings.get("rigorous")),
                       resume_reserve=settings.get("reservation"))
+        steps, output = settings.get("steps"), settings.get("output")
+        if isinstance(steps, list) and isinstance(output, dict):
+            question = settings.get("question")
+            if (mode == "read" and phase == "work" and len(steps) == 1 and not output
+                    and isinstance(question, str) and question.strip()):
+                result["question"] = question
+            result.update(_budget(task, settings, len(steps)-len(output), cap, usage))
         # 只回填本机内置的固定检查，绝不从断点恢复任意命令文本。
         if mode == "write" and settings.get("verify") == command_id(PROMPT_VERIFY.split()):
             result["resume_verify"] = PROMPT_VERIFY

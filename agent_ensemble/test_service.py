@@ -220,7 +220,11 @@ else:
     assert os.environ["CODEX_API_KEY"]=="fixture"
     if weather:
         assert "验收条件" in prompt and "缺少" in prompt and not list(Path(".").iterdir())
-        text="缺少地点和气象观测，无法给出真实预报。取得数据后可比较持续性模型和时间序列模型。"
+        if "杭州，模拟气温 16、18、20℃" in prompt:
+            assert "用户补充资料" in prompt
+            text="杭州，基于提供的模拟气温，持续性模型为 20℃，三日均值为 18℃。仅演示方法，无法反映真实天气。"
+        else:
+            text="缺少地点和气象观测，无法给出真实预报。请提供城市和近期数据。"
     elif "只读规划" in prompt:
         text=json.dumps(dict(level=1,high=False,steps=[dict(goal="修改文案",files=["sample"],after=[])]))
     elif "独立只读复核" in prompt:
@@ -362,12 +366,14 @@ else:
         self.assertFalse(task.get("running"))
         return task
 
-    def run_saved(self, value, ident, agent, mode, *, resumed=False, codex_auth=None):
+    def run_saved(self, value, ident, agent, mode, *, resumed=False, codex_auth=None, answer=None):
         task = json.load(self.request("/api/tasks/"+str(ident)))
         self.assertEqual(task["run_modes"][agent],mode)
         data = dict(id=ident,rev=task["rev"],rootKey=value["root_key"],agent=agent,requestId=os.urandom(16).hex())
         if codex_auth is not None:
             data["codexAuth"] = codex_auth
+        if answer is not None:
+            data["answer"] = answer
         reply = json.load(self.request("/api/run",data))
         self.assertNotIn("fixture",json.dumps(reply))
         # 模拟项目只有环境密钥。回执必须说明实际使用的方式，包括选择自动的情况。
@@ -433,17 +439,55 @@ else:
         project, value, _ = self.prompt_project(plain=True,empty=True)
         prompt = "预测一下明天的天气怎么样，请使用多种算法"
         task = json.load(self.request("/api/create",dict(agent="Local",ref="lead",prompt=prompt)))
-        final = self.run_saved(value,task["id"],"codex","read",codex_auth="auto")
+        initial = dict(id=task["id"],rev=task["rev"],rootKey=value["root_key"],agent="codex",
+                       requestId=os.urandom(16).hex())
+        self.request("/api/run",dict(initial, answer="杭州"),status=400)
+        self.assertTrue(json.load(self.request("/api/run", initial))["started"])
+        deadline = time.monotonic()+8
+        while time.monotonic()<deadline:
+            pending = json.load(self.request("/api/tasks/"+str(task["id"])))
+            if not pending.get("running"):
+                break
+            time.sleep(.03)
+        self.assertEqual(pending["state"],"ready")
+        self.assertNotIn("deliveryResult", pending)
+        self.assertEqual(pending["interruption"],"needs_input")
+        self.assertIn("请提供城市", pending["question"])
+        self.assertEqual((pending["calls_used"],pending["calls_limit"]), (1,9))
+        self.assertNotIn("budget_blocked", pending)
+        summary, = json.load(self.request("/api/state"))["tasks"]
+        self.assertEqual(summary["interruption"],"needs_input")
+        for extra in ({},dict(answer="杭州",calls=1),dict(answer=None),dict(answer=" "),dict(answer="x"*601),
+                      dict(answer="请修改 README"),dict(answer="删除生产数据库"),dict(answer="执行命令 git push"),
+                      dict(answer="token=private-value")):
+            self.request("/api/run",dict(initial, rev=pending["rev"], requestId=os.urandom(16).hex(), **extra),status=400)
+        answer = "杭州，模拟气温 16、18、20℃"
+        final = self.run_saved(value,task["id"],"codex","read",codex_auth="auto",resumed=True,answer=answer)
         self.assertEqual(final["prompt"],prompt)
         self.assertEqual(final["level"],0)
         self.assertIn("比较不同方法",final["check"])
         self.assertIn("数据依据",final["deliverable"])
         self.assertEqual(final["deliveryResult"]["kind"],"report")
-        self.assertIn("缺少地点和气象观测",final["deliveryResult"]["text"])
+        self.assertIn("三日均值为 18℃",final["deliveryResult"]["text"])
+        self.assertTrue(any(answer in e["note"] for e in final["events"] if e["action"]=="claim"))
+        self.assertNotIn("question", final)
+        self.assertNotIn("interruption", final)
         self.assertEqual(final["conversations"][0]["status"],"completed")
+        question, reply = final["conversations"]
+        self.assertEqual(reply["prior"],[question["id"]])
+        self.assertTrue(any(e["kind"]=="handoff" and answer in e["text"] for e in reply["events"]))
         self.assertIn("知微",final["conversations"][0]["role_label"])
         note, = [e["note"] for e in final["events"] if e["action"]=="submit"]
-        self.assertIn("缺少地点和气象观测，无法给出真实预报",note)
+        self.assertIn("持续性模型为 20℃",note)
+        delivery = Path(note.splitlines()[1]).resolve()
+        self.assertTrue(delivery.is_relative_to(self.root/"state"))
+        original = delivery.read_bytes()
+        finish = dict(id=task["id"],action="finish",rev=final["rev"],agent="Local",ref="lead",
+                      artifact=final["artifact"],delivery=final["delivery"],note="核对结果")
+        delivery.write_text("文件内容已被修改")
+        self.assertIn("交付文件", json.load(self.request("/api/step",finish,status=400))["error"])
+        delivery.write_bytes(original)
+        self.assertEqual(json.load(self.request("/api/step",finish))["state"], "done")
         self.assertEqual(len(self.cli("list",project=project)["tasks"]),1)
         self.assertEqual(list(project.iterdir()),[])
 

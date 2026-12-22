@@ -127,6 +127,27 @@ class ProjectSelectionTest(unittest.TestCase):
         self.assertFalse(database_path(self.b).exists())
         self.assertEqual(inspect_project(second)["counts"],{})
 
+    def test_overview_tracks_controls_and_interrupted_runs(self):
+        project = self.groups()["projects"][0]
+        board = Board(database_path(self.a))
+        for action in ("pause", "terminate", "interrupted", "needs_input", "ready"):
+            ident = board.invoke("agent_ensemble_create", dict(prompt="分析数据",ref="local",agent="Local"))["id"]
+            if action in ("pause","terminate"):
+                board.control(ident,1,action)
+            else:
+                ref = "local" if action=="ready" else "run-1111111111111111"
+                for rev,step in enumerate(("claim","release","note"),1):
+                    note = "运行停止 · "+("待补充 · 所需地点" if action=="needs_input" else "会话超时")
+                    board.invoke("agent_ensemble_step",dict(id=ident,rev=rev,action=step,
+                                 note=note if step=="release" else "备注",agent="Local",ref=ref))
+        board.control(4,4,"delete")
+        board.control(4,5,"restore")
+        result = inspect_project(project)
+        states = ["ready","needs_input","interrupted","terminated","paused"]
+        self.assertEqual(result["counts"],dict.fromkeys(states,1))
+        self.assertEqual([t["state"] for t in result["roots"][0]["tasks"]],states)
+        self.assertNotIn("所需地点",str(result))
+
     def test_swap_root_refused_and_new_links_never_followed(self):
         project = self.groups()["projects"][0]
         key = root_key(self.a)

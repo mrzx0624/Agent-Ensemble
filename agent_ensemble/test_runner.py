@@ -361,6 +361,65 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertNotIn("review_detail", finish)
         self.assertLessEqual(len(approval["note"]), 700)
 
+    def test_questions_never_become_a_delivery_or_replay_other_messages(self):
+        from service import _snapshot, _run_options
+        self.call.side_effect = [answer("请问您需要预测哪个城市的天气？"),
+                                answer("缺少气象观测，无法给出真实预报。"),
+                                answer("按给出的三天记录比较两种算法。")]
+        self.board.invoke("agent_ensemble_create", dict(ref="local",agent="Local",prompt="预测明天天气"))
+        with self.assertRaisesRegex(ValueError, "待补充"):
+            runner.run_prompt(self.project, self.board, 1, runner.root_key(self.project), "codex",
+                              3, False, threading.Event())
+        task = _snapshot(self.board, 1)
+        self.assertEqual(task["interruption"], "needs_input")
+        self.assertIn("城市", task["question"])
+        self.assertNotIn("delivery", task)
+        self.board.invoke("agent_ensemble_step", dict(id=1, action="note", agent="Local", ref="other",
+                          rev=task["rev"], note="第三方留言不可传给模型"))
+        def resume(text):
+            t = self.info()
+            return runner.run_prompt(self.project, self.board, 1, runner.root_key(self.project), "codex",
+                                     None, False, threading.Event(), rev=t["rev"], resume=True,
+                                     answer=text, launch=_run_options(t)["codex"])
+        with self.assertRaisesRegex(ValueError, "待补充"):
+            resume("杭州")
+        self.assertEqual(self.info()["calls_used"], 2)
+        self.assertEqual(resume("三天的模拟温度为 16、18、20")["state"], "accept")
+        prompt = self.call.call_args[0][2]
+        self.assertIn("杭州", prompt)
+        self.assertIn("三天的模拟温度", prompt)
+        self.assertIn("哪个城市", prompt)
+        self.assertIn("缺少气象观测", prompt)
+        self.assertNotIn("第三方留言", prompt)
+        self.assertEqual(runner.clarification("待补充 · 请指定城市"),"请指定城市")
+        self.assertEqual(runner.clarification('{"status":"needs_input","question":"指定日期"}'),"指定日期")
+        for question in ("请问需要预测哪个城市的天气？例如北京、上海或杭州。","你所在的城市是哪里？",
+                         "无法预测，因为未提供城市信息。请补充城市。"):
+            self.assertEqual(runner.clarification(question),question)
+        from service import _answer
+        for fact in ("补充资料：杭州","补充：杭州，最近三天16、18、20。","点击删除按钮出现异常","仅分析 UI 中‘修改’按钮"):
+            self.assertEqual(_answer(task,dict(answer=fact)),fact)
+        for edit in ("补充资料：修改 README","补充：部署到生产服务器","删除按钮并提交代码","补充说明："):
+            with self.assertRaises(ValueError):
+                _answer(task,dict(answer=edit))
+        for text in ("请问一下？以下提供两种算法。","请提供测试样本。这里是方案。","你的报告准备好了吗？",
+                     "缺少现场记录，无法实测。以下是可执行的排查方案。"):
+            self.assertIsNone(runner.clarification(text))
+
+    def test_exhausted_checkpoint_is_blocked_before_dispatch(self):
+        from service import _snapshot, _run_options
+        self.call.side_effect = [answer("受阻，请提供城市")]
+        with self.assertRaises(ValueError):
+            self.start("--level","0","--max-calls","1")
+        task = _snapshot(self.board, 1)
+        self.assertEqual((task["calls_used"],task["calls_limit"]), (1,1))
+        self.assertTrue(task["budget_blocked"])
+        self.assertEqual(_snapshot(self.board)[0]["attention"], "budget")
+        with self.assertRaisesRegex(ValueError,"调用"):
+            _run_options(task)
+        self.assertEqual(self.call.call_count, 1)
+        self.assertNotIn("待补充 ·", self.call.call_args[0][2])
+
     def test_resume_after_switch_reuses_receipt_and_budget(self):
         self.call.side_effect = [plan(step("定位"), step("核查", after=[1])), done("已定位入口"), ValueError("中断")]
         with self.assertRaisesRegex(ValueError, "中断"):

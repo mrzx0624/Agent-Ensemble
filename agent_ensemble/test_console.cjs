@@ -529,6 +529,15 @@ async function quickTasks(){
   assert.equal(error.textContent,'');
   assert.deepEqual(sent,['','codex','','codex','dsh']);
   assert.equal(fromLink('','manual'),'dsh');
+  run("promptDialog({id:29,budget_blocked:true,prompt:'预测天气'})");
+  assert.match(node('modal').innerHTML,/本次调用上限.*name="runLimit".*value="6"/);
+  assert.equal(prompt.value,'预测天气');
+  quick.elements.runLimit={value:'3'};
+  run("promptDialog({id:29,budget_blocked:true,prompt:'预测天气'})");
+  await submit();
+  assert.equal(requests.at(-1).calls,3);
+  assert.equal(run("preferences.calls"),'6');
+  delete quick.elements.runLimit;
 }
 async function existingRuns(){
   const actions=node('actions'),content=node('content'),modal=node('modal'),picker=node('taskAgent');
@@ -628,6 +637,11 @@ async function existingRuns(){
   await start();
   assert.equal(notices.at(-1),'缺少凭据');
   assert.notEqual(requests[3].requestId,requests[4].requestId);
+  assert.match(actions.innerHTML,/缺少凭据/);
+  // 失败后切换 Agent，上一种接入方式的错误应当消失。
+  picker.onchange({target:{value:'codex'}});
+  assert.doesNotMatch(actions.innerHTML,/缺少凭据/);
+  picker.onchange({target:{value:'dsh'}});
   let finish;
   respond=()=>new Promise(resolve=>{finish=resolve});
   const later=start();
@@ -769,6 +783,7 @@ async function conversationsAndControl(){
     if(name==='tasks/41')return {...task};
     if(name==='trash')return [{id:42,title:'任务<unsafe>',rev:2,at}];
     requests.push({name,...data});
+    if(name==='run')return {id:41,started:true};
     return {};
   };
   modal.open=false;
@@ -786,6 +801,7 @@ async function conversationsAndControl(){
   content.innerHTML='原页面';
   task.conversations=[chat];
   await syncState();
+  assert.match(run("activity(current,Date.parse(current.conversations[0].updated)+120000)"),/Codex 执行中.*2 分钟前/);
   assert.strictEqual(run('current'),before);
   assert.equal(content.innerHTML,'原页面');
   assert.equal(modal.open,true);
@@ -883,15 +899,68 @@ async function conversationsAndControl(){
        openTask(stoppedTask)`);
   assert.match(content.innerHTML,/执行中断.*会话执行超时/);
   assert.doesNotMatch(content.innerHTML,/交付报告|补丁预览|复制正文/);
+  run(`openTask({...stoppedTask,rev:3,interruption:'interrupted',interruption_seq:2,calls_used:3,calls_limit:9,resumable:true,
+       events:[...stoppedTask.events,{...weather.events[0],seq:3,action:'note',note:'仅补充记录'}]});index()`);
+  assert.match(node('taskList').innerHTML,/已中断/);
+  assert.match(content.innerHTML,/执行中断.*会话执行超时/);
+  assert.doesNotMatch(content.innerHTML,/aria-current="step".*准备/);
+  assert.match(actions.innerHTML,/剩余 6 次/);
+  run(`const missingTask={...stoppedTask,interruption:'needs_input',question:'哪个城市？<unsafe>',calls_used:1,calls_limit:2,resumable:true};
+    openTask(missingTask);index();refreshInbox()`);
+  assert.match(node('taskList').innerHTML,/待补充/);
+  assert.equal(run("pendingItems[0].attention"),'needs_input');
+  assert.match(actions.innerHTML,/补充并继续/);
+  run("openTask({...missingTask,interruption:'interrupted',interruption_seq:2,prompt:'原始需求',events:[weather.events[0],{...stoppedTask.events[1],note:'运行停止 · codex · 基线或验证命令已变化'}]})");
+  assert.match(content.innerHTML,/基线或验证命令已变化.*用原需求新建/s);
+  run("openTask(missingTask)");
+  assert.match(content.innerHTML,/哪个城市？&lt;unsafe&gt;/);
+  assert.doesNotMatch(content.innerHTML,/交付报告|执行中断/);
+  await click('run',{id:41,rev:2});
+  assert.equal(requests.length,0);
+  await click('answer',{id:41,rev:2});
+  assert.match(modal.innerHTML,/哪个城市？&lt;unsafe&gt;.*name="answer"/s);
+  const savedForm=context.FormData;
+  context.FormData=class{constructor(){return new URLSearchParams({answer:' 杭州 '})}};
+  run('openTask({...missingTask,rev:3})');
+  await form.onsubmit({preventDefault:noop});
+  assert.equal(requests.length,0);
+  run('openTask(missingTask)');
+  await click('answer',{id:41,rev:2});
+  await form.onsubmit({preventDefault:noop});
+  const {requestId,...sent}=requests.pop();
+  assert.deepEqual(sent,{name:'run',agent:'codex',id:41,rev:2,rootKey:'e'.repeat(24),answer:'杭州'});
+  context.FormData=savedForm;
+  run("openTask({...missingTask,run_blocked:'调用不足',budget_blocked:true,prompt:'原始需求'})");
+  assert.match(actions.innerHTML,/调用不足.*用原需求新建/s);
+  assert.doesNotMatch(actions.innerHTML,/data-do="run"|补充并继续/);
+  run("openTask({...missingTask,interruption:'interrupted',interruption_seq:2,prompt:'原始需求'})");
+  assert.match(content.innerHTML,/执行中断.*会话执行超时/);
+  assert.match(actions.innerHTML,/补充并继续/);
   for(const extra of ["control:'paused'","control:'terminated'","running:true","state:'accept'"]){
     run(`openTask({...stoppedTask,${extra}})`);
     assert.doesNotMatch(content.innerHTML,/执行中断/);
   }
   run(`openTask({state:'accept',deliveryResult:{kind:'report',text:'结论<unsafe>',truncated:false}})`);
+  assert.match(run("chatHeading({status:'completed',agent:'codex'},'知微')"),/已回复/);
   assert.match(content.innerHTML,/交付报告.*结论&lt;unsafe&gt;/s);
   assert.doesNotMatch(content.innerHTML,/<unsafe>/);
   await click('copyResult');
   assert.equal(copied,'结论<unsafe>');
+  assert.match(actions.innerHTML,/查看结果/);
+  run(`openTask({state:'accept',next:['finish'],artifact:'sha256:'+'a'.repeat(64),delivery:2,events:[weather.events[0],
+      {...weather.events[0],action:'submit',seq:2,ref:'run-1234567890abcdef',note:'提交'}]})`);
+  assert.match(content.innerHTML,/交付文件/);
+  assert.doesNotMatch(actions.innerHTML,/完成验收/);
+  run(`openTask({...current,deliveryResult:{kind:'report',text:'真实交付'}});step('finish')`);
+  assert.match(modal.innerHTML,/已核对，完成验收/);
+  assert.doesNotMatch(modal.innerHTML,/textarea/);
+  await form.onsubmit({preventDefault:noop});
+  const accepted=requests.pop();
+  assert.equal(accepted.action,'finish');
+  assert.equal(accepted.artifact,'sha256:'+'a'.repeat(64));
+  assert.equal(accepted.delivery,2);
+  run("openTask({...current,high:true});step('finish')");
+  assert.match(modal.innerHTML,/textarea/);
   run(`openTask({state:'review',deliveryResult:{kind:'patch',text:'diff --git <unsafe>',truncated:true}})`);
   assert.match(content.innerHTML,/补丁预览.*部分.*diff --git &lt;unsafe&gt;/s);
   assert.doesNotMatch(content.innerHTML,/复制正文/);

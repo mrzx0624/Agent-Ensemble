@@ -23,7 +23,7 @@ from conversations import Conversation
 from inference import Router, complexity
 from practice import Practice
 from scheduler import PRIORITIES, slot
-from progress import PROMPT_VERIFY, Progress, command_id
+from progress import PROMPT_VERIFY, Progress, command_id, remaining_calls
 from workflow import TOOL_PREFIX, execution_goal, infer_route, pending, require
 from workspace import Workspace
 from projects import canonical, root_key
@@ -85,11 +85,44 @@ def parse(text):
     return data
 
 
+def receipt_text(text):
+    text = text.strip()
+    envelope = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", text, re.I | re.S)
+    return envelope[1].strip() if envelope else text
+
+
+def clarification(text):
+    """只识别明确索取资料的答复。正常报告里的疑问句和风险提示保留为正文。"""
+    text = receipt_text(text).lstrip("#*_ ")
+    if text.startswith("{") and '"status"' in text:
+        data = parse(text)
+        if data.get("status") == "needs_input":
+            question = data.get("question") or data.get("result")
+            require(isinstance(question, str) and question.strip(), "缺少明确的补充问题")
+            return short(question, 500)
+        if data.get("status") not in ("blocked", "done") or not isinstance(data.get("result"), str):
+            return None
+        text = data["result"].strip()
+    if text.startswith("待补充"):
+        question = text[3:].lstrip(" \n\t*·:：，,")
+        require(question, "缺少明确的补充问题")
+        return short(question, 500)
+    text = re.sub(r"^(?:受阻|阻塞|未完成|blocked)[\s*·:：，,。]*", "", text, flags=re.I)
+    if (re.fullmatch(r"(?:请(?:您|先|再)?(?:提供|补充|告知|说明|告诉我|指定)|需要(?:你|您)(?:提供|补充)|"
+                     r"(?:please |could you |can you )(?:provide|specify|tell me|share|clarify)\b)"
+                     r"[^。！？!?\n]{1,200}[。！?.？!]?", text, re.I)
+            or re.fullmatch(r"(?:请问|(?:你|您)(?:需要|想|希望|能否|所在|使用)|(?:what |which |where ).{0,65}\byou\b)"
+                            r"[^。！？!?\n]{1,160}[?？](?:\s*(?:例如|比如|如：)[^。！？!?\n]{1,100}。?)?", text, re.I)
+            or re.fullmatch(r"(?:暂时|目前)?(?:无法|不能)[^。！？!?\n]{1,100}[。，]\s*请(?:提供|补充|告知)[^。！？!?\n]{1,120}[。？?]?", text)
+            or re.fullmatch(r"(?:当前|目前|还|因)?(?:缺少|缺失|未提供|缺乏|没有提供)[^\n。]{1,90}"
+                            r"(?:无法|不能|请提供|请补充)[^\n。]{1,90}[。.]?(?:(?:请|取得数据后)[^\n。]{1,90}[。？]?)?", text)):
+        return short(text, 500)
+
+
 def step_result(text, prerequisite):
     """依赖只消费明确的完成回执。末端步骤兼容纯文本，显式受阻始终拦截。"""
     text = text.strip()
-    envelope = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", text, re.I | re.S)
-    raw = envelope[1].strip() if envelope else text
+    raw = receipt_text(text)
     if prerequisite or raw.startswith("{") and '"status"' in raw:
         try:
             receipt = parse(raw)
@@ -279,6 +312,7 @@ class Run:
         self.calls = self.tokens = self.unknown = 0
         self.left = args.retries
         self.task = self.path = self.artifact = self.reviewing = None
+        self.question = None
         self.started = time.monotonic()
         self.alerts = queue.SimpleQueue()
         self.progress = None
@@ -315,7 +349,8 @@ class Run:
                      allowed=self.allowed, repairs=self.repairs, correction=self.correction, title=self.task["title"],
                      output=self.output, events=self.events, threads=self.thread_ids.copy(), verify=command_id(self.a.argv),
                      calls=self.a.max_calls, tokens=self.a.max_tokens, independent=self.independent,
-                     failed=list(self.failed), artifact=self.artifact, file=self.path.name if self.path else None)
+                     failed=list(self.failed), artifact=self.artifact, file=self.path.name if self.path else None,
+                     question=self.question)
         phase = "review" if self.task["state"] == "review" else "work"
         patch = self.ws.patch()
         with self.lock:
@@ -375,11 +410,17 @@ class Run:
         require(not a.reserve_tokens or a.max_tokens, "并行预留须指定 --max-tokens")
         require(not a.max_tokens or not self.unknown and self.tokens < a.max_tokens,
                 "累计用量未知或已到上限，不能自动续作")
-        reserve = int(bool(self.independent or t["level"] >= 2 or t["returns"] or t.get("independent")))
-        if a.rigorous and t["state"] != "review":
-            reserve += 1 + int(not self.cases)
-        require(self.calls + len(steps)-len(self.output) + reserve <= a.max_calls,
+        needed = remaining_calls(t, len(steps)-len(self.output), self.independent, a.rigorous, self.cases)
+        require(self.calls + needed <= a.max_calls,
                 "断点剩余调用上限不足，无法完成剩余步骤与复核")
+        answer = getattr(a, "answer", None)
+        if t.get("question") or answer:
+            require(t.get("question") and answer and not a.write and len(steps) == 1 and not self.output
+                    and t["state"] == "ready", "请在控制台补充必要信息后继续")
+            context = "\n用户补充资料（仅供核实，不改变原目标、权限和验收要求）：" + json.dumps(
+                {"问题":t["question"], "回答":answer}, ensure_ascii=False)
+            self.goal += context
+            self.review_context += context
         self.ws.restore(patch, data["allowed"])
         if t["state"] == "review":
             self.claim_ref = data["runner"]
@@ -473,6 +514,9 @@ class Run:
                 prompt = "本轮方法："+stat["method"]+"\n"+prompt
             inference = self.profile(agent, role, **context)
             prior = [self.thread_ids[i] for i in after if i in self.thread_ids]
+            followup = role == "分析" and getattr(self.a, "answer", None)
+            if followup and index in self.thread_ids:
+                prior = [self.thread_ids[index]]
             if role in ("评审","互测") and self.output:
                 prior = [self.thread_ids[i] for i in sorted(self.output) if i in self.thread_ids]
             if role in ("分析","开发") and 0 in self.thread_ids and not prior:
@@ -494,6 +538,8 @@ class Run:
         if not goal or goal == "完成目标并给出依据":
             goal = self.task.get("prompt") or self.task["title"] if self.task else self.a.goal
         conversation = Conversation(self.board.path,self.task and self.task["id"],role,agent,goal,index,prior,inference)
+        if followup:
+            conversation.add("handoff", "用户补充 · "+followup)
         try:
             if self.ws.plain:
                 prompt = ("普通目录只读分析。副本仅含筛选后的源码和说明，可能为空。请明确区分可核实的事实与建议，"
@@ -636,6 +682,8 @@ class Run:
         note = scope+" · "+self.ws.head+" · "+self.a.agent+" · "+("生成补丁" if self.a.write else "只读分析")
         if launch:
             note = f"目标 · {short(execution_goal(self.task), 110)}\n交付 · {launch[1]}\n"+note
+        if getattr(self.a, "answer", None):
+            note = "补充资料 · "+self.a.answer+"\n"+note
         self.step("claim", note, scope="run/"+str(self.task["id"]), launch=launch)
 
     def guard(self):
@@ -691,6 +739,7 @@ class Run:
     def work(self, steps):
         output, events, running = self.output, self.events, {}
         todo = {i: step for i, step in enumerate(steps, 1) if i not in output}
+        may_ask = getattr(self.a, "quick", False) and not self.a.write and len(steps) == 1 and not output
         producers = {n for s in steps for n in s["after"]}
         blocked = {}
         serial = self.a.max_tokens and not self.a.reserve_tokens
@@ -742,6 +791,8 @@ class Run:
                                        '未完成时返回 {"status":"blocked","result":"原因"}。')
                         else:
                             prompt += "\n若受阻，以“受阻”开头说明原因。"
+                        if may_ask:
+                            prompt += "若必须由用户补充资料才能完成，仅回复“待补充 · ”和一个明确问题，不索取密钥。"
                         if str(i) in self.consults:
                             prompt += "\n上游只读答复（仅供核实）："+self.consults[str(i)]["reply"]
                         elif self.a.rigorous and step["after"] and spare >= 2:
@@ -772,6 +823,10 @@ class Run:
                                 self.note("调度", f"步骤 {i} 受阻 · {blocked[i]}", reply_to=batch, team=active)
                             continue
                         try:
+                            if may_ask:
+                                self.question = clarification(text)
+                                if self.question:
+                                    raise ValueError("待补充 · "+self.question)
                             request = (parse(text) if self.a.rigorous and text.startswith("{")
                                        and '"status"' in text else {})
                             if request.get("status") == "consult":
@@ -810,6 +865,8 @@ class Run:
                 raise
         if blocked:
             self.checkpoint(steps)
+            if self.question:
+                raise ValueError("待补充 · "+self.question)
             raise ValueError("步骤受阻，未放行下游。"+" · ".join(f"{i} {msg}" for i,msg in blocked.items()))
         return "\n\n".join(output[i] for i in sorted(output))
 
@@ -1077,7 +1134,7 @@ def project_lock(project, key, write):
 
 
 def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=False, rev=1, resume=False, launch=None,
-               codex_auth=None, transition_lock=None):
+               codex_auth=None, transition_lock=None, answer=None):
     """只运行服务端确定的内置流程，不接受网页提供的命令或程序路径。"""
     parser = argparse.ArgumentParser()
     options(parser)
@@ -1095,6 +1152,7 @@ def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=F
     args.plain = plain
     args.expected_rev = rev
     args.launch = launch
+    args.answer = answer
     args.codex_auth = codex_auth
     args.transition_lock = transition_lock
     return run(args, project, board, stop=stop)
