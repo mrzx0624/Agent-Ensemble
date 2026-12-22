@@ -12,7 +12,7 @@ elements.rigorous = {value:'on', checked:false};
 elements.resume = {value:'on', checked:false};
 const noop = ()=>{};
 const send={};
-const form = {elements, querySelector:selector=>selector==='[type=submit]'?send:{}};
+const form = {elements, querySelector:selector=>selector==='[type=submit]'?send:{focus:noop}};
 const nodes = new Map();
 function node(id){
   if(!nodes.has(id))nodes.set(id,{value:'',showModal:noop,setAttribute:noop,querySelectorAll:()=>[],classList:{toggle:noop,remove:noop},
@@ -32,6 +32,14 @@ const routes=rehearsal.split('// automatic-routing')[1];
 const source=fs.readFileSync(path.join(__dirname,'console.js'),'utf8');
 assert.doesNotMatch(rehearsal+source,/name="level"|levelPicker|默认协作方式/);
 run(source.replace('// automatic-routing',routes));
+const snapshotLine=run(`(()=>{
+  ${rehearsal.slice(rehearsal.indexOf('const uuid='),rehearsal.indexOf('if(snapshot)book='))}
+  ${rehearsal.slice(rehearsal.indexOf('function sessionModel('),rehearsal.indexOf('function drawEntry('))}
+  const row=validated([{role:'知微',agent:'DSH',ref:'example',title:'调研',note:'结果',
+      inference:{model:'flash',effort:'low',reason:'<input>',actual_model:'<reported>',tokens:0}}])[0];
+  return sessionModel(row.inference);
+})()`);
+assert.match(snapshotLine,/flash · low.*0 Token.*&lt;input&gt;.*&lt;reported&gt;/);
 for(const [title,level] of [['调研图表库',0],['修改提示文案',1],['修复重连回归',2],['同步前后端接口',3]])
   assert.equal(run(`inferRoute('${title}','').level`),level);
 assert.equal(run("inferRoute('修改展示','',false,2).level"),3);
@@ -40,9 +48,11 @@ run(`project="/workspace/演示";entryPath="/cli app/agent-ensemble.pyz";storeDi
 const preview=()=>node('runPreview').value;
 const input=(key,change)=>{Object.assign(elements[key],change);form.oninput({target:elements[key]})};
 assert.equal(preview(),'');
+assert.equal(node('modelHint').hidden,true);
 assert.throws(()=>run("runCommand(current,project,{agent:'unknown'})"),/选择.*Agent/);
 assert.throws(()=>run("runCommand(current,project,{agent:'dsh',reviewer:'unknown'})"),/复核 Agent/);
 input('agent',{value:'codex'});
+assert.match(node('modelHint').textContent,/角色.*复杂度.*返工.*预算.*模型与推理强度/);
 assert.equal(preview(),String.raw`AGENT_ENSEMBLE_HOME='/data/Team'\''s' python3 '/cli app/agent-ensemble.pyz' --project '/workspace/演示' run 1 --agent codex --max-calls 5`);
 assert.match(node('modal').innerHTML,/name="rigorous".*严格验收/);
 assert.match(node('modal').innerHTML,/name="priority".*紧急/);
@@ -69,6 +79,7 @@ assert.match(preview(),/ --priority low /);
 input('priority',{value:'normal'});
 input('resume',{checked:true});
 assert.equal(preview(),'');
+assert.equal(node('modelHint').hidden,true);
 input('agent',{value:'codex'});
 assert.match(preview(),/ --resume$/);
 assert.equal(elements.rigorous.disabled,true);
@@ -127,9 +138,12 @@ delete elements.resume;
 run("current.resumable=false;runDialog()");
 assert.equal(send.disabled,true);
 assert.equal(preview(),'');
+run("runDialog('external')");
+assert.match(node('modelHint').textContent,/自定义程序自行决定/);
 run("runDialog('dsh')");
 assert.equal(send.disabled,false);
 assert.match(preview(),/--agent dsh/);
+assert.equal(node('modelHint').hidden,false);
 elements.resume=resumeField;
 assert.throws(()=>run("shellQuote('坏路径\\n')"),/控制字符/);
 run(`tasks=Array.from({length:1000},(_,i)=>({id:i+1,level:2,title:"日志 "+i,role:"行简",updated:"2026-01-02",state:"review"}));index()`);
@@ -226,6 +240,27 @@ assert.match(node('content').innerHTML,/当前分工[\s\S]*ui&lt;script&gt;[\s\S
 assert.match(node('content').innerHTML,/当时分工[\s\S]*服务端[\s\S]*分析 · &lt;agent&gt;/);
 assert.doesNotMatch(node('content').innerHTML,/<script>|<agent>|<proof>/);
 assert.match(node('traceBody').innerHTML,/互测记录&lt;proof&gt;/);
+assert.doesNotMatch(node('content').innerHTML,/class="inference"|用量未知/);
+run(`current.team[0].inference={model:'mini',effort:'low'};
+     Object.assign(current.events[2],{ref:'cross',agent:'Codex',inference:{model:'main',effort:'high',
+       reason:'核对接口<reason>',previous:'mini · medium',tokens:8420,actual_model:'main',actual_effort:'medium'}});
+     draw(current);traceTab='graph';traceSeq=3;fillTrace(current)`);
+assert.match(node('content').innerHTML,/预估.*mini · Low/);
+assert.match(node('content').innerHTML,/请求.*mini · Medium → .*main · High/);
+assert.match(node('traceBody').innerHTML,/客户端回报.*main · Medium/);
+node('sessionCards').dataset={id:'7'};
+run('showSessions(current)');
+assert.match(node('sessionCards').innerHTML,/回报有差异.*8,420 Token.*核对接口&lt;reason&gt;/);
+run(`current.events.push({...current.events[2],seq:4,ref:'again',inference:{model:'',effort:'',tokens:null}});fillSessions(current)`);
+assert.match(node('sessionCards').innerHTML,/由客户端决定[\s\S]*用量未知[\s\S]*未回报实际模型/);
+assert.match(run("inference({model:'main',effort:'xhigh',tokens:0})"),/XHigh[\s\S]*>0 Token/);
+assert.match(run("inference({model:'deepseek-v4-pro',effort:'max',tokens:4192})"),/Max[\s\S]*4,192 Token/);
+assert.match(run("inference({model:'a'.repeat(96),effort:'high',actual_model:'a'.repeat(96)})"),/a{96} · 强度未回报/);
+const unsafe=run(`inference({model:'<m>',effort:'<e>',reason:'<r>',previous:'<prev>',
+  actual_model:'<a>',actual_effort:'<f>',tokens:'<t>'})`);
+assert.doesNotMatch(unsafe,/<m>|<e>|<r>|<prev>|<a>|<f>|<t>/);
+assert.match(unsafe,/&lt;prev&gt;.*&lt;m&gt; · &lt;e&gt;/);
+assert.match(unsafe,/&lt;r&gt;.*&lt;a&gt; · &lt;f&gt;/);
 run("current.state='ready';delete current.team;draw(current)");
 assert.doesNotMatch(node('content').innerHTML,/当前分工/);
 
@@ -262,4 +297,4 @@ async function submitFields(){
   assert.equal(payload,null);
   assert.match(node('error').textContent,/12/);
 }
-submitFields().then(()=>console.log('PASS console · state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, experiments'));
+submitFields().then(()=>console.log('PASS console · state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));

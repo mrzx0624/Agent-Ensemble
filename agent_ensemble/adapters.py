@@ -14,6 +14,8 @@ from functools import partial
 from pathlib import Path
 from typing import Callable
 
+from inference import DSH, EFFORTS, MODEL_ID
+
 
 _BUNDLED = {
     "codex": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
@@ -48,7 +50,10 @@ def doctor(selected=None) -> dict:
 
 def _answer(agent, output, *, metered=False):
     ref = text = tokens = None
-    start, key = ("thread.started", "thread_id") if agent == "codex" else ("session", "sessionId")
+    actual = {}
+    pending, steps, complete = set(), {}, True
+    start, ref_key = ("thread.started", "thread_id") if agent == "codex" else ("session", "sessionId")
+    metadata = (start, "turn.started", "turn.completed") if agent == "codex" else (start, "final")
     done = False
     for line in output.split(b"\n"):
         if not line.strip():
@@ -57,10 +62,20 @@ def _answer(agent, output, *, metered=False):
         kind = event["type"]
         if done or not isinstance(kind, str) or kind in ("error", "turn.failed"):
             raise ValueError
+        if kind in metadata:
+            # 只认客户端事件的元数据，不从模型正文或工具输出中猜测。
+            model = event.get("model")
+            effort = event.get("reasoning_effort", event.get("reasoningEffort"))
+            if isinstance(model, str) and MODEL_ID.fullmatch(model):
+                if model != actual.get("actual_model"):
+                    actual.pop("actual_effort", None)
+                actual["actual_model"] = model
+            if effort in (*EFFORTS, "off", "minimal", "ultra", "persistent"):
+                actual["actual_effort"] = effort
         if kind == start:
-            if ref is not None or not isinstance(event[key], str) or not event[key].strip():
+            if ref is not None or not isinstance(event[ref_key], str) or not event[ref_key].strip():
                 raise ValueError
-            ref = event[key]
+            ref = event[ref_key]
             continue
         if agent == "codex":
             if kind == "turn.started":
@@ -76,15 +91,33 @@ def _answer(agent, output, *, metered=False):
                     if all(type(x) is int and x >= 0 for x in counts):
                         tokens = sum(counts)  # input_tokens 包含缓存输入
                 done = True
+        elif kind == "status" and event.get("phase") in ("step_start", "step_end"):
+            key = event.get("turn"), event.get("step")
+            if not all(type(n) is int for n in key) or key in steps:
+                complete = False
+            elif event["phase"] == "step_start":
+                complete &= key not in pending
+                pending.add(key)
+            else:
+                usage = event.get("usage")
+                total = usage.get("totalTokens") if isinstance(usage, dict) else None
+                if key not in pending or type(total) is not int or not 0 <= total < 2**53:
+                    complete = False
+                else:
+                    pending.remove(key)
+                    steps[key] = total
         elif kind == "final":
             if event["reason"]["kind"] != "completed" or event.get("sessionId", ref) != ref:
                 raise ValueError
+            if complete and steps and not pending:
+                tokens = sum(steps.values())
             text, done = event["text"], True
     if not done or not all(isinstance(s, str) and s.strip().encode("utf-8") for s in (ref, text)):
         raise ValueError
     result = {"agent": "Codex" if agent == "codex" else "DSH", "ref": ref, "text": text}
     if metered:
         result["tokens"] = tokens
+        result.update(actual)
     return result
 
 
@@ -151,9 +184,10 @@ def ask(agent: str, project: Path, prompt: str, timeout: int) -> dict:
         raise ValueError(f"{agent} 未返回有效的完整答复") from None
 
 
-def _native_request(agent, project, write, tmp, prompt, role):
+def _native_request(agent, project, write, tmp, prompt, role, inference=None):
     """不接续现有会话，不携带父进程的项目、插件或工具设置。"""
     mode = "workspace-write" if write else "read-only"
+    model, effort = ((inference or {}).get(k, "") for k in ("model", "effort"))
     keep = {"PATH", "HOME", "USER", "LANG", "LC_ALL", "SHELL", "TERM", "TMPDIR",
             "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED",
             "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"}
@@ -171,13 +205,23 @@ def _native_request(agent, project, write, tmp, prompt, role):
                 "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
                 "-c", 'shell_environment_policy.inherit="core"',
                 "-c", 'shell_environment_policy.set.AGENT_ENSEMBLE_ASK_ACTIVE="1"', "-"]
+        if model or effort:
+            if not MODEL_ID.fullmatch(model) or effort not in EFFORTS:
+                raise ValueError("无效的 Codex 模型或强度")
+            args[-1:-1] = ["--model", model, "-c", 'model_reasoning_effort="'+effort+'"']
     else:
         # headless 会加载调用目录的 .env，不能让项目文件选择模型路由或凭据。
         if (project / ".env").exists():
             raise ValueError("自动执行目录含 .env，无法隔离 DSH 配置")
         keep.add("DEEPSEEK_API_KEY")
         patch = Path(tmp) / "headless.yml"
-        patch.write_text(json.dumps([dict(id=k, disabled=True) for k in _DSH_DISABLED]), encoding="utf-8")
+        overlay = [dict(id=k, disabled=True) for k in _DSH_DISABLED]
+        if model or effort:
+            if (model, effort) not in DSH:
+                raise ValueError("无效的 DSH 模型或强度")
+            overlay.append(dict(id="agent-default-model", config=dict(
+                provider="deepseek-official", model=model, reasoningEffort=effort)))
+        patch.write_text(json.dumps(overlay), encoding="utf-8")
         args = ["headless", "--patch", str(patch), *_ARGS["dsh"][1:]]
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(AGENT_ENSEMBLE_ASK_ACTIVE="1", WANLAI_ASK_ACTIVE="1", GIT_OPTIONAL_LOCKS="0")
@@ -186,7 +230,7 @@ def _native_request(agent, project, write, tmp, prompt, role):
     return args, env, prompt.encode("utf-8")
 
 
-def _external_request(project, write, tmp, prompt, role):
+def _external_request(project, write, tmp, prompt, role, inference=None):
     # 绝不继承账号、代理、密钥、PATH、项目配置或用户的语言运行时启动项。
     env = dict(HOME=tmp, TMPDIR=tmp, PATH=os.defpath, LANG="C", PYTHONUTF8="1",
                GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
@@ -345,7 +389,7 @@ def _exchange(proc, data, timeout, cancel, progress=None):
 
 
 def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=False, cancel=None,
-              on_alert=None, stall_seconds=90, executor=None, role="分析") -> dict:
+              on_alert=None, stall_seconds=90, executor=None, role="分析", inference=None) -> dict:
     """在独立工作区运行新会话。提醒回调应及时返回，静默阈值设为 0 时只查重复操作。"""
     if os.name != "posix":
         raise ValueError("自动运行需要 POSIX 进程组支持")
@@ -361,7 +405,7 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
     engine = ENGINES[agent]
     try:
         with tempfile.TemporaryDirectory(prefix="ensemble-cli-") as tmp:
-            args, env, data = engine.prepare(project, write, tmp, prompt, role)
+            args, env, data = engine.prepare(project, write, tmp, prompt, role, inference)
             with subprocess.Popen([exe, *args], cwd=project, env=env, start_new_session=True,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL) as proc:

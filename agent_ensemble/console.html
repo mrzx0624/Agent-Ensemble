@@ -142,6 +142,17 @@ textarea{resize:vertical;min-height:86px}
 .recordHead time{margin-left:auto}
 .recordHead .link{font-size:12px;min-width:0;max-width:100%}
 .recordHead .ico{height:13px;width:13px}
+.inference,.forecast{overflow-wrap:anywhere;font-size:12px;color:var(--sub);margin:4px 0 8px}
+.forecast{margin:1px 0 8px 4.5em;color:var(--accent)}
+.inference summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px;max-width:100%;width:fit-content}
+.inference summary::-webkit-details-marker{display:none}
+.inference summary:after{content:"";width:5px;height:5px;flex:none;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+.inference[open] summary:after{transform:translateY(1px) rotate(225deg)}
+.inference summary:hover,.inference[open] summary{color:var(--accent)}
+.choice{display:flex;flex-wrap:wrap;gap:2px 14px;align-items:baseline;min-width:0}
+.choice b{color:var(--accent);font-weight:550}
+.choice>span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}
+.choiceDetail{margin:5px 0 2px;border-left:2px solid var(--lav);padding-left:10px;line-height:1.7}
 .note{color:#4d4c5c;font-size:13px;margin-top:4px;border-radius:5px;transition:background .4s}
 .ref{font-size:12px;overflow-wrap:anywhere;color:var(--dim)}
 #actions{padding:16px clamp(22px,3vw,44px);border-top:1px solid var(--line);background:white}
@@ -239,6 +250,7 @@ label :is(input,select,textarea){font-size:14px;font-weight:400;margin-top:6px}
 .prereqs small{flex:none}
 .autoRoute{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;background:var(--tint);padding:11px 13px;border-radius:9px;font-size:13px;margin-top:14px;color:var(--sub)}
 .autoRoute strong{color:var(--accent);font-weight:550}
+#modelHint{margin-top:9px;background:var(--bg);font-size:12px}
 .checkbox+p{margin:3px 0 0 22px;font-size:12px}
 dialog .checkbox:has(+p){align-items:baseline}
 dialog input:disabled,dialog select:disabled{color:var(--sub);background:var(--bg)}

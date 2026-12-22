@@ -66,10 +66,19 @@ if args[0] == "headless":
     assert args[args.index("--approval-policy")+1] == "never"
     assert os.environ["DSH_HOME"] == os.environ["HOME"] != "inherited"
     overlay = Path(args[args.index("--patch")+1])
-    disabled = {p["id"] for p in json.loads(overlay.read_bytes()) if p["disabled"]}
+    config = json.loads(overlay.read_bytes())
+    disabled = {p["id"] for p in config if p.get("disabled")}
     assert {"tool-subagent","tool-workflow","tool-bash"} <= disabled
+    if prompt == "infer":
+        assert config[-1] == {"id":"agent-default-model","config":{
+            "provider":"deepseek-official","model":"deepseek-v4-pro","reasoningEffort":"high"}}
     emit("session",sessionId=ref)
     monitor(True)
+    if prompt in ("infer","incomplete"):
+        for i in (1,2):
+            emit("status",phase="step_start",turn=1,step=i)
+            emit("status",phase="step_end",turn=1,step=i,
+                 usage={} if prompt=="incomplete" and i==1 else {"totalTokens":15,"reasoningTokens":4})
     emit("final",sessionId=ref,reason={"kind":"completed"},text=prompt)
 else:
     if prompt != "ask":
@@ -79,7 +88,13 @@ else:
         assert args[args.index("--ask-for-approval")+1] == "never"
         assert "CODEX_THREAD_ID" not in os.environ
     assert args[args.index("--sandbox")+1] == ("workspace-write" if prompt=="edit" else "read-only")
-    emit("thread.started",thread_id=ref)
+    if prompt == "infer":
+        assert args[args.index("--model")+1] == "gpt-mock"
+        assert 'model_reasoning_effort="high"' in args and args[-1] == "-"
+        emit("thread.started",thread_id=ref,model="gpt-actual",reasoning_effort="medium")
+    else:
+        assert "--model" not in args
+        emit("thread.started",thread_id=ref)
     emit("turn.started")
     monitor(False)
     emit("item.completed",item={"type":"agent_message","text":prompt})
@@ -115,6 +130,26 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(other["agent"], "DSH")
         self.assertIsNone(other["tokens"])
         self.assertEqual(set(adapters.ask("codex", self.path, "ask", 5)), {"agent", "ref", "text"})
+
+    def test_requested_and_reported_settings(self):
+        codex = adapters.run_agent("codex", self.path, "infer", 5,
+                                   inference=dict(model="gpt-mock", effort="high"))
+        self.assertEqual((codex["actual_model"], codex["actual_effort"]), ("gpt-actual", "medium"))
+        dsh = adapters.run_agent("dsh", self.path, "infer", 5,
+                                 inference=dict(model="deepseek-v4-pro", effort="high"))
+        self.assertEqual(dsh["tokens"], 30)
+        self.assertNotIn("actual_model", dsh)
+        turns = [dict(type="thread.started", thread_id="t", model="first", reasoning_effort="low"),
+                 dict(type="turn.started",model="second"),
+                 dict(type="item.completed",item=dict(type="agent_message",text="ok")),
+                 dict(type="turn.completed")]
+        decoded = adapters._answer("codex", "\n".join(map(json.dumps,turns)).encode(), metered=True)
+        self.assertEqual(decoded["actual_model"], "second")
+        self.assertNotIn("actual_effort",decoded)
+        self.assertIsNone(adapters.run_agent("dsh", self.path, "incomplete", 5)["tokens"])
+        for agent in ("codex", "dsh"):
+            with self.assertRaisesRegex(ValueError, "模型或强度"):
+                adapters.run_agent(agent, self.path, "infer", 5, inference=dict(model="--other", effort="max"))
 
     def test_alerts_only_for_repeated_work_without_progress(self):
         for agent in ("codex", "dsh"):

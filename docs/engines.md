@@ -7,8 +7,36 @@
 | 执行器 | 选择方式 | 可用范围 | 用量 |
 | --- | --- | --- | --- |
 | Codex | `--agent codex` | 分析、生成补丁、复核 | 读取客户端返回的用量 |
-| DSH | `--agent dsh` | 只读分析、小型文本补丁复核 | 使用调用上限 |
+| DSH | `--agent dsh` | 只读分析、小型文本补丁复核 | 按完整步骤回报汇总，使用调用上限 |
 | 外部程序 | `--agent external --executor "/可信程序绝对路径"` | 只读分析、复核 | 每次必须申报 Token 总量 |
+
+## 模型与推理强度
+
+每次自主调用开始前，本机调度器按下表确定目标强度。这个判断不额外调用模型。执行中不替换客户端，也不打断已有会话。系统调度、合川执行的本地验证命令和人工监督不占模型调用次数。
+
+| 职责 | 一般任务 | 回归风险、跨模块或严格验收 |
+| --- | --- | --- |
+| 云舟 · 规划、经纬 · 架构 | Medium | High，跨模块规划用 XHigh |
+| 知微 · 分析 | Low | High |
+| 行简等 · 开发 | Medium | High |
+| 闻溪 · 协商 | Low | Medium |
+| 明澈 · 验收设计 | 仅严格验收启用 | XHigh |
+| 观澜 · 互测 | 仅严格验收启用 | High |
+| 明澈 · 独立评审 | High | XHigh，跨模块严格终审用 Max |
+
+**执行中的调整**
+
+- 只读排查也会检查跨模块、并发等风险。普通跨模块任务中，独立的文案等局部步骤可用较低强度。多个前置结果汇合时，目标至少为 High。单一前置完成后的最后一步分析可回到 Medium。
+- 同一客户端、职责和步骤再次执行时，从上次目标提高一档，至少 High，最高 Max。上游答疑后继续不算失败。断点保留已请求的配置，排队预估不算一次调用。
+- 已用 Token 达到阈值的 75%，或计入并发与复核预留后没有富余时，普通分析、开发和协商可降一档。返工、汇合与验收保留强度。预算不足时暂停，不能跳过检查。Token 阈值根据返回量核算，单次调用仍可能超出阈值。
+
+**不同客户端如何落地**
+
+- **Codex** 每次运行首次需要时只读 `$CODEX_HOME/models_cache.json`（默认在 `~/.codex`）。在可见模型中，低档优先 Mini 或 Luna，中档优先 Sol，高档优先其余主力型号。同类按目录优先级取用。优先满足关键步骤的目标下限，若目录缺档则选择支持的邻近档并标明。通过 `--model` 和 [`model_reasoning_effort`](https://developers.openai.com/codex/config-reference/) 显式请求，不改个人配置。无可用目录时由隔离运行的 Codex 决定并记录原因。目录无法证明当前账户有服务端权限。
+- **DSH** 在临时目录通过[模型配置](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent-default-model/README.md)传入选择。Low、Medium 分别请求 Flash 的 low、high。High 请求 Pro 的 high，XHigh 和 Max 请求 Pro 的 max。仅当所有步骤都返回完整的 [`step_end` 用量](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/src/json-stream.ts)时才合计 Token，不重复加上推理或缓存用量。暂不支持用 Token 阈值限额。
+- **外部程序** 继续按原协议自行选模。MCP 工具只登记协作，`ask` 沿用原客户端配置。两者均不会改变当前聊天的模型。
+
+「当前分工」展示排队时的预估，获得执行名额后按最新余量重算。交接记录中的 `inference` 包含请求、原因、上次不同的请求和用量。客户端有明确回报时才另存 `actual_model` 或 `actual_effort`。历史记录没有这些字段时保留原样。
 
 ## 不调用模型的示例
 

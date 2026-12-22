@@ -16,6 +16,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 import runner
+from inference import Router, codex_catalog, codex_choice, EFFORTS
 from benchmark import compare
 from workflow import Board
 
@@ -48,6 +49,14 @@ class RunTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
+        env = patch.dict(os.environ, CODEX_HOME=str(root))
+        env.start()
+        self.addCleanup(env.stop)
+        self.cache = root / "models_cache.json"
+        items = [dict(slug=name, visibility="list", priority=i,
+                      supported_reasoning_levels=[dict(effort=e) for e in EFFORTS])
+                 for i, name in enumerate(("gpt-pro", "gpt-sol", "gpt-mini"))]
+        self.cache.write_text(json.dumps(dict(models=items)))
         self.project = root / "演示"
         self.project.mkdir()
         self.board = Board(root / "state/tasks.sqlite3")
@@ -160,6 +169,71 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertEqual((result["calls"], result["tokens"]), (1, 10))
         self.assertFalse(self.call.call_args.kwargs["write"])
 
+    def test_local_catalog_and_unavailable_models(self):
+        valid = dict(slug="only", visibility="list", supported_reasoning_levels=[dict(effort="high")])
+        self.cache.write_text(json.dumps(dict(models=[None, valid, dict(valid, slug="--config"),
+                dict(valid, visibility="hide"), dict(valid, supported_in_api=False),
+                dict(valid, supported_reasoning_levels=[dict(effort="invalid")])])))
+        self.assertEqual(codex_catalog(), [(10000, "only", [2])])
+        self.assertEqual(codex_choice([(1,"a",[1,2]), (2,"b",[1,2,4])], 4), ("b","max"))
+        self.assertEqual(codex_choice([(1,"a",[1,4])], 2), ("a","max"))
+        self.cache.write_text("not-json")
+        self.call.return_value = answer("已查阅")
+        self.start("--goal", "只读查看样例")
+        request = self.call.call_args.kwargs["inference"]
+        self.assertEqual((request["model"], request["effort"]), ("", ""))
+        self.assertIn("默认", request["reason"])
+
+    def test_preview_consult_and_parallel_repair_are_isolated(self):
+        policy = Router()
+        self.assertEqual(policy.choose("codex","开发",1, step=1,preview=True)["effort"],"medium")
+        self.assertFalse(policy.history)
+        self.assertEqual(policy.choose("codex","开发",1, step=1)["effort"], "medium")
+        retry = policy.choose("codex","开发",1, step=1,repair=True,tight=True)
+        self.assertEqual((retry["model"],retry["effort"]), ("gpt-pro","high"))
+        self.assertEqual(retry["previous"], "gpt-sol · medium")
+        clarified = policy.choose("codex","开发",1, step=1,repair=True,clarified=True)
+        self.assertNotIn("previous", clarified)
+        self.assertEqual(policy.choose("codex","开发",1, step=2)["effort"], "medium")
+        self.assertEqual(policy.choose("codex","分析",3, step=3,finishing=True)["effort"], "medium")
+        self.assertEqual(policy.choose("codex","分析",3, step=4,tight=True,merge=True)["effort"], "high")
+        self.assertEqual(policy.choose("codex","开发",3, step=5,goal="更新 README 文案")["effort"], "medium")
+        self.assertEqual(policy.choose("codex","开发",1, step=6,goal="修复并发缓存")["effort"], "high")
+        self.assertEqual(policy.choose("codex","评审",3, strict=True,tight=True)["effort"], "max")
+
+    def test_session_metadata_and_manual_reviewer(self):
+        def client(agent, path, prompt, timeout, inference, role, **kw):
+            if role == "评审":
+                self.assertEqual((agent,inference["model"],inference["effort"]), ("dsh","deepseek-v4-pro","max"))
+                return dict(review(prompt),agent="DSH",tokens=None)
+            self.assertEqual(agent,"codex")
+            self.assertEqual(self.info()["team"][0]["inference"],inference)
+            return dict(answer("证据", 42),actual_model="reported",actual_effort="medium")
+        self.call.side_effect = client
+        self.start("--goal","只读核对跨模块兼容性","--reviewer","dsh")
+        check, review_info = [e["inference"] for e in self.info()["events"] if "inference" in e]
+        self.assertEqual((check["model"],check["effort"],check["tokens"]),("gpt-pro","high",42))
+        self.assertEqual((check["actual_model"],check["actual_effort"]),("reported","medium"))
+        self.assertNotIn("actual_model",review_info)
+        self.assertIsNone(review_info["tokens"])
+        self.assertEqual([e["inference"] for e in self.board.export(1) if "inference" in e], [check,review_info])
+        t = self.info()
+        with self.assertRaisesRegex(ValueError,"不支持"):
+            self.board.invoke("agent_ensemble_step",dict(id=1,rev=t["rev"],agent="Local",ref="local",
+                              action="note",note="伪造",inference=check))
+
+    def test_token_pressure_preserves_independent_review(self):
+        def client(agent,path,prompt,timeout,role,**kw):
+            if role == "规划":
+                return dict(plan(step("阅读")),tokens=75)
+            return review(prompt) if role=="评审" else answer("报告")
+        self.call.side_effect = client
+        result = self.start("--goal","跨模块定位错误","--max-tokens","100")
+        self.assertEqual(result["tokens"],95)
+        routes = [c.kwargs["inference"] for c in self.call.call_args_list]
+        self.assertEqual([r["effort"] for r in routes],["xhigh","medium","xhigh"])
+        self.assertIn("余量",routes[1]["reason"])
+
     def test_notes_do_not_invalidate_live_work_or_review(self):
         def worker(agent, path, prompt, timeout, **kw):
             for i in range(9):
@@ -271,9 +345,13 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
             self.start("--level", "2", "--auto-finish")
         before = self.info()
         self.assertTrue(before["resumable"])
+        evidence = [e["inference"] for e in before["events"] if e["role"]=="明澈 · 评审"]
+        self.assertEqual(evidence[0]["effort"], "xhigh")
         self.call.side_effect = [answer("再次中断")]
         with self.assertRaisesRegex(ValueError, "JSON"):
             self.start("1", "--resume")
+        route = self.call.call_args.kwargs["inference"]
+        self.assertEqual((route["previous"],route["effort"]), ("gpt-pro · xhigh","max"))
         self.assertTrue(self.info()["resumable"])
         self.call.side_effect = lambda a, p, prompt, *args, **kw: review(prompt)
         r = self.start("1", "--resume")
@@ -491,6 +569,8 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
             self.start(*self.edit, "--retries", "2")
         self.assertIn("验证失败", attempts[1])
         self.assertIn("独立复验记录", attempts[2])
+        work = [c.kwargs["inference"] for c in self.call.call_args_list if c.kwargs["write"]]
+        self.assertEqual([x["effort"] for x in work],["high","xhigh","max"])
         self.assertEqual(self.info()["state"], "ready")
 
     def test_corrected_delivery(self):
@@ -746,6 +826,7 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.call.side_effect = [ValueError("超时"), answer("复查完成")]
         result = self.start("--level", "0")
         self.assertEqual(result["calls"], 2)
+        self.assertIn("previous",self.call.call_args.kwargs["inference"])
         self.assertNotEqual(self.call.call_args_list[0].args[1], self.call.call_args_list[1].args[1])
         with self.assertRaisesRegex(ValueError, "调用上限"):
             self.start("--level", "2", "--max-calls", "1")

@@ -142,10 +142,30 @@ function roleIcon(role){
   }
   return `<span class="avatar fallback" aria-hidden="true">${esc(Array.from(role)[0])}</span>`;
 }
+function inference(p,view='record'){
+  if(!p)return '';
+  const effort=s=>s==='xhigh'?'XHigh':String(s).replace(/^[a-z]/,c=>c.toUpperCase());
+  const pair=(model,strength)=>`${esc(model)} · ${esc(effort(strength))}`;
+  const selected=p.model||p.effort;
+  const request=selected?pair(p.model||'默认模型',p.effort||'默认强度'):'由客户端决定';
+  if(view==='plan')return `<div class="small forecast">预估　${request}</div>`;
+  const usage=Number.isSafeInteger(p.tokens)&&p.tokens>=0?count(p.tokens)+' Token':'用量未知';
+  const prior=String(p.previous||'').replace(/ · ([a-z]+)$/,(_,s)=>' · '+effort(s));
+  const changed=prior?`<span class="muted">${esc(prior)} → </span>`:'';
+  const differs=(p.model&&p.actual_model&&p.model!==p.actual_model)||
+    (p.effort&&p.actual_effort&&effort(p.effort)!==effort(p.actual_effort));
+  const row=`<span class="choice"><span>${selected?'请求':'模型'}　${changed}<b>${request}</b></span>
+    ${differs?'<span class="warning">回报有差异</span>':''}<span>${usage}</span></span>`;
+  const result=p.actual_model||p.actual_effort?
+    '客户端回报　'+pair(p.actual_model||'模型未回报',p.actual_effort||'强度未回报'):'客户端未回报实际模型与推理强度';
+  const detail=`<div class="choiceDetail">${p.reason?esc(p.reason)+'<br>':''}${result}</div>`;
+  if(view==='record')return `<details class="inference"><summary>${row}</summary>${detail}</details>`;
+  return `<div class="inference">${row}${view==='full'?detail:''}</div>`;
+}
 function teamList(team,active=false){
   if(!Array.isArray(team)||!team.length)return '';
   const rows=team.map(m=>`<div class="group small"><span class="tag">步骤 ${esc(m.step)}</span>
-    <span class="grow body">${esc(m.module)}</span><span>${esc(m.role)} · ${esc(m.agent)}</span></div>`).join('');
+    <span class="grow body">${esc(m.module)}</span><span>${esc(m.role)} · ${esc(m.agent)}</span></div>${inference(m.inference,'plan')}`).join('');
   return active?`<section class="dependencies"><h3>当前分工</h3>${rows}</section>`:
     `<details class="small"><summary>当时分工 · ${team.length} 个步骤</summary>${rows}</details>`;
 }
@@ -157,6 +177,7 @@ function record(e){
     <div class="grow">
       <div class="recordHead"><strong>${esc(e.role)}</strong><span class="muted">${labels[e.action]}</span>
       <span class="tag">${esc(e.agent)}</span>${latest?'<span class="latest">最新</span>':''}${time(e.at)}</div>
+      ${inference(e.inference)}
       <p class="body note">${esc(e.note)}</p>${teamList(e.team)}
       ${e.review_detail?'<details><summary>完整复核证据</summary><p class="body note">'+esc(e.review_detail)+'</p></details>':''}
       ${e.action==='submit'&&e.artifact?'<div class="ref">产物版本 <code>'+esc(e.artifact)+'</code></div>':''}
@@ -179,13 +200,23 @@ function sessions(t){
 }
 function showSessions(t){
   popup('参与会话',`<p>#${t.id} · ${esc(t.title)}。名字标示分工，核对身份请看客户端和会话 ID。点记录可回到时间线。</p>
-    ${sessions(t).map(events=>{
-      const first=events[0];
-      return `<section class="session"><div class="between"><strong class="row">${roleIcon(first.role)}${esc([...new Set(events.map(e=>e.role))].join(' / '))}</strong>
-        <span class="tag">${esc(first.agent)}</span></div>
-        <code>${esc(first.ref)}</code>
-        ${events.map(e=>button('locate',`<b>#${e.seq}</b><span class="clip">${esc(e.note)}</span>`,'link','','data-task-id="'+t.id+'" data-seq="'+e.seq+'"')).join('')}</section>`;
-    }).join('')}`);
+    <div id="sessionCards" data-id="${t.id}"></div>`);
+  fillSessions(t);
+}
+function fillSessions(t){
+  const root=$('sessionCards');
+  if(!modal.open||!root)return;
+  if(!t||Number(root.dataset.id)!==t.id){modal.close();return}
+  const active=document.activeElement?.dataset.seq;
+  root.innerHTML=sessions(t).map(events=>{
+    const first=events[0];
+    return `<section class="session"><div class="between"><strong class="row">${roleIcon(first.role)}${esc([...new Set(events.map(e=>e.role))].join(' / '))}</strong>
+      <span class="tag">${esc(first.agent)}</span></div>
+      <code>${esc(first.ref)}</code>
+      ${inference(events.find(e=>e.inference)?.inference,'full')}
+      ${events.map(e=>button('locate',`<b>#${e.seq}</b><span class="clip">${esc(e.note)}</span>`,'link','','data-task-id="'+t.id+'" data-seq="'+e.seq+'"')).join('')}</section>`;
+  }).join('');
+  if(active)root.querySelector('[data-seq="'+active+'"]')?.focus({preventScroll:true});
 }
 const reasons={
   stop:['确认停写','请当前会话停止写入，再交接范围。失联时须先核实进程已停止。'],
@@ -309,6 +340,7 @@ function fillTrace(t){
       <div class="graph"><div>${lane(incoming,'from')}</div><span aria-hidden="true">→</span>
         <div>${node(center,'')}</div><span aria-hidden="true">→</span><div>${lane(outgoing,'to')}</div></div>
       <div class="focusText"><div class="between"><strong>${esc(center.role)} · ${labels[center.action]}</strong>${show(center)}</div>
+      ${inference(center.inference,'full')}
       <p class="body">${esc(center.note)}</p>${teamList(center.team)}</div>
       <p>点击节点追溯上下游。「记录顺序」只表示先后，不能证明会话间直接通信。</p>`;
     if(outgoing.length>traceLimit)root.innerHTML+=button('moreTrace','更多下游','link');
@@ -319,6 +351,7 @@ function fillTrace(t){
       rows.slice(0,traceLimit).map(e=>`<div class="receipt">
         <div class="between"><strong>${esc(e.role)} · ${labels[e.action]}</strong>${show(e)}</div>
         <small>${time(e.at)}　${esc(e.agent)} · ${esc(e.ref)}</small>
+        ${inference(e.inference,'summary')}
         ${e.artifact?'<p class="version">'+(t.delivery&&e.delivery===t.delivery&&e.artifact===t.artifact?'本版':'历史')+' · #'+e.delivery+' · '+esc(e.artifact)+'</p>':''}
         <p class="body">${esc(e.review_detail||e.note)}</p>${teamList(e.team)}</div>`).join('')+
       (rows.length>traceLimit?button('moreTrace','显示更多','link'):'')+(rows.length?'':'<p class="more">暂无复核证据</p>');
@@ -449,16 +482,19 @@ async function sync(focus,seq){
     if(!tasks.some(t=>t.id===selected))selected=null;
     if(!selected&&!compact()&&tasks.length)selected=tasks[0].id;
     if(!sameList||selected!==current?.id||focus)updateSelection();
-    if(!selected){current=null;welcome();if($('traceBody'))fillTrace(null);return}
+    if(!selected){current=null;welcome();fillTrace(null);fillSessions(null);return}
     const t=await api('tasks/'+selected);
     if(req!==requestSeq)return;
     if(t.id!==selected)return;
     const different=current?.id!==t.id;
     if(different)visibleEvents=30;
     if(different||!sameList||current.rev!==t.rev||!sameResume(current,t)){
-      const keep=[...document.querySelectorAll('details[open]')].filter(x=>x.closest('.record')).map(x=>x.closest('.record').id);
-      current=t;draw(t);fillTrace(t);
-      if(!different)for(const id of keep){const node=$(id)?.querySelector('details');if(node)node.open=true}
+      const keep=[...document.querySelectorAll('.record details[open]')].map(x=>{
+        const row=x.closest('.record');
+        return [row.id,[...row.querySelectorAll('details')].indexOf(x)];
+      });
+      current=t;draw(t);fillTrace(t);fillSessions(t);
+      if(!different)for(const [id,i] of keep){const node=$(id)?.querySelectorAll('details')[i];if(node)node.open=true}
     }
     if(different){
       $('content').scrollTop=0;
@@ -614,6 +650,7 @@ function help(){
     <h3>分工与验收</h3><p>经纬记录前置关系，闻溪协调模块分歧，合川验证合并副本。开启严格验收后，明澈先设计验收用例，观澜在交付前互测，再由独立会话复核。手动补充职责只影响记录显示。</p>
     <h3>协作成效</h3><p>查看本机共享队列、本项目首次通过率、各分工的方法对照与回退。队列按优先级放行，同级先到先用，等待越久越优先。</p>
     <h3>如何自动分工</h3><p>根据任务名称、验收条件和前置依赖判断。规划发现更多依赖时会增加复核。</p>${levels.map((name,i)=>`<p><strong>${name}</strong>　${levelHints[i]}。</p>`).join('')}
+    <h3>模型与推理强度</h3><p>「当前分工」显示预估配置。展开交接记录中的模型请求，可核对调整原因、客户端回报和本次用量。未回报的配置只能确认请求值。</p>
     <h3>交接与复核</h3><p>点任务右上角「复制交接」，把指令发给负责的会话。通过 MCP 提交的进度会实时显示。高影响或累计退回两次会触发独立监督。</p>
     <h3>本机连接</h3><p>控制台链接含临时凭据，请勿转发。这里显示的是本项目登记的证据和会话 ID。新建任务不会自动启动模型。关闭页面后后台继续运行。</p>`);
 }
@@ -702,7 +739,7 @@ function canRun(t){
   return (t?.state==='ready'||(t?.state==='review'&&t.resumable===true))&&!t.high&&!t.waiting_for?.length&&
     !Object.keys(t.children||{}).length&&!tasks.some(x=>x.parent===t.id);
 }
-const dshBudgetHint='DSH 暂无完整的 Token 用量记录。请留空 Token 阈值，改用调用上限。';
+const dshBudgetHint='DSH 仅在用量回报完整时显示 Token。请留空 Token 阈值，改用调用上限。';
 const inheritedBudgetHint='断点沿用原 Token 阈值。请改用支持计量的执行器和复核方。';
 const usesDSH=opts=>opts.agent==='dsh'||opts.reviewer==='dsh';
 function shellQuote(text){
@@ -763,10 +800,11 @@ function runDialog(chosen=''){
     ${t.resumable?`<label class="checkbox"><input type="checkbox" name="resume" ${t.state==='review'?'checked disabled':''}>从中断处继续</label>
     <p>续作沿用原模式和验收要求，已用额度继续累计。${t.resume_tokens!=null?'原 Token 阈值为 '+esc(t.resume_tokens)+'，续作需全程使用支持计量的执行器。':''}${t.resume_mode==='write'?'生成补丁需重新填写原验证命令。':''}</p>`:''}
     <div class="row">
-      <label class="grow">执行 Agent<select name="agent" required autocomplete="off">${agentOptions}</select></label>
+      <label class="grow">执行 Agent<select name="agent" required autocomplete="off" aria-describedby="modelHint">${agentOptions}</select></label>
       <label class="grow">运行方式<select name="mode"><option value="read">只读分析</option>
       ${t.level?'<option value="write">生成候选补丁</option>':''}</select></label>
     </div>
+    <p id="modelHint" class="autoRoute" role="status" hidden></p>
     <label id="verifyLabel" hidden>本机验证命令<input name="verify" autocomplete="off" maxlength="512" placeholder="例如 python3 -m unittest"></label>
     <p id="verifyHint" hidden>补丁须经独立复核。验证以本机权限运行候选代码，失败日志末尾可能发给模型。只用可信命令，不含凭据、管道或重定向。</p>
     <label>运行入口<select name="entry">${entryPath?'<option value="installed">当前后台 · 任意目录</option>':''}<option value="bundle">单文件包所在目录</option><option value="source">万籁有声源码根目录</option></select></label>
@@ -823,6 +861,10 @@ function runDialog(chosen=''){
     if(form.elements.executor)form.elements.executor.disabled=!external;
     if(form.elements.reviewer)form.elements.reviewer.disabled=!agent.value;
     const opts=Object.fromEntries(new FormData(form));
+    const hint=!agent.value?'':agent.value==='external'?'自定义程序自行决定模型和推理强度。':
+      '在所选 Agent 支持的范围内，按角色、任务复杂度、返工情况和预算自动调整模型与推理强度。';
+    $('modelHint').hidden=!hint;
+    if($('modelHint').textContent!==hint)$('modelHint').textContent=hint;
     const unmetered=usesDSH(opts),inherited=continuing&&t.resume_tokens!=null;
     const inheritedReserve=continuing&&t.resume_reserve;
     $('budgetHint').textContent=unmetered?(inherited?inheritedBudgetHint:dshBudgetHint):

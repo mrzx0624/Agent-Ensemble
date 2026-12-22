@@ -438,7 +438,7 @@ class Board:
             return dict(id=task_id, count=len(family), archived=not restore)
 
     def invoke(self, name, args, *, recover=False, contributor=False, independent=False, follow_notes=False,
-               review_detail=None, team=None, cross=None, planned_level=None):
+               review_detail=None, team=None, cross=None, planned_level=None, inference=None):
         a = validate(name, args)
         action = name.removeprefix(TOOL_PREFIX)
         require(not recover or a.get("action") == "release", "恢复操作只接受 release")
@@ -504,6 +504,10 @@ class Board:
                     if control_rev(t) <= a["rev"] <= len(t["events"]):
                         a["rev"] = len(t["events"])
                 change(t, a, db, recover, contributor=contributor, independent=independent)
+                if inference is not None:
+                    require(follow_notes and a["action"] in ("note", "approve", "reject", "flag"),
+                            "仅内部执行会话可以登记模型记录")
+                    t["events"][-1]["inference"] = inference
                 if planned_level is not None and planned_level > t["level"]:
                     require(follow_notes and t["state"] == "active" and a["action"] == "note"
                             and 0 < t["level"] < planned_level <= 3, "不能更改只读范围或撤销复核")
@@ -544,6 +548,8 @@ class Board:
         rows, ids = [], {}
         for t, e in ordered:
             item = {key: e[key] for key in ("agent", "ref", "parent", "role", "note")}
+            if "inference" in e:
+                item["inference"] = e["inference"]
             if e["parent"]:
                 item["parent"] = ids[t["id"], e["parent"]]
                 if "sources" in e:

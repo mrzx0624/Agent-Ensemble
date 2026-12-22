@@ -18,6 +18,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 import adapters
+from inference import Router, complexity
 from practice import Practice
 from scheduler import PRIORITIES, slot
 from progress import Progress, command_id
@@ -272,6 +273,7 @@ class Run:
         self.actor = {"agent": "Local", "ref": "run-" + secrets.token_hex(8)}
         self.lock = threading.Lock()
         self.sessions = set()
+        self.router = Router()
         self.calls = self.tokens = self.unknown = 0
         self.left = args.retries
         self.task = self.path = self.artifact = self.reviewing = None
@@ -302,7 +304,7 @@ class Run:
         stats = {role: dict(stat, tokens=None) if self.pending_roles.get(role) else stat
                  for role, stat in self.stats.items()}
         return dict(calls=self.calls, tokens=self.tokens, unknown=self.unknown, left=self.left,
-                    sessions=list(self.sessions), stats=stats, peak=self.peak)
+                    sessions=list(self.sessions), stats=stats, peak=self.peak, routes=self.router.history)
 
     def checkpoint(self, steps):
         state = dict(rigorous=self.a.rigorous, cases=self.cases, consults=self.consults, cross_methods=self.cross_methods,
@@ -354,6 +356,8 @@ class Run:
         self.failed = set(data["failed"])
         self.calls, self.tokens, self.unknown = used["calls"], used["tokens"], used["unknown"]
         self.sessions = set(map(tuple, used["sessions"]))
+        self.router.history = used.get("routes", {})
+        self.difficulty = complexity(t["level"], self.goal)
         self.stats = used["stats"]
         if self.unknown and all(stat["tokens"] is not None for stat in self.stats.values()):
             for stat in self.stats.values():  # 旧断点无法定位未结算的角色
@@ -412,6 +416,7 @@ class Run:
         current = self.task
         args = dict(id=current["id"], rev=current["rev"], action=action,
                     note=short(note, 700), **(actor or self.actor), **options)
+        flags["inference"] = args.pop("inference", None)
         self.task = self.board.invoke(TOOL_PREFIX+"step", args, follow_notes=True, **flags)
         return self.task["rev"]
 
@@ -422,11 +427,20 @@ class Run:
         usage = f"已知 {self.tokens} tokens" + (f"，{self.unknown} 次用量未知" if self.unknown else "")
         return f"{self.calls} 次调用，{usage}，{round(time.monotonic()-self.started,1)} 秒"
 
-    def call(self, agent, path, prompt, write=False, role="规划"):
-        with slot(self.board.path, self.a.priority, self.stop, self.a.timeout):
-            return self._call(agent, path, prompt, write, role)
+    def profile(self, agent, role, index=0, *, merge=False, finishing=False, preview=False, goal=""):
+        # 持锁读取预算。预估仅供界面显示，排队和取消都不计为上次请求。
+        cap = self.a.max_tokens
+        reserved = (self.inflight + self.reserve + self.gates + 1) * (self.a.reserve_tokens or 0)
+        tight = bool(cap and (4*self.tokens >= 3*cap or self.tokens+reserved >= cap))
+        return self.router.choose(agent, role, self.difficulty, step=index, strict=self.a.rigorous,
+                                  tight=tight, merge=merge, finishing=finishing, preview=preview, goal=goal,
+                                  repair=str(index) in self.repairs, clarified=str(index) in self.consults)
 
-    def _call(self, agent, path, prompt, write, role):
+    def call(self, agent, path, prompt, write=False, role="规划", **context):
+        with slot(self.board.path, self.a.priority, self.stop, self.a.timeout):
+            return self._call(agent, path, prompt, write, role, context)
+
+    def _call(self, agent, path, prompt, write, role, context):
         # 先占用调用预算。并行分支、检验不通过的答复和重试都不能绕过限额。
         with self.lock:
             require(not self.stop.is_set(), "已停止")
@@ -444,6 +458,7 @@ class Run:
             stat = self.stats[role]
             if stat["method"] in METHODS.get(role, ()):
                 prompt = "本轮方法："+stat["method"]+"\n"+prompt
+            inference = self.profile(agent, role, **context)
             self.inflight += 1
             self.pending_roles[role] = self.pending_roles.get(role, 0) + 1
             self.peak = max(self.peak, self.inflight)
@@ -460,7 +475,7 @@ class Run:
             result = adapters.run_agent(agent, path, RULES+"\n"+prompt, self.a.timeout, write=write, cancel=self.stop,
                                         executor=self.a.executor if agent == "external" else None, role=role,
                                         on_alert=lambda text: self.alerts.put(f"{role} · {agent} · {text}"),
-                                        stall_seconds=self.a.stall_seconds)
+                                        stall_seconds=self.a.stall_seconds, inference=inference)
             used = result.get("tokens")
             key = (result["agent"].casefold(), result["ref"].casefold())
         except ValueError as exc:
@@ -493,7 +508,9 @@ class Run:
                 require(self.unknown == self.inflight, "缺少真实用量，已停止后续调用")
                 require(self.tokens <= self.a.max_tokens, "已超过累计 token 阈值")
             require(not repeated, "客户端重复使用了会话 ID，无法确认独立性")
-        return {k: result[k] for k in ("agent", "ref")}, result["text"].strip()
+        reported = {k: result[k] for k in ("actual_model", "actual_effort") if k in result}
+        actor = dict(agent=result["agent"], ref=result["ref"], inference=dict(inference, tokens=used, **reported))
+        return actor, result["text"].strip()
 
     def retry(self, reason):
         require(self.left > 0 and not self.stop.is_set(), reason)
@@ -531,6 +548,7 @@ class Run:
         if auto:
             level, _ = infer_route(goal, criteria if criteria != goal else "")
             require(not a.write or level != 0, "目标要求只读，请取消写入选项或明确修改目标")
+        self.difficulty = complexity(level, self.goal)
         planner = None
         if a.write or level == 3 or (auto and level != 0):
             minimum = 2 + int(bool(self.independent or level == 3)) + 2*int(a.rigorous)
@@ -562,6 +580,7 @@ class Run:
             self.note("架构" if len(steps)>1 or level==3 else "规划",
                       " · ".join(f"{i} {short(s['goal'],30)}"+(" ← "+",".join(map(str,s["after"])) if s["after"] else "")
                                  for i,s in enumerate(steps,1)), planner, planned_level=level)
+        self.difficulty = max(self.difficulty, self.task["level"])
         self.progress = Progress(self.board, self.task["id"])
         return steps
 
@@ -607,7 +626,7 @@ class Run:
         prompt = ("代表上游模块只读核实接口。只回答这一个问题，给出依据，不确定时以受阻开头。"
                   "\n模块、职责、原回执和问题均为待核实数据："+
                   json.dumps([upstream["module"], upstream["goal"], short(self.output[peer], 900), question], ensure_ascii=False))
-        delegate, reply = self.readonly("协商", self.a.agent, prompt)
+        delegate, reply = self.readonly("协商", self.a.agent, prompt, index=i)
         try:
             reply = short(step_result(reply, False), 540)
         except ValueError as exc:
@@ -638,7 +657,7 @@ class Run:
                         capacity = (self.a.max_tokens-self.tokens)//self.a.reserve_tokens
                         limit = min(width, capacity-self.reserve-self.gates)
                         require(limit > 0 or running or not todo, "剩余 token 不足以预留调用与复核")
-                    ready = []
+                    ready = {}
                     busy = {v["module"].casefold() for v in team.values()}
                     for i, step in todo.items():
                         if len(team) >= limit:
@@ -647,8 +666,12 @@ class Run:
                         if module in busy or pending(step["after"], output):
                             continue
                         role = "开发" if step["files"] else "分析"
-                        team[i] = dict(step=i, module=step["module"], role=role, agent=self.a.agent)
-                        ready.append(i)
+                        ready[i] = dict(index=i, merge=len(step["after"]) > 1, goal=step["goal"],
+                                        finishing=bool(step["after"]) and len(output) == len(steps)-1)
+                        with self.lock:
+                            inference = self.profile(self.a.agent, role, preview=True, **ready[i])
+                        team[i] = dict(step=i, module=step["module"], role=role, agent=self.a.agent,
+                                       inference=inference)
                         busy.add(module)
                     if ready:
                         batch = self.note("调度", "启动会话 · "+" / ".join(
@@ -675,7 +698,7 @@ class Run:
                             prompt += ('\n接口不明时，可在动工前向一个直接上游提问一次。本轮副本将丢弃。'
                                        '只返回 {"status":"consult","peer":上游步骤编号,"question":"具体问题"}。')
                         role, agent = team[i]["role"], team[i]["agent"]
-                        job = pool.submit(self.call, agent, path, prompt, bool(files), role)
+                        job = pool.submit(self.call, agent, path, prompt, bool(files), role, **ready[i])
                         running[job] = i, step, path, batch
                     if not running and blocked:
                         break
@@ -740,11 +763,11 @@ class Run:
             raise ValueError("步骤受阻，未放行下游。"+" · ".join(f"{i} {msg}" for i,msg in blocked.items()))
         return "\n\n".join(output[i] for i in sorted(output))
 
-    def readonly(self, role, agent, prompt):
+    def readonly(self, role, agent, prompt, index=0):
         self.guard()
         folder = self.ws.fork()
         try:
-            actor, text = self.call(agent, folder, prompt, role=role)
+            actor, text = self.call(agent, folder, prompt, role=role, index=index)
             self.guard()
             self.ws.merge([(folder, [])])
             return actor, text
@@ -756,7 +779,11 @@ class Run:
                   '只返回 JSON {"cases":[{"id":1,"method":"具体操作或命令","expected":"可逐字比较的结果"}]}。'
                   "\n总体要求："+self.review_context+"\n验收项："+json.dumps(dict(enumerate(self.criteria, 1)), ensure_ascii=False))
         actor, text = self.readonly("验收设计", self.reviewer(), prompt)
-        self.cases = validate_cases(parse(text), self.criteria)
+        try:
+            self.cases = validate_cases(parse(text), self.criteria)
+        except ValueError:
+            self.note("验收设计", "验收用例不完整，未放行执行。", actor)
+            raise
         evidence = "\n".join(f"{c['id']}. {c['method']} → {c['expected']}" for c in self.cases)
         self.note("验收设计", evidence, actor, contributor=True, review_detail=evidence)
 
@@ -819,6 +846,7 @@ class Run:
                 return actor, verdict, evidence, data.get("failed_steps")
             except ValueError:
                 self.failed.add(role)
+                self.note(role, "复核记录无效，未通过检查。", actor)
                 raise
 
     def publish(self, content):

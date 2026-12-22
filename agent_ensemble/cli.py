@@ -35,7 +35,7 @@ def pack(target, *, mcp_only=False):
     assets = [SKILL, "LICENSE"]
     if not mcp_only:
         modules += ["stdio_mcp.py", "adapters.py", "service.py", "runner.py", "workspace.py", "practice.py", "scheduler.py",
-                    "benchmark.py", "updates.py", "projects.py"]
+                    "benchmark.py", "updates.py", "projects.py", "inference.py"]
         assets += [PAGE, "Agent开发工作流.md", "万籁有声.svg", "agent_ensemble/console.html", "agent_ensemble/console.js"]
     files.update((name, SOURCE/name) for name in modules)
     files.update((name, SOURCE.parent/name) for name in assets)

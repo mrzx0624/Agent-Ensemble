@@ -1406,6 +1406,14 @@ function validated(rows){
   if(!Number.isInteger(parent)||parent<0||parent>i)throw Error('第 '+(i+1)+' 条只能指向更早的交接');
   if(!originalLink(agent,ref)&&(agent==='Codex'||!/^[-A-Za-z0-9_.@+~]{1,180}$/.test(ref)))throw Error('第 '+(i+1)+' 条请填写有效的会话 ID 或 HTTPS 链接');
   const entry={role,agent,ref,title,note,parent};
+  if(x.inference&&typeof x.inference==='object'){
+   const v=x.inference,info={};
+   for(const key of ['model','effort','reason','previous','actual_model','actual_effort']){
+    if(typeof v[key]==='string')info[key]=v[key].slice(0,180);
+   }
+   info.tokens=Number.isSafeInteger(v.tokens)&&v.tokens>=0?v.tokens:null;
+   entry.inference=info;
+  }
   if(x.sources!==undefined){
    const ids=x.sources;
    if(!Array.isArray(ids)||!ids.length||ids.length>12||ids.some(n=>!Number.isInteger(n)||n<1||n>i)||
@@ -1428,6 +1436,14 @@ function showChain(t=null,who=''){
  modal.close();historyTask=t;filter=who;pageTo('chain');
 }
 const sourcesOf=x=>x.sources||(x.parent?[x.parent]:[]);
+function sessionModel(info){
+ if(!info)return '';
+ const target=[info.model,info.effort].filter(Boolean).join(' · ')||'由客户端决定';
+ const actual=[info.actual_model,info.actual_effort].filter(Boolean).join(' · ');
+ const usage=info.tokens==null?'用量未知':info.tokens.toLocaleString()+' Token';
+ const request=info.previous?info.previous+' → '+target:target;
+ return `<details class="small"><summary>请求　${esc(request)}　${usage}</summary>${esc(info.reason||'')}<br>客户端回报　${esc(actual||'未提供')}</details>`;
+}
 function drawEntry(x,i,rows){
  const no=i+1,title=esc(x.title),parent=rows[x.parent-1];
  const jump=(n,caption)=>`<button class="via" data-jump="${n}">${caption} #${pad(n)} ${esc(displayRole(rows[n-1].role))}</button>`;
@@ -1436,7 +1452,7 @@ function drawEntry(x,i,rows){
  return `<article class="entry" id="event${no}" tabindex="-1">
  <div class="meta"><span class="ordinal">#${pad(no)}</span>${roleIdentity(x.role)}<span class="level">${esc(x.agent)}</span>
  ${parent?sourcesOf(x).map(n=>jump(n,'承接')).join(''):'<span class="muted">起点</span>'}</div>
- <h3>${title}</h3><p>${esc(x.note)}</p>
+ <h3>${title}</h3>${sessionModel(x.inference)}<p>${esc(x.note)}</p>
  <div class="meta">${url?`<a class="via" href="${esc(url)}" ${url.startsWith('http')?'target="_blank" rel="noopener noreferrer"':''}>打开原会话 ↗</a>`:x.agent==='DSH'?'<a class="via" href="dsh://open">打开 DSH ↗</a>':''}
  <button class="via" data-ref="${i}" title="${esc(x.ref)}">${ic('copy')}复制${x.ref.startsWith('http')?'链接':'ID'}</button>
  <button class="via" data-brief="${i}">复制交接</button>${snapshot?'':`<button class="via" data-follow="${no}">接续</button><button class="via" data-edit="${no}">编辑</button>`}</div>
@@ -1481,6 +1497,7 @@ function register(parent,edit=0){
  $('register').onsubmit=e=>{
   e.preventDefault();const y=Object.fromEntries(new FormData(e.target));
   if(edit&&y.role===displayRole(x.role))y.role=x.role;
+  if(edit&&y.agent===x.agent&&y.ref===x.ref&&x.inference)y.inference=x.inference;
   if(y.sources){
    y.sources=y.sources.split(/[,，]/).map(Number);y.parent=y.sources[y.sources.length-1];
   }else y.parent=Number(y.parent);
