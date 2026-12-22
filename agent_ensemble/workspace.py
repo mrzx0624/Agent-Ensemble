@@ -6,6 +6,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import unicodedata
 from fnmatch import fnmatchcase
 from functools import wraps
@@ -405,6 +406,9 @@ class Workspace:
             self.head = _prepare(self.project, self.base, checkout=True)
         self._files = _scan(self.base, plain=self.plain)
         self._copies = {}
+        self._merge_lock = threading.Lock()
+        self._snapshots = {}
+        self.restartable = False
         self._patch = b""
 
     @_guard
@@ -438,7 +442,28 @@ class Workspace:
         return path
 
     @_guard
+    def restart(self, path):
+        """重新创建同一隔离目录，保留最初分配的文件范围与当时的基线。"""
+        with self._merge_lock:
+            if path not in self._copies:
+                raise ValueError("执行副本基线已失效")
+            original, _ = self._copies[path]
+            source = self.base if original is self._files else self._snapshots.get(id(original))
+            if source is None or _scan(source, plain=self.plain) != original:
+                raise ValueError("无法还原原步骤的基线")
+            shutil.rmtree(path)
+            shutil.copytree(source, path)
+
+    @_guard
     def merge(self, items):
+        with self._merge_lock:
+            self._merge(items)
+            if self._snapshots:
+                live = {id(files) for p, (files, _) in self._copies.items() if p.exists()}
+                for expired in self._snapshots.keys() - live:
+                    shutil.rmtree(self._snapshots.pop(expired))
+
+    def _merge(self, items):
         self._check_base()
         changes = {}
         keys = set()
@@ -505,6 +530,7 @@ class Workspace:
             except OSError:
                 old.rename(self.base)
                 raise
+            previous = self._files
             self._files = merged
             self._patch = patch
             # 仅保留事先声明了范围、且与本次改动没有交集的并发副本。
@@ -515,6 +541,9 @@ class Workspace:
 
             self._copies = {p: pair for p, pair in self._copies.items()
                             if p not in consumed and unaffected(pair[1])}
+            # 只有并发分支仍在用旧基线才将它移出临时目录。无需为每次调用额外复制。
+            if self.restartable and any(files is previous for files, _ in self._copies.values()):
+                self._snapshots[id(previous)] = old.rename(self.root/f"snapshot-{id(previous)}")
 
     @_guard
     def restore(self, patch, allowed):

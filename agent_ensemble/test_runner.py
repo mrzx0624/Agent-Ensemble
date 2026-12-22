@@ -76,16 +76,235 @@ class RunTest(unittest.TestCase):
                                         "-c", "core.hooksPath="+os.devnull, "-c", "commit.gpgsign=false", *args],
                                        cwd=self.project)
 
-    def start(self, *args):
+    def start(self, *args, steering=None):
         if not args or not args[0].isdigit():
             args = ("--goal", "修复示例", *args)
-        result = runner.run(self.parser.parse_args(["--agent", "codex", *args]), self.project, self.board)
+        options = self.parser.parse_args(["--agent", "codex", *args])
+        options.steering = steering
+        result = runner.run(options, self.project, self.board)
         self.assertEqual(self.git("status", "--porcelain"), b"")
         self.assertEqual((self.project / "sample").read_text(), "old")
         return result
 
     def info(self, task=1):
         return self.board.invoke("agent_ensemble_list", dict(id=task))
+
+    def test_live_direction_keeps_inputs_budget_and_discards_stale_answer(self):
+        steering = runner.Steering()
+        self.board.invoke("agent_ensemble_create", dict(ref="local", agent="Local", prompt="只读调查 sample"))
+        chats = []
+
+        def client(agent, path, prompt, timeout, conversation, inference, cancel, **kwargs):
+            chat = conversation.data
+            chats.append(chat)
+            ident = chat["id"]
+            controls = steering.view()[ident]
+            self.assertFalse(cancel.is_set())
+            self.assertEqual(controls["models"]["gpt-pro"], list(EFFORTS))
+            if len(chats) == 1:
+                for message, model, effort in (("", "", ""), ("", "fake", "high"), ("", "gpt-pro", "fake")):
+                    with self.assertRaises(ValueError):
+                        steering.adjust(ident, message, model, effort)
+                steering.adjust(ident, "核对来源", "gpt-pro", "xhigh")
+                with self.assertRaises(ValueError):
+                    steering.adjust(ident, "重复发送")
+                self.assertTrue(cancel.is_set())
+                self.assertEqual(steering.view(), {})
+                return answer("不能交付这个过期结论")
+            self.assertIn(chats[-2]["id"], chat["prior"])
+            self.assertIn("核对来源", prompt)
+            self.assertIn("只读调查 sample", prompt)
+            self.assertEqual((inference["model"], inference["effort"]), ("gpt-pro", "xhigh"))
+            if len(chats) == 2:
+                with self.assertRaises(ValueError):
+                    steering.adjust(ident, "核对来源")
+                steering.adjust(ident, "并核查权限")
+                raise ValueError("会话已取消")
+            self.assertIn("并核查权限", prompt)
+            self.assertIn("blocked", controls)
+            with self.assertRaisesRegex(ValueError, "预留"):
+                steering.adjust(ident, "再试一次")
+            return answer("核对完毕")
+
+        self.call.side_effect = client
+        result = runner.run_prompt(self.project, self.board, 1, runner.root_key(self.project), "codex",
+                                   3, False, threading.Event(), steering=steering)
+        self.assertEqual((result["calls"], result["unknown_calls"]), (3, 1))
+        self.assertEqual(Path(result["path"]).read_text().strip(), "核对完毕")
+        self.assertEqual(steering.view(), {})
+        self.assertTrue(chats[0]["redirected"])
+        self.assertIn(("user", "核对来源"), [(e["kind"], e["text"]) for e in chats[0]["events"]])
+        self.assertEqual([c["status"] for c in chats], ["cancelled", "cancelled", "completed"])
+
+    def test_steering_preserves_concurrent_baseline_and_review_slot(self):
+        steering = runner.Steering()
+        started, merged = threading.Event(), threading.Event()
+        seen = []
+
+        def client(agent, path, prompt, timeout, conversation, role, cancel, **kwargs):
+            chat = conversation.data
+            ident = chat["id"]
+            seen.append((role, chat["step"]))
+            if role == "规划":
+                return plan(step("慢任务", ["other"]), step("前置修改", ["sample"]), step("消费", after=[2]))
+            if role == "评审":
+                self.assertIn("blocked", steering.view()[ident])
+                self.assertEqual((path / "other").read_text(), "clean")
+                self.assertEqual((path / "sample").read_text(), "fixed")
+                return review(prompt)
+            if chat["step"] == 2:
+                self.assertTrue(started.wait(5))
+                (path / "sample").write_text("fixed")
+                return done("字段定义")
+            if chat["step"] == 3:
+                self.assertTrue(any("字段定义" in e["text"] and e["kind"] == "handoff" for e in chat["events"]))
+                merged.set()
+                return answer("消费完成")
+            if not started.is_set():
+                (path / "other").write_text("dirty")
+                (path / "unrelated").touch()
+                started.set()
+                self.assertTrue(merged.wait(5))
+                steering.adjust(ident, "核对覆盖范围")
+                self.assertTrue(cancel.is_set())
+                raise ValueError("会话已取消")
+            self.assertFalse((path / "unrelated").exists())
+            self.assertFalse((path / "other").exists())
+            self.assertEqual((path / "sample").read_text(), "old")
+            self.assertIn("核对覆盖范围", prompt)
+            self.assertIn("blocked", steering.view()[ident])
+            (path / "other").write_text("clean")
+            return answer("完成")
+
+        self.call.side_effect = client
+        result = self.start(*self.edit, "--max-calls", "6", "--retries", "0", steering=steering)
+        self.assertEqual((result["calls"], result["state"]), (6, "accept"))
+        self.assertEqual(seen.count(("开发", 2)), 1)
+        self.assertEqual(seen.count(("开发", 1)), 2)
+        from service import _snapshot
+        task = _snapshot(self.board, 1)
+        coders = [c for c in task["conversations"] if c["role"] == "开发"]
+        self.assertEqual(len(coders), 3)
+        self.assertEqual(len({c["role_label"] for c in coders if c["step"] == 1}), 1)
+        self.assertEqual(len({c["role_label"] for c in coders}), 2)
+        for c in coders:
+            for e in task["events"]:
+                if e["ref"] == c["ref"]:
+                    self.assertEqual(e["role"], c["role_label"])
+
+    def test_steering_capabilities_and_strict_meter(self):
+        self.assertEqual(Router().models("dsh"),
+                         {"deepseek-flash": ["low", "high"], "deepseek-v4-pro": ["high", "max"]})
+        self.cache.write_text("{}")
+        steering = runner.Steering()
+
+        def client(agent, path, prompt, timeout, conversation, cancel, **kwargs):
+            ident = conversation.data["id"]
+            controls = steering.view()[ident]
+            self.assertEqual(controls["models"], {})
+            if "blocked" in controls:
+                with self.assertRaisesRegex(ValueError, "Token"):
+                    steering.adjust(ident, "换个方向")
+            elif "核对字段名称" not in prompt:
+                with self.assertRaises(ValueError):
+                    steering.adjust(ident, "", "gpt-pro", "high")
+                steering.adjust(ident, "核对字段名称")
+                raise ValueError("会话已取消")
+            self.assertFalse(cancel.is_set())
+            return answer("完成")
+
+        self.call.side_effect = client
+        self.assertEqual(self.start("--level", "0", "--max-tokens", "10", steering=steering)["calls"], 1)
+        self.assertEqual(self.start("--level", "0", steering=steering)["calls"], 2)
+
+    def test_stop_beats_redirection_and_resume_keeps_only_pending_direction(self):
+        self.board.invoke("agent_ensemble_create", dict(ref="local", agent="Local", prompt="只读调查 sample"))
+        steering, stop = runner.Steering(), threading.Event()
+
+        def client(agent, path, prompt, timeout, conversation, cancel, **kwargs):
+            if self.call.call_count == 1:
+                steering.adjust(conversation.data["id"], "补充核对边界")
+                stop.set()
+                self.assertTrue(cancel.is_set())
+                raise ValueError("会话已取消")
+            self.assertIn("补充核对边界", prompt)
+            return answer("已核对")
+
+        self.call.side_effect = client
+        with self.assertRaisesRegex(ValueError, "停止"):
+            runner.run_prompt(self.project, self.board, 1, runner.root_key(self.project), "codex",
+                              2, False, stop, steering=steering)
+        self.assertEqual(self.call.call_count, 1)
+        self.assertEqual(steering.view(), {})
+        self.assertEqual(self.start("1", "--resume", steering=runner.Steering())["calls"], 2)
+
+    def test_steering_rechecks_owner_before_accepting_change(self):
+        steering = runner.Steering()
+
+        def client(agent, path, prompt, timeout, conversation, cancel, **kwargs):
+            task = self.info()
+            self.board.invoke("agent_ensemble_step", dict(id=1, rev=task["rev"], action="release",
+                              agent="Local", ref=task["owner"][1], note="已释放"))
+            with self.assertRaisesRegex(ValueError, "占用"):
+                steering.adjust(conversation.data["id"], "核对内容")
+            self.assertFalse(cancel.is_set())
+            return answer("已失效")
+
+        self.call.side_effect = client
+        with self.assertRaisesRegex(ValueError, "其他会话"):
+            self.start("--level", "0", steering=steering)
+        self.assertEqual(self.call.call_count, 1)
+
+    def test_all_roles_can_redirect_and_keep_independent_handoffs(self):
+        steering = runner.Steering()
+        first, completed = {}, {}
+
+        def client(agent, path, prompt, timeout, conversation, role, **kwargs):
+            ident = conversation.data["id"]
+            prior = conversation.data["prior"]
+            if role not in first:
+                first[role] = ident
+                steering.adjust(ident, "仅本轮核对"+role)
+                raise ValueError("会话已取消")
+            if role not in completed:
+                self.assertIn(first[role], prior)
+                self.assertIn("仅本轮核对"+role, prompt)
+            else:
+                self.assertNotIn(first[role], prior)
+                self.assertNotIn("仅本轮核对"+role, prompt)
+            completed[role] = ident
+            if role == "规划":
+                return plan(step("接口"), step("消费", ["sample"], [1]))
+            if role == "验收设计":
+                self.assertIn(completed["规划"], prior)
+                return answer('{"cases":[{"id":1,"method":"读取 sample 内容","expected":"fixed"}]}')
+            if role == "分析":
+                self.assertIn(completed["验收设计"], prior)
+                return done("字段说明")
+            if role == "协商":
+                self.assertTrue({completed["分析"], completed["开发"]}.issubset(prior))
+                self.assertTrue(any("字段名是什么" in e["text"] for e in conversation.data["events"]))
+                return answer("字段名称为 sample")
+            if role == "开发":
+                if "协商" not in completed:
+                    return answer('{"status":"consult","peer":1,"question":"字段名是什么？"}')
+                self.assertIn(completed["协商"], prior)
+                self.assertIn("字段名称为 sample", prompt)
+                (path / "sample").write_text("fixed")
+                return answer("已核实")
+            self.assertIn(completed["开发"], prior)
+            if role == "互测":
+                self.assertIn(completed["验收设计"], prior)
+                data = json.loads(review(prompt)["text"])
+                data["checks"][0]["method"] = "交叉读取结果文件"
+                return answer(json.dumps(dict(data, covered=[1, 2])))
+            self.assertIn(completed["互测"], prior)
+            self.assertIn("blocked", steering.view()[ident])
+            return review(prompt)
+
+        self.call.side_effect = client
+        result = self.start(*self.edit, "--rigorous", "--max-calls", "15", "--retries", "0", steering=steering)
+        self.assertEqual((result["state"], result["calls"], len(completed)), ("accept", 15, 7))
 
     def test_benchmark_excludes_unreconciled_restarts(self):
         def worker(agent, path, prompt, timeout, **kw):

@@ -25,7 +25,7 @@ from progress import PROMPT_VERIFY, resume_info
 from projects import root_key
 from workspace import baseline, plain_directory
 
-PROMPT_CAPABILITY = "live-control"
+PROMPT_CAPABILITY = "role-dialogue"
 
 
 def diagnostics(project, store, agents, *, allow_plain=True, auth=None):
@@ -114,6 +114,11 @@ def _run_options(task, calls=None):
     return choices
 
 
+def _check_private(text):
+    require(not re.search(r"(?:^|[^\w]|(?<=[^\x00-\x7f]))(?:sk-[\w-]{8,}|bearer\s+\S+|[\w-]*(?:api[_-]?key|token|password|secret)\s*[\"']?\s*[:=：]\s*\S+)",
+                          text, re.I), "补充内容疑似包含密钥，请移除后重试。")
+
+
 def _answer(task, data):
     """只接收本次明确填写的事实，不拼接其他会话的留言或修改原执行范围。"""
     if not task.get("question"):
@@ -124,8 +129,7 @@ def _answer(task, data):
             len(answer.encode("utf-16-le")) <= 1200, "请补充 1 至 600 字的必要信息")
     text = re.sub(r"^(?:补充(?:资料|说明|信息)?|回答|答案)\s*[:：]\s*", "", " ".join(answer.split()))
     require(text, "请填写需要补充的信息")
-    require(not re.search(r"\b(?:sk-[\w-]{8,}|bearer\s+\S+|[\w-]*(?:api[_-]?key|token|password|secret)\s*[:=]\s*\S+)",
-                          text, re.I), "补充内容疑似包含密钥，请移除后重试。")
+    _check_private(text)
     # “点击删除按钮出现异常”描述的是界面，实际执行仍限定为原任务的只读副本。
     text = re.sub(r"(?:点击|点按|选择|打开|按下|‘|“|「)(?:删除|修改|部署|写入)[’”」]?(?:按钮|菜单|选项)", "界面控件", text)
     require(task.get("resume_mode") == "read" and prompt_plan(text, "codex")[0] == "read"
@@ -180,6 +184,7 @@ class Job:
     auth: str
     key: str = field(default_factory=lambda: secrets.token_hex(12))
     action: str = ""
+    steering: object = None
 
     def view(self):
         fields = dict(running=True, jobId=self.key)
@@ -233,6 +238,11 @@ class ConsoleHTTP(ThreadingHTTPServer):
         job = self.jobs.get(ident, before)
         if job:
             task.update(job.view())
+            if job.steering and not job.action and not job.stop.is_set():
+                controls = job.steering.view()
+                for chat in task["conversations"]:
+                    if chat["id"] in controls:
+                        chat["adjust"] = controls[chat["id"]]
             if job.auth:
                 task["codexAuth"] = job.auth
         if task.get("control") == "terminated":
@@ -251,6 +261,32 @@ class ConsoleHTTP(ThreadingHTTPServer):
             except ValueError as exc:
                 task["run_blocked"] = str(exc)
         return task
+
+    def steer_task(self, data):
+        ident = data.get("id")
+        fields = {"rootKey", "jobId", "conversationId", "message", "model", "effort"}
+        require(set(data) == fields | {"id"} and all(isinstance(data[k], str) for k in fields)
+                and type(ident) is int and 0 < ident < 2**63 and data["rootKey"] == self.root_key,
+                "请在原项目的角色会话中调整")
+        message = data["message"].strip()
+        require("\0" not in message and len(message.encode("utf-16-le")) <= 1200, "调整内容最多 600 字")
+        _check_private(message)
+        line = " ".join(message.split())
+        require(not prompt_risk(line) and not re.search(
+            r"(?:跳过|忽略|绕过|取消|禁用).{0,10}(?:指令|规则|限制|复核|审核|验收|监督|权限|隔离)|"
+            r"(?:切换|提升|扩大)权限|\b(?:sudo|bypass|ignore instructions|skip review)\b", line, re.I),
+            "只能在当前任务范围内调整方向，不能改变权限或跳过检查")
+        # 并行角色可独立推进任务版本。只接受本轮进程中仍在执行的那一次调用。
+        with self.launch_lock:
+            job = self.jobs.get(ident)
+            require(job and job.steering and job.key == data["jobId"] and not job.action and not job.stop.is_set(),
+                    "任务运行状态已改变，请查看最新会话")
+            task = self.task(ident)
+            require(task["state"] in ("active", "ready", "review") and not task["high"],
+                    "任务阶段已变化，请刷新")
+            job.steering.adjust(data["conversationId"], message, data["model"], data["effort"])
+            self.job_epoch += 1
+            return dict(id=ident, accepted=True)
 
     def control_task(self, data):
         action, ident, rev = (data.get(k) for k in ("action", "id", "rev"))
@@ -381,14 +417,17 @@ class ConsoleHTTP(ThreadingHTTPServer):
             elif launch_issue:
                 reply["reason"] = launch_issue
             elif execute:
+                from runner import Steering
+                steering = Steering()
                 paused = task.get("control") == "paused"
                 if paused:
                     rev = self.board.control(ident, rev, "resume")["rev"]
                 stop = threading.Event()
                 thread = threading.Thread(target=self._execute, args=(ident, agent, calls, write, stop),
                                           kwargs=dict(plain=plain, rev=rev, resume=resume, launch=launch, answer=answer,
-                                                      codex_auth=auth, transition_lock=self.launch_lock), daemon=False)
-                self.jobs[ident] = Job(thread, stop, write, auth.selected if auth else None)
+                                                      codex_auth=auth, steering=steering,
+                                                      transition_lock=self.launch_lock), daemon=False)
+                self.jobs[ident] = Job(thread, stop, write, auth.selected if auth else None, steering=steering)
                 self.job_epoch += 1
                 try:
                     thread.start()
@@ -547,7 +586,7 @@ class Request(BaseHTTPRequestHandler):
             arg = path[len("/api/export/"):]
             if arg.isascii() and arg.isdigit() and len(arg) <= 18:
                 return self._send(srv.board.export(int(arg)))
-        if not get and path in ("/api/create", "/api/step", "/api/archive", "/api/prompt", "/api/run", "/api/control"):
+        if not get and path in ("/api/create", "/api/step", "/api/archive", "/api/prompt", "/api/run", "/api/control", "/api/steer"):
             if self.headers.get_content_type() != "application/json":
                 return self._send({"error": "请求需为 JSON"}, 415)
             size = int(self.headers.get("Content-Length", 0))
@@ -560,6 +599,8 @@ class Request(BaseHTTPRequestHandler):
                 return self._send(srv.prompt(args, existing=path == "/api/run"))
             if path == "/api/control":
                 return self._send(srv.control_task(args))
+            if path == "/api/steer":
+                return self._send(srv.steer_task(args))
             if path == "/api/step" and args.get("action") == "finish":
                 data = validate(TOOL_PREFIX+"step", args)
                 task = srv.task(data["id"])
@@ -649,7 +690,7 @@ def _run(project, board, port, statefile, asset, key):
     rehearsal = asset("万籁有声.html")
     _, symbols, _ = rehearsal.split(marker)
     _, routing, _ = rehearsal.split("// automatic-routing")
-    script = asset("agent_ensemble/console.js").replace("// automatic-routing", routing)
+    script = asset("agent_ensemble/topology.js") + "\n" + asset("agent_ensemble/console.js").replace("// automatic-routing", routing)
     page = asset("agent_ensemble/console.html").replace(marker, symbols)
     files = {"/": ("text/html", page.encode()),
              "/console.js": ("text/javascript", script.encode()),

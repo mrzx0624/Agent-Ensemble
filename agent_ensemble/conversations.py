@@ -64,11 +64,27 @@ def history(db, task):
                 item["status"] = "interrupted"
         result.append(item)
     result.reverse()
-    # 交接已登记时使用同一署名，否则按会话启动顺序预览。
+    # 并行步骤可能倒序完成。开发署名按首次启动的步骤分配，接续调用仍由同一角色处理。
+    # 只同步本次展示的交接署名，原始客户端、会话 ID 和证据均不改动。
     names = {(e["agent"].casefold(),e["ref"]):e["role"] for e in task["events"]}
-    visible = display_events(dict(events=[dict(row, ref=row["ref"] or row["id"]) for row in result]))
+    coding = {}
+    def display_ref(row):
+        if row["role"] == "开发" and row.get("step"):
+            return "step-"+str(row["step"])
+        return row["ref"] or row["id"]
+    visible = display_events(dict(events=[dict(row, ref=display_ref(row)) for row in result]))
     for row, display in zip(result,visible):
-        row["role_label"] = names.get((row["agent"],row["ref"]),display["role"])
+        actor = (row["agent"],row["ref"])
+        if row["role"] == "开发" and row.get("step"):
+            row["role_label"] = display["role"]
+            if row["ref"]:
+                coding[actor] = display["role"]
+        else:
+            row["role_label"] = names.get(actor,display["role"])
+    for event in task["events"]:
+        key = (event["agent"].casefold(),event["ref"])
+        if key in coding and event["role"].endswith("开发"):
+            event["role"] = coding[key]
     return result
 
 
@@ -97,14 +113,15 @@ def delivery(db_path, task):
 
 
 class Conversation:
-    def __init__(self, path, task, role, agent, goal, step, prior, inference):
+    def __init__(self, path, task, role, agent, goal, step, prior, inference, *, defer=False):
         self.path, self.task, self.home, self.index = path, task, None, None
         self.next_check = 0
         self.last_write, self.dirty = 0, True
         self.data = dict(id=secrets.token_hex(12), role=role, agent=agent, goal=_visible(goal,1500),
                          step=step or None, prior=prior, ref="", native=False, started=_now(), events=[],
                          status="starting", model=inference.get("model",""), effort=inference.get("effort",""))
-        self.flush(force=True)
+        if not defer:
+            self.flush(force=True)
 
     def flush(self, *, force=False):
         if self.home and not self.data["native"] and self.data["ref"] and (force or time.monotonic() >= self.next_check):
@@ -190,7 +207,7 @@ class Conversation:
             self.add("message",result.get("text"))
             self.data.update({k:result[k] for k in ("actual_model","actual_effort","tokens") if k in result})
         if cancelled:
-            self.add("status","本次会话已停止")
+            self.add("status","已收到调整，将重新执行这一步" if self.data.get("redirected") else "本次会话已停止")
         elif reason and not result:
             self.add("error",reason)
         self.data["status"] = "cancelled" if cancelled else "completed" if result else "failed"

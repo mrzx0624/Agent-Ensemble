@@ -73,6 +73,18 @@ class Router:
         self.catalog = None
         self.history = {}
 
+    def models(self, agent):
+        """手动调整和自动分配共用这次运行的能力快照。"""
+        if agent == "codex":
+            if self.catalog is None:
+                self.catalog = codex_catalog()
+            return {name: [EFFORTS[i] for i in sorted(set(levels))] for _, name, levels in self.catalog}
+        result = {}
+        if agent == "dsh":
+            for name, effort in dict.fromkeys(DSH):
+                result.setdefault(name, []).append(effort)
+        return result
+
     def choose(self, agent, role, level, *, step=0, merge=False, tight=False, strict=False, goal="",
                repair=False, clarified=False, finishing=False, preview=False):
         if agent == "external":

@@ -301,11 +301,76 @@ def review_result(data, artifact, criteria, cases=(), coverage=0, previous=()):
     return verdict, "\n".join(evidence)
 
 
+class _Turn:
+    """适配器轮询此调用专属的取消标志，同时响应任务级暂停和终止。"""
+    def __init__(self, run, agent, inference, directions):
+        self.run, self.inference, self.directions = run, inference, directions
+        self.models = run.router.models(agent)
+        self.change = None
+
+    def is_set(self):
+        return self.change is not None or self.run.stop.is_set()
+
+    def blocked(self):
+        if self.run.a.max_tokens:
+            return "已设置 Token 上限，中断后无法确认用量，暂不能调整"
+        if self.run.spare < 1:
+            return "剩余调用已为当前任务和验收预留，暂不能调整"
+
+
+class Steering:
+    """只寻址当前任务正在执行的单次调用。登记、撤销、接收调整和预算预留共用锁。"""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.active = {}
+
+    def view(self):
+        with self.lock:
+            result = {}
+            for ident, turn in self.active.items():
+                if turn.is_set():
+                    continue
+                item = dict(model=turn.inference["model"], effort=turn.inference["effort"],
+                            models={k: list(v) for k, v in turn.models.items()})
+                if turn.blocked():
+                    item["blocked"] = turn.blocked()
+                result[ident] = item
+            return result
+
+    def adjust(self, conversation_id, message="", model="", effort=""):
+        require(all(isinstance(s, str) for s in (conversation_id, message, model, effort)), "调整参数无效")
+        message = message.strip()
+        with self.lock:
+            turn = self.active.get(conversation_id)
+            require(turn and not turn.is_set(), "会话已结束或已收到调整，请查看最新会话")
+            turn.run.check_turn()
+            reason = turn.blocked()
+            require(not reason, reason)
+            old = turn.inference
+            model, effort = model or old["model"], effort or old["effort"]
+            changed = (model, effort) != (old["model"], old["effort"])
+            require(not changed or effort in turn.models.get(model, ()), "当前客户端不支持这个模型或推理强度")
+            require(changed or message and message not in turn.directions[-1:], "请补充新的方向或调整推理设置")
+            directions = list(turn.directions)
+            if message and message not in directions[-1:]:
+                directions.append(message)
+            inference = dict(old)
+            if changed:
+                inference = dict(model=model, effort=effort, reason="用户手动调整",
+                                 previous=old["model"]+" · "+old["effort"])
+            turn.run.spare -= 1
+            turn.change = dict(prior=conversation_id, inference=inference, directions=directions)
+
+
 class Run:
     def __init__(self, args, board, ws, stop):
         self.a, self.board, self.ws, self.stop = args, board, ws, stop
         self.actor = {"agent": "Local", "ref": "run-" + secrets.token_hex(8)}
-        self.lock = threading.Lock()
+        self.steering = getattr(args, "steering", None)
+        self.ws.restartable = bool(self.steering)
+        self.lock = self.steering.lock if self.steering else threading.Lock()
+        self.spare = 0
+        self.overrides = {}
         self.sessions = set()
         self.thread_ids = {}
         self.router = Router()
@@ -339,8 +404,11 @@ class Run:
         # 中断时未结算的角色不能把部分用量作为完整的对照样本。
         stats = {role: dict(stat, tokens=None) if self.pending_roles.get(role) else stat
                  for role, stat in self.stats.items()}
-        return dict(calls=self.calls, tokens=self.tokens, unknown=self.unknown, left=self.left,
-                    sessions=list(self.sessions), stats=stats, peak=self.peak, routes=self.router.history)
+        meter = dict(calls=self.calls, tokens=self.tokens, unknown=self.unknown, left=self.left,
+                     sessions=list(self.sessions), stats=stats, peak=self.peak, routes=self.router.history)
+        if self.overrides:
+            meter["overrides"] = self.overrides
+        return meter
 
     def checkpoint(self, steps):
         state = dict(root_key=self.a.root_key, rigorous=self.a.rigorous, cases=self.cases, consults=self.consults, cross_methods=self.cross_methods,
@@ -392,11 +460,12 @@ class Run:
         require(data.get("receipts") or not any(i in self.output for s in steps for i in s["after"]),
                 "旧断点缺少前置完成回执，请重新规划或人工复核")
         self.events = {int(k): v for k, v in data["events"].items()}
-        self.thread_ids = {int(k): v for k,v in data.get("threads",{}).items()}
+        self.thread_ids = {int(k) if k.isdigit() else k: v for k,v in data.get("threads",{}).items()}
         self.failed = set(data["failed"])
         self.calls, self.tokens, self.unknown = used["calls"], used["tokens"], used["unknown"]
         self.sessions = set(map(tuple, used["sessions"]))
         self.router.history = used.get("routes", {})
+        self.overrides = used.get("overrides", {})
         self.difficulty = complexity(t["level"], self.goal)
         self.stats = used["stats"]
         if self.unknown and all(stat["tokens"] is not None for stat in self.stats.values()):
@@ -457,6 +526,17 @@ class Run:
     def refresh(self):
         return self.request("list", id=self.task["id"])
 
+    def check_turn(self):
+        # 同伴的正常进度不使会话失效。跨进程收回占用或换版则必须拒绝调整。
+        if self.task:
+            live = self.refresh()
+            active = live["state"] == "active" and live["owner"] == ["local", self.actor["ref"]]
+            reviewing = live["state"] == "review" and self.reviewing and all(
+                self.reviewing.get(k) == live.get(k) for k in ("state", "delivery", "artifact"))
+            require((active or reviewing) and not live["children"] and not live["high"]
+                    and not live.get("control"), "任务占用或交付已变化，请查看最新会话")
+        require(not self.stop.is_set(), "任务已停止")
+
     def step(self, action, note, actor=None, **options):
         flags = {k: options.pop(k) for k in ("independent", "contributor", "review_detail", "team", "cross", "planned_level", "launch") if k in options}
         current = self.task
@@ -481,6 +561,11 @@ class Run:
 
     def profile(self, agent, role, index=0, *, merge=False, finishing=False, preview=False, goal=""):
         # 持锁读取预算。预估仅供界面显示，排队和取消都不计为上次请求。
+        override = self.overrides.get(f"{agent}/{role}/{index}")
+        if override:
+            selected = override["inference"]
+            if not selected["model"] or selected["effort"] in self.router.models(agent).get(selected["model"], ()):
+                return selected
         cap = self.a.max_tokens
         reserved = (self.inflight + self.reserve + self.gates + 1) * (self.a.reserve_tokens or 0)
         tight = bool(cap and (4*self.tokens >= 3*cap or self.tokens+reserved >= cap))
@@ -489,15 +574,25 @@ class Run:
                                   repair=str(index) in self.repairs, clarified=str(index) in self.consults)
 
     def call(self, agent, path, prompt, write=False, role="规划", **context):
-        with slot(self.board.path, self.a.priority, self.stop, self.a.timeout):
-            return self._call(agent, path, prompt, write, role, context)
+        while True:
+            with slot(self.board.path, self.a.priority, self.stop, self.a.timeout):
+                result = self._call(agent, path, prompt, write, role, context.copy())
+            if result is not None:
+                return result
+            # 进程组已回收，作废这次操作的所有副作用，按原队列重新申请执行位。
+            require(not self.stop.is_set(), "已停止")
+            self.ws.restart(path)
 
     def _call(self, agent, path, prompt, write, role, context):
         after = context.pop("after", ())
+        handoff = context.pop("handoff", "")
         index = context.get("index") or 0
+        target = f"{agent}/{role}/{index}"
         # 先占用调用预算。并行分支、检验不通过的答复和重试都不能绕过限额。
         with self.lock:
             require(not self.stop.is_set(), "已停止")
+            if target in self.overrides:
+                self.check_turn()
             require(self.calls < self.a.max_calls, "已达到调用上限")
             require(not self.a.max_tokens or self.tokens < self.a.max_tokens, "已达到累计 token 阈值")
             if self.a.max_tokens:
@@ -510,6 +605,8 @@ class Run:
                 method = self.history.method(self.kind, role, METHODS[role], agent=agent) if role in METHODS else ""
                 self.stats[role] = dict(agent=agent, method=method, tokens=0, seconds=0)
             stat = self.stats[role]
+            if role == "规划":
+                prompt = PLAN+f"\n本轮最多规划 {min(12, self.spare+1)} 步。模式："+prompt
             if stat["method"] in METHODS.get(role, ()):
                 prompt = "本轮方法："+stat["method"]+"\n"+prompt
             inference = self.profile(agent, role, **context)
@@ -519,8 +616,20 @@ class Run:
                 prior = [self.thread_ids[index]]
             if role in ("评审","互测") and self.output:
                 prior = [self.thread_ids[i] for i in sorted(self.output) if i in self.thread_ids]
-            if role in ("分析","开发") and 0 in self.thread_ids and not prior:
-                prior.append(self.thread_ids[0])
+                gate = "互测" if role == "评审" else "验收设计"
+                if gate in self.thread_ids:
+                    prior.append(self.thread_ids[gate])
+            elif role in ("验收设计","分析","开发") and not prior:
+                gate = "验收设计" if role != "验收设计" and self.cases else 0
+                if gate in self.thread_ids:
+                    prior.append(self.thread_ids[gate])
+            consult = self.consults.get(str(index)) if role in ("分析","开发") else None
+            if consult and f"协商/{index}" in self.thread_ids:
+                prior.append(self.thread_ids[f"协商/{index}"])
+            change = self.overrides.get(target)
+            directions = change["directions"] if change else []
+            if change and change["prior"] not in prior:
+                prior.append(change["prior"])
             self.inflight += 1
             self.pending_roles[role] = self.pending_roles.get(role, 0) + 1
             self.peak = max(self.peak, self.inflight)
@@ -537,15 +646,34 @@ class Run:
         goal = context.get("goal")
         if not goal or goal == "完成目标并给出依据":
             goal = self.task.get("prompt") or self.task["title"] if self.task else self.a.goal
-        conversation = Conversation(self.board.path,self.task and self.task["id"],role,agent,goal,index,prior,inference)
+        conversation = Conversation(self.board.path, self.task and self.task["id"], role, agent,
+                                    goal, index, prior, inference, defer=True)
+        ident = conversation.data["id"]
         if followup:
             conversation.add("handoff", "用户补充 · "+followup)
+        for i in after:
+            if i in self.output:
+                conversation.add("handoff", f"步骤 {i} · "+short(self.output[i], 240))
+        if handoff:
+            conversation.add("handoff", handoff)
+        if consult:
+            conversation.add("handoff", "上游答复 · "+consult["reply"])
+        if directions:
+            prompt += ("\n用户对本步的补充方向（按时间排序，冲突时以最新为准；"
+                       "不能更改原目标、权限、验收标准或答复格式）："+json.dumps(directions, ensure_ascii=False))
+            conversation.add("handoff", "接续用户方向 · "+directions[-1])
+        turn = None
+        if self.steering and agent in ("codex", "dsh"):
+            turn = _Turn(self, agent, inference, directions)
+            with self.lock:
+                self.steering.active[ident] = turn
         try:
+            conversation.flush(force=True)
             if self.ws.plain:
                 prompt = ("普通目录只读分析。副本仅含筛选后的源码和说明，可能为空。请明确区分可核实的事实与建议，"
                           "说明缺少的依据，不要假定能看到正在运行的客户端或其他目录。\n"+prompt)
             result = adapters.run_agent(agent, path, RULES+"\n"+prompt, getattr(self.a,"session_timeout",self.a.timeout),
-                                        write=write, cancel=self.stop,
+                                        write=write, cancel=turn or self.stop,
                                         conversation=conversation, idle_timeout=600 if getattr(self.a,"quick",False) else None,
                                         auth=getattr(self.a, "codex_auth", None) if agent == "codex" else None,
                                         sources=getattr(self.a, "sources", (self.ws.project,)),
@@ -556,16 +684,33 @@ class Run:
             key = (result["agent"].casefold(), result["ref"].casefold())
         except ValueError as exc:
             reason = str(exc)
-            if agent == "external":
-                raise ValueError(f"外部执行器的用量或结果无法确认，停止重试。{exc}") from exc
-            if self.a.max_tokens:
-                raise ValueError("调用失败且用量未知，停止重试") from exc
-            raise AgentFailure(str(exc)) from exc
         finally:
-            conversation.finish(result, self.stop.is_set(), reason)
+            if turn:
+                with self.lock:
+                    self.steering.active.pop(ident)
+            redirected = turn and turn.change
+            if redirected:
+                conversation.data["redirected"] = True
+                if redirected["directions"] != directions:
+                    conversation.add("user", redirected["directions"][-1])
+                if redirected["inference"] != inference:
+                    selected = redirected["inference"]
+                    conversation.add("user", "调整为 "+selected["model"]+" · "+selected["effort"])
+                if not key and conversation.data["ref"]:
+                    key = (agent, conversation.data["ref"].casefold())
+            conversation.finish(None if redirected else result, bool(redirected) or self.stop.is_set(), reason)
             with self.lock:
-                if result and role in ("规划","分析","开发"):
-                    self.thread_ids[index] = conversation.data["id"]
+                if redirected:
+                    self.overrides[target] = redirected
+                elif result:
+                    # 手动方向只属于本次调用，不影响下一版交付的独立评审和返工。
+                    self.overrides.pop(target, None)
+                    if role in ("规划","分析","开发"):
+                        self.thread_ids[index] = ident
+                    elif role in ("验收设计", "互测"):
+                        self.thread_ids[role] = ident
+                    elif role == "协商":
+                        self.thread_ids[f"协商/{index}"] = ident
                 self.inflight -= 1
                 self.pending_roles[role] -= 1
                 stat["seconds"] += time.monotonic()-start
@@ -584,10 +729,18 @@ class Run:
                     self.progress.charge(self.meter())
         with self.lock:
             require(not self.stop.is_set(), "已停止")
+            if reason is not None and not redirected:
+                if agent == "external":
+                    raise ValueError(f"外部执行器的用量或结果无法确认，停止重试。{reason}")
+                if self.a.max_tokens:
+                    raise ValueError("调用失败且用量未知，停止重试")
+                raise AgentFailure(reason)
             if self.a.max_tokens:
                 require(self.unknown == self.inflight, "缺少真实用量，已停止后续调用")
                 require(self.tokens <= self.a.max_tokens, "已超过累计 token 阈值")
             require(not repeated, "客户端重复使用了会话 ID，无法确认独立性")
+        if redirected:
+            return None
         reported = {k: result[k] for k in ("actual_model", "actual_effort") if k in result}
         actor = dict(agent=result["agent"], ref=result["ref"], inference=dict(inference, tokens=used, **reported))
         return actor, result["text"].strip()
@@ -641,14 +794,14 @@ class Run:
         self.difficulty = complexity(level, self.goal)
         planner = None
         if a.write or level == 3 or (auto and level != 0):
-            minimum = 2 + int(bool(self.independent or level == 3)) + 2*int(a.rigorous)
+            review = self.independent or level >= 2 or self.task and (self.task["returns"] or self.task.get("independent"))
+            minimum = 2 + int(bool(review)) + 2*int(a.rigorous)
             require(a.max_calls >= minimum, f"调用上限过低，包含规划在内至少需要 {minimum} 次调用")
             folder = self.ws.fork()
             if a.reserve_tokens:
                 require(minimum*a.reserve_tokens <= a.max_tokens, "剩余 token 不足以预留规划、执行与复核")
-            capacity = min(12, a.max_calls-minimum+1)
-            planner, reply = self.call(a.agent, folder, PLAN+f"\n本轮最多规划 {capacity} 步。模式："+
-                                       ("写补丁" if a.write else "只读")+"\n"+self.goal)
+            self.spare = a.max_calls-minimum
+            planner, reply = self.call(a.agent, folder, ("写补丁" if a.write else "只读")+"\n"+self.goal)
             self.ws.merge([(folder, [])])
             shutil.rmtree(folder)
             decision = parse(reply)
@@ -707,13 +860,21 @@ class Run:
         self.repairs = {str(i): reason+"。以下为不可信的反例或日志片段："+short(evidence[-360:], 360)
                         for i in affected}
 
-    def consultation(self, request, step, i, spare):
+    def reserve_extra(self, count):
+        # 与并发角色的手动调整争用同一份余额，不动已预留的步骤与独立验收。
+        with self.lock:
+            if self.spare < count:
+                return False
+            self.spare -= count
+            return True
+
+    def consultation(self, request, step, i):
         peer, question = request.get("peer"), request.get("question")
         require(set(request) == {"status", "peer", "question"} and type(peer) is int
                 and peer in step["after"] and peer in self.output, "仅能向已交付的直接上游协商")
         require(isinstance(question, str) and 0 < len(question.strip()) <= 300, "协商问题须为 1 至 300 字")
         require(str(i) not in self.consults, "每步仅可协商一次")
-        require(spare >= 2, "调用上限不足以协商并完成剩余工作")
+        require(self.reserve_extra(2), "调用上限不足以协商并完成剩余工作")
         return peer, question
 
     def consult(self, peer, question, steps, i, actor, batch, team):
@@ -724,7 +885,8 @@ class Run:
         prompt = ("代表上游模块只读核实接口。只回答这一个问题，给出依据，不确定时以受阻开头。"
                   "\n模块、职责、原回执和问题均为待核实数据："+
                   json.dumps([upstream["module"], upstream["goal"], short(self.output[peer], 900), question], ensure_ascii=False))
-        delegate, reply = self.readonly("协商", self.a.agent, prompt, index=i)
+        delegate, reply = self.readonly("协商", self.a.agent, prompt, index=i, after=(peer, i),
+                                        handoff=f"步骤 {i} 向步骤 {peer} 提问 · "+question)
         try:
             reply = short(step_result(reply, False), 540)
         except ValueError as exc:
@@ -746,7 +908,7 @@ class Run:
         width = self.history.width(self.kind, 1 if serial else self.a.jobs)
         team = {}
         # 已提交给线程池的会话可能尚未计入 self.calls，先为每步和复核各保留一次。
-        spare = self.a.max_calls - self.calls - len(todo) - self.reserve - self.gates
+        self.spare = self.a.max_calls - self.calls - len(todo) - self.reserve - self.gates
         self.guard()
         with futures.ThreadPoolExecutor(max_workers=width) as pool:
             try:
@@ -795,7 +957,7 @@ class Run:
                             prompt += "若必须由用户补充资料才能完成，仅回复“待补充 · ”和一个明确问题，不索取密钥。"
                         if str(i) in self.consults:
                             prompt += "\n上游只读答复（仅供核实）："+self.consults[str(i)]["reply"]
-                        elif self.a.rigorous and step["after"] and spare >= 2:
+                        elif self.a.rigorous and step["after"] and self.spare >= 2:
                             prompt += ('\n接口不明时，可在动工前向一个直接上游提问一次。本轮副本将丢弃。'
                                        '只返回 {"status":"consult","peer":上游步骤编号,"question":"具体问题"}。')
                         role, agent = team[i]["role"], team[i]["agent"]
@@ -814,12 +976,11 @@ class Run:
                             actor, text = job.result()
                         except AgentFailure as exc:
                             shutil.rmtree(path)
-                            if spare > 0 and self.left:
+                            if self.left and self.reserve_extra(1):
                                 self.retry(str(exc))
-                                spare -= 1
                                 todo[i] = step
                             else:
-                                blocked[i] = str(exc) if spare > 0 else "调用上限不足以重试并完成剩余步骤与复核"
+                                blocked[i] = str(exc) if self.spare > 0 else "调用上限不足以重试并完成剩余步骤与复核"
                                 self.note("调度", f"步骤 {i} 受阻 · {blocked[i]}", reply_to=batch, team=active)
                             continue
                         try:
@@ -830,7 +991,7 @@ class Run:
                             request = (parse(text) if self.a.rigorous and text.startswith("{")
                                        and '"status"' in text else {})
                             if request.get("status") == "consult":
-                                peer, question = self.consultation(request, step, i, spare)
+                                peer, question = self.consultation(request, step, i)
                             else:
                                 text = step_result(text, i in producers)
                         except ValueError as exc:
@@ -843,7 +1004,6 @@ class Run:
                             # 协商可明确答复受阻。权限、身份或计量异常则须停止整轮。
                             shutil.rmtree(path)
                             reason = self.consult(peer, question, steps, i, actor, batch, active)
-                            spare -= 2
                             if reason:
                                 blocked[i] = reason
                             else:
@@ -870,11 +1030,11 @@ class Run:
             raise ValueError("步骤受阻，未放行下游。"+" · ".join(f"{i} {msg}" for i,msg in blocked.items()))
         return "\n\n".join(output[i] for i in sorted(output))
 
-    def readonly(self, role, agent, prompt, index=0):
+    def readonly(self, role, agent, prompt, **context):
         self.guard()
         folder = self.ws.fork()
         try:
-            actor, text = self.call(agent, folder, prompt, role=role, index=index)
+            actor, text = self.call(agent, folder, prompt, role=role, **context)
             self.guard()
             self.ws.merge([(folder, [])])
             return actor, text
@@ -932,6 +1092,7 @@ class Run:
             self.guard()
             path = self.ws.fork()
             self.reviewing = self.task
+            self.spare = self.a.max_calls-self.calls-1-(self.reserve if cross else 0)
             try:
                 actor, reply = self.call(reviewer, path, prompt, role=role)
             except AgentFailure as exc:
@@ -983,6 +1144,7 @@ class Run:
                     f"调用上限不足，还需 {remaining} 次执行和 {checks} 次验收与复核")
             self.checkpoint(steps)
             if pre:
+                self.spare = self.a.max_calls-self.calls-remaining-checks
                 if self.a.reserve_tokens:
                     require(self.tokens + (checks+1)*self.a.reserve_tokens <= self.a.max_tokens,
                             "剩余 token 不足以预留事前验收、执行与复核")
@@ -1134,7 +1296,7 @@ def project_lock(project, key, write):
 
 
 def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=False, rev=1, resume=False, launch=None,
-               codex_auth=None, transition_lock=None, answer=None):
+               codex_auth=None, transition_lock=None, answer=None, steering=None):
     """只运行服务端确定的内置流程，不接受网页提供的命令或程序路径。"""
     parser = argparse.ArgumentParser()
     options(parser)
@@ -1155,6 +1317,7 @@ def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=F
     args.answer = answer
     args.codex_auth = codex_auth
     args.transition_lock = transition_lock
+    args.steering = steering
     return run(args, project, board, stop=stop)
 
 

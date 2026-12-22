@@ -748,7 +748,7 @@ class WorkflowTest(unittest.TestCase):
         skill = plugin / meta["skills"] / "team-handoff/SKILL.md"
         self.assertIn("name: team-handoff\n", skill.read_text(encoding="utf-8"))
         with ZipFile(plugin / "agent-ensemble.pyz") as app:
-            for name in ("service.py", "agent_ensemble/console.html", "agent_ensemble/console.js"):
+            for name in ("service.py", "agent_ensemble/console.html", "agent_ensemble/console.js", "agent_ensemble/topology.js"):
                 self.assertTrue(app.read(name))
 
     def test_bundle(self):

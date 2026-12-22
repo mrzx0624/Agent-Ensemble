@@ -30,7 +30,7 @@ const context = vm.createContext({
 const run=script=>vm.runInContext(script,context,{timeout:2000});
 const rehearsal=fs.readFileSync(path.join(__dirname,'../万籁有声.html'),'utf8');
 const routes=rehearsal.split('// automatic-routing')[1];
-const source=fs.readFileSync(path.join(__dirname,'console.js'),'utf8');
+const source=['topology.js','console.js'].map(file=>fs.readFileSync(path.join(__dirname,file),'utf8')).join('\n');
 assert.doesNotMatch(rehearsal+source,/name="level"|levelPicker|默认协作方式/);
 run(source.replace('// automatic-routing',routes));
 const syncState=run('sync');
@@ -770,6 +770,16 @@ async function codexAccess(){
   assert.match(node('content').innerHTML,/请检查 Git 仓库根目录/);
   assert.ok(calls.every(([name,data])=>name==='codex-auth'&&data===undefined));
 }
+// 分流再汇合，只用实际交接来源绘图。缺失上游时不能把相邻会话当成依赖。
+const flow=run("topologyLayout([{id:'a'},{id:'b',prior:['a']},{id:'c',prior:['a']},{id:'d',prior:['b','c','gone']}])");
+assert.equal(flow.columns.map(col=>col.map(x=>x.id).join('')).join('|'),'a|bc|d');
+assert.equal(flow.edges.map(e=>e.from+e.to).sort().join(' '),'ab ac bd cd');
+assert.match(run("roleTopology({conversations:[{id:'a',role:'上游',redirected:true},{id:'b',role:'<script>',prior:['a']}]},'b')"),
+  /stroke-dasharray=.*已调整.*&lt;script&gt;/s);
+assert.match(run("publicReply(JSON.stringify({steps:[{module:'视图',goal:'复现',after:[]}]}),'规划')"),/1. 视图 · 复现/);
+assert.equal(run("publicReply('{invalid','规划')"),'{invalid');
+assert.match(run("chatEvent({kind:'user',text:'改为<点击>'})"),/你.*改为&lt;点击&gt;/);
+
 async function conversationsAndControl(){
   const panel=node('conversations'), content=node('content'), actions=node('actions'), modal=node('modal');
   const click=(action,extra={})=>listeners.click({target:{closest:()=>({dataset:{do:action,...extra}})}});
@@ -835,12 +845,52 @@ async function conversationsAndControl(){
     events:[{at,kind:'tool',text:'运行测试'},{at,kind:'message',text:'说明<unsafe>'}]};
   task.conversations=[finished,{...chat,id:'two',prior:['one'],native:true,ref:ref+'?q=<unsafe>'}];
   await syncState();
-  assert.match(panel.innerHTML,/运行测试.*说明&lt;unsafe&gt;/s);
+  assert.match(panel.innerHTML,/aria-label="会话承接关系"/);
+  assert.match(panel.innerHTML,/data-id="two" aria-pressed="true"/);
   assert.match(panel.innerHTML,/承接/);
+  assert.doesNotMatch(panel.innerHTML,/codex:\/\/|<unsafe>/);
+  run("chatSelection.set(current.id,'one');renderConversations(current)");
+  assert.match(panel.innerHTML,/运行测试.*说明&lt;unsafe&gt;/s);
+  assert.match(panel.innerHTML,/跟随进度/);
+  assert.match(panel.innerHTML,/data-id="one" aria-pressed="true"/);
   assert.match(panel.innerHTML,/main/);
   assert.match(panel.innerHTML,new RegExp('codex://threads/'+ref+'"'));
   assert.equal((panel.innerHTML.match(/codex:\/\//g)||[]).length,1);
   assert.doesNotMatch(panel.innerHTML,/<unsafe>/);
+  const adjust={model:'mini',effort:'high',models:{mini:['low','high'],main:['medium','high']}};
+  task.conversations=[finished,{...chat,id:'two',prior:['one'],adjust}];
+  run("chatSelection.clear()");
+  await syncState();
+  assert.match(panel.innerHTML,/调整知微 · 分析的方向.*推理模型.*推理强度.*应用调整/s);
+  assert.doesNotMatch(run("steeringBox(current,current.conversations[0],'知微')"),/textarea/);
+  assert.match(run("steeringBox(current,{status:'running',adjust:{blocked:'预留用量'}},'知微')"),/预留用量/);
+  assert.match(run("steeringBox(current,{status:'running',adjust:{models:{}}},'知微')"),/未读取到模型列表/);
+  const button={},banner={},message={value:''},model={value:'mini'},effort={value:'high'};
+  const fields=Object.assign([message,model,effort,button],{message,model,effort});
+  const composer={dataset:{call:'two'},isConnected:true,elements:fields,querySelector:s=>s==='button'?button:banner};
+  const lookup=panel.querySelector;
+  panel.querySelector=s=>s==='.steerBox'?composer:null;
+  run("bindSteering(current,current.conversations[1])");
+  assert.ok(button.disabled);
+  model.value='main';
+  composer.onchange({target:model});
+  assert.match(effort.innerHTML,/medium.*high/s);
+  assert.ok(!button.disabled);
+  effort.value='medium';
+  message.value='核对重连</textarea>';
+  composer.oninput({target:message});
+  assert.equal(button.textContent,'发送');
+  assert.match(run("steeringBox(current,current.conversations[1],'知微')"),/核对重连&lt;\/textarea&gt;/);
+  run("current.jobId='stale'");
+  await composer.onsubmit({preventDefault:noop});
+  assert.equal(requests.length,0);
+  run("current.jobId='job-a'");
+  await Promise.all([composer.onsubmit({preventDefault:noop}),composer.onsubmit({preventDefault:noop})]);
+  assert.equal(requests.length,1);
+  assert.deepEqual(requests.pop(),{name:'steer',id:41,jobId:'job-a',rootKey:'e'.repeat(24),conversationId:'two',
+    model:'main',effort:'medium',message:message.value});
+  assert.equal(run("directions.has('two')"),false);
+  panel.querySelector=lookup;
   assert.match(run("record({...weather.events[0],ref:'run-0123456789abcdef'})"),/调度 ID/);
   modal.close();
   await click('terminate');

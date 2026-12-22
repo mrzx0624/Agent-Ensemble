@@ -110,6 +110,22 @@ textarea{resize:vertical;min-height:86px}
 .resultPreview .diff{font:12px/1.7 ui-monospace,monospace;white-space:pre}
 #conversations:not(:empty){margin:18px 0 22px}
 #conversations h2{font-size:15px}
+.roleTopology{max-width:calc(100% + 10px);max-height:286px;overflow:auto;scrollbar-width:thin;padding:5px;margin:5px -5px}
+.topoMap{width:max-content;display:grid}
+.topoMap>svg,.topoColumns{grid-area:1/1}
+.topoMap>svg{fill:none;stroke:#b8b3c7;stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round;pointer-events:none}
+.topoActive{stroke:var(--accent)}
+.topoColumns{align-self:end;display:flex;gap:24px}
+.topoColumns>div{display:flex;flex-direction:column;justify-content:center;gap:8px}
+.topoNode{width:138px;height:52px;gap:6px;justify-content:flex-start;text-align:left;padding:0 6px;border:1px solid var(--line);border-radius:10px;background:var(--paper)}
+.topoNode:hover{border-color:#b6a6d8}
+.topoNode[aria-pressed=true]{border-color:#a08bc9;background:#f8f6fe;box-shadow:0 0 0 2px #f1edf9;color:var(--accent)}
+.topoNode .avatar{width:26px;height:26px}
+.topoText{min-width:0;flex:1}
+.topoNode strong{display:block;font-size:13px;font-weight:600}
+.topoNode small,.topoNode .state{display:flex;align-items:center;gap:5px;font-size:11.5px}
+.topoNode small{gap:7px;margin-top:1px}
+.topoNode .dot{width:5px;height:5px}
 .conversation{border:1px solid var(--line);border-radius:12px;padding:0 15px;margin-top:9px}
 .conversation[open]{padding-bottom:12px}
 .conversation:has(.activeState){border-color:#d9d2eb}
@@ -121,20 +137,51 @@ textarea{resize:vertical;min-height:86px}
 .conversation strong{font-weight:600}
 .chatModel{display:block;margin-top:2px}
 .chatState{display:grid;justify-items:end;gap:2px}
-.chatLinks{justify-content:space-between;row-gap:4px;border-top:1px solid var(--line);padding:9px 0}
-.chatLinks .link{min-width:0;font:12px/1.5 ui-monospace,monospace}
+.chatLinks{justify-content:space-between;row-gap:4px;padding-top:9px}
+.chatLinks:empty{display:none}
+.chatLinks .link{margin-left:auto;font-size:12px;color:var(--sub)}
+.chatLinks .ico{width:14px;height:14px}
+.chatPrior{padding-bottom:6px}
 .chatLinks a{text-decoration:none;font-weight:550}
 .chatLinks a:hover{text-decoration:underline}
-.chatGoal{background:var(--bg);border-radius:7px;padding:8px 11px;font-size:13px;color:var(--ink);max-height:9em;overflow:auto}
+.chatGoal{background:var(--bg);border-radius:7px;padding:7px 11px;font-size:13px;color:var(--ink);max-height:5em;overflow:auto}
 .conversation .group+.chatGoal{margin-top:3px}
 .chatLog{max-height:34vh;overflow:auto;scrollbar-width:thin;font-variant-numeric:tabular-nums}
+.conversation:has(.steerBox) .chatLog{max-height:clamp(112px,22vh,330px)}
 .chatLog:empty{display:none}
 .chatEvent{display:grid;grid-template-columns:55px auto minmax(0,1fr);gap:10px;align-items:baseline;margin-top:10px;color:var(--sub);font-size:12px}
 .chatEvent p{color:inherit;font-size:13px}
 .chatEvent.message p{font-size:14px;color:var(--ink)}
-.chatEvent.message span,.chatEvent.handoff span{color:var(--accent);font-weight:550}
+.chatEvent.message span,.chatEvent.handoff span,.chatEvent.user span{color:var(--accent);font-weight:550}
+.chatEvent.user p{justify-self:end;border-radius:10px 3px 10px 10px;padding:5px 10px;background:#f0eafa;color:var(--ink)}
+.chatEvent.handoff p{padding-left:10px;border-left:2px solid var(--lav)}
+.chatEvent.handoff p,.chatEvent.message p{white-space:pre-wrap}
+.steerBox,.steerHint{margin-top:14px}
+.steerBox{padding:9px 11px;border:1px solid var(--line);border-radius:11px}
+.steerBox:focus-within{border-color:#a18acc;box-shadow:0 0 0 3px #a085d41a}
+.steerBox textarea,.steerBox textarea:focus{padding:2px;min-height:38px;max-height:30vh;resize:vertical;outline:none;border:0;box-shadow:none;font-size:14px;field-sizing:content}
+.steerBox .between{gap:6px;flex-wrap:wrap}
+.steerBox .group{min-width:0;flex:1 1 228px;gap:5px}
+.steerBox select{width:auto;max-width:100%;cursor:pointer;font-size:12px;background:var(--bg);padding:5px;border-color:transparent}
+.steerBox select[name=model]{max-width:min(235px,100%)}
+.steerBox .primary{margin-left:auto;min-height:32px;padding:6px 14px;font-size:13px}
+.steerBox small[role]{display:block;margin-top:6px}
 .chatEvent.error{color:var(--red)}
 .conversation :focus-visible{outline:2px solid #ab97d2;outline-offset:1px}
+@media(max-height:820px) and (min-width:721px){
+ #content:has(.steerBox){padding-block:16px}
+ .details:has(.steerBox) .title{font-size:19px;margin:6px 0}
+ #conversations:has(.steerBox){margin:9px 0 12px}
+ .roleTopology{max-height:140px;margin-block:3px}
+ .conversation:has(.steerBox) summary{padding:6px 0}
+ .chatModel{display:inline-block;margin-left:5px}
+ .chatGoal{padding-block:4px}
+ .chatEvent{margin-top:6px}
+ .steerBox{margin-top:9px;padding:6px 9px}
+ .steerBox textarea,.steerBox textarea:focus{min-height:30px}
+ .steerBox small[role]{margin-top:3px}
+ #actions:has(#activity){padding-block:10px}
+}
 @media(max-width:520px){
  .conversation{padding-inline:11px}
  .conversation summary{gap:7px}
@@ -202,7 +249,9 @@ textarea{resize:vertical;min-height:86px}
 #actions .group{margin-left:auto}
 .runError{margin:0 auto 9px;max-width:980px;overflow-wrap:anywhere;font-size:13px}
 .runScope{flex:1 1 170px;font-size:12px;line-height:1.6;color:var(--sub);overflow-wrap:anywhere}
-.advanced{font-size:13px;margin:-8px 0 22px;color:var(--sub)}
+.advanced,.historyPanel{font-size:13px;margin:0 0 13px;color:var(--sub)}
+.historyPanel>summary{color:var(--accent);cursor:pointer;width:fit-content}
+.historyPanel[open]{margin-bottom:20px}
 .advanced summary{width:fit-content;cursor:pointer}
 .advanced .group{margin-top:8px;gap:14px}
 .blank{display:flex;flex-direction:column;justify-content:center;align-items:center;min-height:100%;text-align:center;gap:15px;max-width:500px;margin:auto}
@@ -237,7 +286,7 @@ p.promptHint{margin:9px 4px 0;font-size:12px}
 .originalPrompt{margin:10px 0 14px;color:var(--sub);font-size:13px}
 .originalPrompt summary{color:var(--accent);cursor:pointer;width:fit-content}
 .originalPrompt[open] p{margin-top:7px;padding:10px 14px;border-left:2px solid var(--lav);max-height:34vh;overflow:auto}
-.details>h3{margin:10px 0 4px;font-size:13px}
+.originalPrompt>h3{margin:10px 0 4px;font-size:13px}
 dialog:has(.composer){width:min(600px,94vw)}
 dialog .composer{margin-top:15px}
 .onceLimit{display:flex;align-items:center;gap:8px;margin-bottom:6px}
