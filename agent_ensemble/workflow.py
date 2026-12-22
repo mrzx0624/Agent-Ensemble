@@ -245,7 +245,12 @@ def dependencies(t, db, detail=False):
             accepted[ident] = dict(id=ident, **proof)
             if detail:
                 submitted = source["events"][proof["delivery"]-1]
-                accepted[ident].update(title=source["title"], note=submitted["note"])
+                note = submitted["note"]
+                if (submitted["agent"] == "Local" and submitted["ref"].startswith("run-")
+                        and note.startswith("基线 ")):
+                    # 自动回执的前两行是本机用量和产物路径。只把实际结论交给下游。
+                    note = note.partition("\n")[2].partition("\n")[2]
+                accepted[ident].update(title=source["title"], note=note)
     return pending(ids, accepted), [accepted[i] for i in ids if i in accepted]
 
 

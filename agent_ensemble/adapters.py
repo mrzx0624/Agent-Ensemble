@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 from inference import DSH, EFFORTS, MODEL_ID
+from process_scope import client_command, scoped_command
 
 
 _BUNDLED = {
@@ -22,8 +23,6 @@ _BUNDLED = {
     "dsh": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
 }
 _ARGS = {
-    "codex": ("--ask-for-approval", "never", "exec", "--json", "--skip-git-repo-check",
-              "--sandbox", "read-only", "--no-subagents", "--disable", "multi_agent_v2", "-"),
     "dsh": ("headless", "--permission-mode", "read-only", "--approval-policy", "never", "--json", "-"),
 }
 
@@ -40,10 +39,11 @@ _DSH_DISABLED = (
 def doctor(selected=None) -> dict:
     """只检查可执行文件，优先使用 PATH。"""
     paths = {}
+    search = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p))
     for agent, bundled in _BUNDLED.items():
         if selected is not None and selected != agent:
             continue
-        path = shutil.which(agent) or shutil.which(bundled)
+        path = shutil.which(agent, path=search) or shutil.which(bundled)
         paths[agent] = os.path.abspath(path) if path else None
     return paths
 
@@ -136,7 +136,7 @@ def external_program(path, project):
     return exe
 
 
-def _executable(agent, project, prompt, timeout, executor=None):
+def _executable(agent, project, prompt, timeout, executor=None, sources=()):
     if agent not in ENGINES or not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("请指定受支持的客户端并提供非空咨询内容")
     if not isinstance(project, Path) or not project.is_dir():
@@ -152,49 +152,32 @@ def _executable(agent, project, prompt, timeout, executor=None):
     exe = doctor(agent)[agent]
     if not exe:
         raise ValueError(f"未找到 {agent} 可执行文件")
-    return exe
+    path = Path(exe)
+    real = path.resolve(strict=True)
+    if any(path.is_relative_to(root) or real.is_relative_to(root) for root in (project.resolve(), *sources)):
+        raise ValueError("不能把项目内程序作为模型客户端")
+    return str(real)
 
 
-def ask(agent: str, project: Path, prompt: str, timeout: int) -> dict:
+def ask(agent: str, project: Path, prompt: str, timeout: int, *, sources=()) -> dict:
     """在项目目录执行一次只读咨询，只接受正常结束的完整答复。"""
-    exe = _executable(agent, project, prompt, timeout)
-    try:
-        data = prompt.encode("utf-8")
-        with subprocess.Popen(
-            [exe, *_ARGS[agent]], cwd=project,
-            env=dict(os.environ, AGENT_ENSEMBLE_ASK_ACTIVE="1", WANLAI_ASK_ACTIVE="1"),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            start_new_session=(os.name == "posix"),
-        ) as process:
-            try:
-                output, _ = process.communicate(data, timeout=timeout)
-            except subprocess.TimeoutExpired:
-                if os.name == "posix":
-                    os.killpg(process.pid, signal.SIGKILL)
-                else:
-                    process.kill()
-                raise ValueError(f"{agent} 咨询超时") from None
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ValueError(f"{agent} 咨询进程异常") from exc
-    if process.returncode:
-        raise ValueError(f"{agent} 咨询失败，退出码 {process.returncode}")
-    try:
-        return _answer(agent, output)
-    except (ValueError, KeyError, TypeError, RecursionError):
-        raise ValueError(f"{agent} 未返回有效的完整答复") from None
+    result = run_agent(agent, project, prompt, timeout, sources=sources)
+    return {key: result[key] for key in ("agent", "ref", "text")}
 
 
 def _native_request(agent, project, write, tmp, prompt, role, inference=None):
     """不接续现有会话，不携带父进程的项目、插件或工具设置。"""
     mode = "workspace-write" if write else "read-only"
     model, effort = ((inference or {}).get(k, "") for k in ("model", "effort"))
-    keep = {"PATH", "HOME", "USER", "LANG", "LC_ALL", "SHELL", "TERM", "TMPDIR",
-            "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED",
-            "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+    # 仅手选模型进程获得必要的认证环境变量。临时配置不接触个人登录、会话、插件或其他项目。
+    env = {}
     if agent == "codex":
         if (project / ".codex/config.toml").exists():
             raise ValueError("自动执行目录含 Codex 项目配置，无法保证工具隔离")
-        keep.update({"CODEX_HOME", "CODEX_API_KEY", "OPENAI_API_KEY"})
+        env["CODEX_HOME"] = tmp
+        key = os.environ.get("CODEX_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        if key:
+            env["CODEX_API_KEY"] = key
         args = ["--no-daemon", "--ask-for-approval", "never", "exec", "--json",
                 "--skip-git-repo-check", "--ignore-user-config", "--sandbox", mode,
                 "--no-subagents", "--disable", "multi_agent_v2", "--disable", "multi_agent",
@@ -213,7 +196,9 @@ def _native_request(agent, project, write, tmp, prompt, role, inference=None):
         # headless 会加载调用目录的 .env，不能让项目文件选择模型路由或凭据。
         if (project / ".env").exists():
             raise ValueError("自动执行目录含 .env，无法隔离 DSH 配置")
-        keep.add("DEEPSEEK_API_KEY")
+        env.update(DSH_HOME=tmp, DSH_PERMISSION_MODE="read-only")
+        if os.environ.get("DEEPSEEK_API_KEY"):
+            env["DEEPSEEK_API_KEY"] = os.environ["DEEPSEEK_API_KEY"]
         patch = Path(tmp) / "headless.yml"
         overlay = [dict(id=k, disabled=True) for k in _DSH_DISABLED]
         if model or effort:
@@ -223,20 +208,13 @@ def _native_request(agent, project, write, tmp, prompt, role, inference=None):
                 provider="deepseek-official", model=model, reasoningEffort=effort)))
         patch.write_text(json.dumps(overlay), encoding="utf-8")
         args = ["headless", "--patch", str(patch), *_ARGS["dsh"][1:]]
-    env = {k: os.environ[k] for k in keep if k in os.environ}
-    env.update(AGENT_ENSEMBLE_ASK_ACTIVE="1", WANLAI_ASK_ACTIVE="1", GIT_OPTIONAL_LOCKS="0")
-    if agent == "dsh":
-        env.update(HOME=tmp, DSH_HOME=tmp, DSH_PERMISSION_MODE="read-only")
     return args, env, prompt.encode("utf-8")
 
 
 def _external_request(project, write, tmp, prompt, role, inference=None):
     # 绝不继承账号、代理、密钥、PATH、项目配置或用户的语言运行时启动项。
-    env = dict(HOME=tmp, TMPDIR=tmp, PATH=os.defpath, LANG="C", PYTHONUTF8="1",
-               GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-               AGENT_ENSEMBLE_ASK_ACTIVE="1", WANLAI_ASK_ACTIVE="1")
     data = dict(protocol=PROTOCOL, mode="read-only", role=role, prompt=prompt)
-    return [], env, (json.dumps(data, ensure_ascii=False, separators=(",", ":"))+"\n").encode()
+    return [], {}, (json.dumps(data, ensure_ascii=False, separators=(",", ":"))+"\n").encode()
 
 
 def _external_answer(output):
@@ -389,7 +367,7 @@ def _exchange(proc, data, timeout, cancel, progress=None):
 
 
 def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=False, cancel=None,
-              on_alert=None, stall_seconds=90, executor=None, role="分析", inference=None) -> dict:
+              on_alert=None, stall_seconds=90, executor=None, role="分析", inference=None, sources=()) -> dict:
     """在独立工作区运行新会话。提醒回调应及时返回，静默阈值设为 0 时只查重复操作。"""
     if os.name != "posix":
         raise ValueError("自动运行需要 POSIX 进程组支持")
@@ -401,14 +379,16 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
         raise ValueError("静默阈值应为非负秒数")
     if cancel is not None and cancel.is_set():
         raise ValueError("会话已取消")
-    exe = _executable(agent, project, prompt, timeout, executor)
+    exe = _executable(agent, project, prompt, timeout, executor, sources)
     engine = ENGINES[agent]
     try:
         with tempfile.TemporaryDirectory(prefix="ensemble-cli-") as tmp:
-            args, env, data = engine.prepare(project, write, tmp, prompt, role, inference)
-            with subprocess.Popen([exe, *args], cwd=project, env=env, start_new_session=True,
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL) as proc:
+            args, client_env, data = engine.prepare(project, write, tmp, prompt, role, inference)
+            command, env = scoped_command([exe, *args], project, tmp, write=write, agent=agent)
+            with client_command(command, env, client_env) as launch, \
+                    subprocess.Popen(launch[0], cwd=project, env=launch[1], pass_fds=launch[2], start_new_session=True,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL) as proc:
                 try:
                     monitor = _Progress(on_alert, stall_seconds) if on_alert is not None else None
                     output = _exchange(proc, data, timeout, cancel, monitor)
@@ -421,7 +401,12 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError(f"{agent} 会话进程异常") from exc
     if proc.returncode:
-        raise ValueError(f"{agent} 会话失败，退出码 {proc.returncode}")
+        hint = {
+            "codex": "项目隔离不读取桌面登录，请检查 CODEX_API_KEY 与嵌套沙箱支持",
+            "dsh": "项目隔离不读取桌面登录，请检查 DEEPSEEK_API_KEY 与客户端支持",
+            "external": "请检查程序是否独立可运行且遵守只读范围",
+        }[agent]
+        raise ValueError(f"{agent} 会话失败，退出码 {proc.returncode}。{hint}")
     try:
         return engine.decode(output)
     except (ValueError, KeyError, TypeError, RecursionError):

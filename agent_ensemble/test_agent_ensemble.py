@@ -486,8 +486,20 @@ class WorkflowTest(unittest.TestCase):
         with ZipFile(server) as app:
             self.assertNotIn("runner.py", app.namelist())
             self.assertNotIn("service.py", app.namelist())
-            for file in ("workflow.py", "progress.py"):
+            for file in ("workflow.py", "progress.py", "projects.py"):
                 self.assertEqual(app.read(file), Path(__file__).with_name(file).read_bytes())
+        from projects import root_key
+        original = self.root / "bound"
+        original.mkdir()
+        key = root_key(original)
+        cmd = [sys.executable, "-B", server, "--project", original, "mcp", "--root-key", key]
+        subprocess.run(cmd, input=b"", check=True)
+        original.rename(self.root / "moved")
+        original.symlink_to(self.root / "moved")
+        self.assertNotEqual(subprocess.run(cmd, input=b"", stderr=subprocess.PIPE).returncode, 0)
+        original.unlink()
+        original.mkdir()
+        self.assertNotEqual(subprocess.run(cmd, input=b"", stderr=subprocess.PIPE).returncode, 0)
         with patch.dict("os.environ", AGENT_ENSEMBLE_HOME=str(self.root / "state")):
             self.board = Board(database_path(self.root.resolve()))
             task = self.create(high=True)

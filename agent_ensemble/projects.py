@@ -1,5 +1,6 @@
 """只读已选客户端的本地项目索引。项目名称和目录不进入任务库。"""
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -43,7 +44,7 @@ def codex_projects(home):
             if db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
                              AND name IN ('projects','project_roots')""").fetchone()[0] != 2:
                 continue
-            yield from db.execute("""SELECT p.name, r.path FROM projects p
+            yield from db.execute("""SELECT p.id, p.name, r.path FROM projects p
                                      JOIN project_roots r ON p.id=r.project_id
                                      ORDER BY p.position, r.position LIMIT 1000""")
             return
@@ -56,10 +57,10 @@ def codex_projects(home):
             value = projects.get(key)
             if isinstance(value, dict) and isinstance(value.get("rootPaths"), list):
                 for path in value["rootPaths"]:
-                    yield value.get("name"), path
+                    yield key, value.get("name"), path
     elif isinstance(state.get("electron-saved-workspace-roots"), list):
         for path in state["electron-saved-workspace-roots"]:
-            yield None, path
+            yield path, None, path
 
 
 def dsh_projects(home: Path):
@@ -85,51 +86,174 @@ def dsh_projects(home: Path):
         name = row.get("title")
         if not isinstance(name, str) or not name.isprintable() or not name.strip():
             name = Path(path).name
-        yield name.strip(), path
+        yield key, name.strip(), path
+
+
+def _id(*fields):
+    return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()[:24]
+
+
+def project_path(path):
+    """只规范系统路径别名。即使项目已经移走，也能找到原服务。"""
+    path = Path(path).absolute()
+    if sys.platform == "darwin" and path.parts[1:2] in (("tmp",), ("var",), ("etc",)):
+        path = Path("/private", *path.parts[1:])
+    if ".." in path.parts or path.parent == path or not str(path).isprintable():
+        raise ValueError("无效的项目目录")
+    return path
+
+
+def canonical(path):
+    """项目边界必须是明确的真实目录，不能跟随目录替换后的链接。"""
+    path = project_path(path)
+    for parent in (*reversed(path.parents), path):
+        if not stat.S_ISDIR(parent.lstat().st_mode):
+            raise ValueError("项目目录不可用或含软链接，请重新选择真实目录")
+    return path
+
+
+def root_key(path, expected=None):
+    path = canonical(path)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError("项目目录已被替换")
+    key = _id(str(path), info.st_dev, info.st_ino, getattr(info, "st_birthtime", None))
+    if expected is not None and key != expected:
+        raise ValueError("项目目录身份已变化，请刷新并重新选择")
+    return key
 
 
 def catalog(agent, home=None):
     reader = {"codex": codex_projects, "dsh": dsh_projects}.get(agent)
     if not reader:
         raise ValueError("请选择 Codex 或 DSH 项目来源")
-    projects, seen, skipped = [], set(), 0
-    for name, path in reader(home or Path.home()):
-        if not isinstance(path, str) or not path.isprintable() or not Path(path).is_absolute():
+    groups, seen, skipped = {}, set(), 0
+    for source_id, name, path in reader(home or Path.home()):
+        if (type(source_id) not in (str, int) or not str(source_id).strip() or
+                not isinstance(path, str) or not path.isprintable() or not Path(path).is_absolute()
+                or ".." in Path(path).parts or Path(path).parent == Path(path)):
             skipped += 1
             continue
+        ident = _id(agent, source_id)
+        folder = Path(path)
         try:
-            folder = Path(path).resolve(strict=True)
-            if not folder.is_dir() or not str(folder).isprintable():
-                skipped += 1
-                continue
+            folder = canonical(folder)
+            key = root_key(folder)
         except (OSError, ValueError, RuntimeError):
+            # 只呈现索引内的原始路径。不能因为一个链接就把它的目标加入授权范围。
+            key = ""
+        if (ident, folder) in seen:
+            continue
+        if len(seen) >= 1000 or (len(groups) >= 200 and ident not in groups):
             skipped += 1
             continue
+        seen.add((ident, folder))
         label = name.strip() if isinstance(name, str) and name.isprintable() else ""
-        label = label[:128] or folder.name or str(folder)
-        # 同一目录可同时属于多组项目，保留各组入口，按真实目录复用任务库。
-        if (label, folder) in seen:
-            continue
-        seen.add((label, folder))
-        projects.append(dict(name=label, path=str(folder)))
-        if len(projects) == 200:
-            break
-    return dict(agent=agent, projects=projects, skipped=skipped)
+        group = groups.setdefault(ident, dict(id=ident, name=label[:128] or folder.name, roots=[]))
+        group["roots"].append(dict(path=str(folder), key=key, available=bool(key)))
+    for group in groups.values():
+        group["stamp"] = _id(group["id"], group["roots"])
+    return dict(agent=agent, projects=list(groups.values()), skipped=skipped)
+
+
+def checked_project(data, ident, stamp):
+    project = next((p for p in data["projects"] if p["id"] == ident), None)
+    if not project or not stamp or project["stamp"] != stamp:
+        raise ValueError("项目目录列表已变化，请刷新并重新选择")
+    return project
+
+
+def _overview(root):
+    from stdio_mcp import database_path
+    from workflow import visible_tasks, has_table
+    tasks, counts, usage = [], {}, dict(known_tokens=0, unknown=0, passed=0, failed=0)
+    result = dict(root, tasks=tasks, counts=counts, usage=usage)
+    if not root["available"]:
+        return result
+    try:
+        folder = Path(root["path"])
+        root_key(folder, root["key"])
+        store = database_path(folder)
+        if store.is_symlink():
+            raise ValueError
+        if not store.exists():
+            return result
+        with closing(sqlite3.connect(store.absolute().as_uri()+"?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("BEGIN")
+            for (raw,) in visible_tasks(db, newest=True):
+                task = json.loads(raw)
+                state = task["state"]
+                counts[state] = counts.get(state, 0)+1
+                if len(tasks) < 50:
+                    tasks.append({k: task[k] for k in ("id", "title", "state")})
+            if has_table(db, "practice_samples"):
+                values = db.execute("""SELECT COALESCE(SUM(tokens),0),COUNT(*)-COUNT(tokens),
+                                    COUNT(CASE outcome WHEN 'pass' THEN 1 END),
+                                    COUNT(CASE outcome WHEN 'fail' THEN 1 END) FROM practice_samples""").fetchone()
+                usage.update(zip(usage, values))
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RecursionError):
+        return dict(root, tasks=[], counts={}, error="无法核对目录或任务记录，请刷新")
+    return result
+
+
+def inspect_project(project, goal="", linked=None):
+    """只读目录任务库。跨来源关联限于两个项目已共同登记的真实目录。"""
+    roots = [_overview(root) for root in project["roots"]]
+    totals, usage, matches = {}, {}, []
+    for root in roots:
+        for k, v in root["counts"].items():
+            totals[k] = totals.get(k, 0) + v
+        for k, v in root.get("usage", {}).items():
+            usage[k] = usage.get(k, 0) + v
+        if root["available"] and goal and re.search(r"(?<![a-z0-9_.-])"+re.escape(
+                Path(root["path"]).name.casefold())+r"(?![a-z0-9_.-])", goal.casefold()):
+            matches.append(root["key"])
+    data = dict(project, roots=roots, counts=totals, usage=usage)
+    if goal:
+        valid = [r["key"] for r in roots if r["available"]]
+        data["suggested"] = matches or (valid if len(valid) == 1 else [])
+    if linked:
+        keys = {r["key"] for r in linked["roots"] if r["available"]}
+        shared = [r["key"] for r in roots if r["available"] and r["key"] in keys]
+        if not shared:
+            raise ValueError("两项目没有相同的真实目录，不能关联")
+        data["linked"] = dict(id=linked["id"], name=linked["name"], shared=shared)
+    return data
+
+
+def _select(rows, prompt):
+    print(prompt+"，回车取消：", end="", file=sys.stderr, flush=True)
+    answer = sys.stdin.readline().strip()
+    if not answer:
+        return None
+    if not re.fullmatch(r"[1-9][0-9]{0,3}", answer) or int(answer) > len(rows):
+        raise ValueError("编号无效，未打开项目")
+    return rows[int(answer)-1]
 
 
 def select_project(data):
     choices = data["projects"]
     if not choices:
-        raise ValueError("没有可打开的本地项目，请用 --project 指定目录")
+        raise ValueError("没有本地项目，请用 --project 指定目录")
     for i, item in enumerate(choices, 1):
-        print(f"{i:>3}  {item['name']}  ·  {item['path']}", file=sys.stderr)
-    print("选择项目编号，回车取消：", end="", file=sys.stderr, flush=True)
-    selected = sys.stdin.readline().strip()
-    if not selected:
+        roots = item["roots"]
+        hint = roots[0]["path"] if len(roots) == 1 else f"{len(roots)} 个目录"
+        print(f"{i:>3}  {item['name']}  ·  {hint}  ·  {item['id'][:8]}", file=sys.stderr)
+    project = _select(choices, "选择项目编号")
+    if not project:
         return None
-    if not re.fullmatch(r"[1-9][0-9]{0,2}", selected) or int(selected) > len(choices):
-        raise ValueError("项目编号无效，未打开项目")
-    path = Path(choices[int(selected)-1]["path"])
-    if path.resolve(strict=True) != path or not path.is_dir():
-        raise ValueError("目录已发生变化，请刷新项目列表")
-    return path
+    roots = project["roots"]
+    if len(roots) > 1:
+        for i, root in enumerate(roots, 1):
+            print(f"{i:>3}  {root['path']}"+("" if root["available"] else "（不可用）"), file=sys.stderr)
+        root = _select(roots, "只打开哪个目录")
+        if not root:
+            return None
+    else:
+        root = roots[0]
+    if not root["available"]:
+        raise ValueError("目录失效，请在来源客户端重新定位项目")
+    checked_project(catalog(data["agent"]), project["id"], project["stamp"])
+    root_key(root["path"], root["key"])
+    return root

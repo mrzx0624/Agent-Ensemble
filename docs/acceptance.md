@@ -1,6 +1,6 @@
 # 离线工程验收
 
-在源码仓库根目录运行，需 Python 3.9 以上和 Git，支持 macOS、Linux。只用标准库和本机进程，临时 Git 仓库、SQLite 任务库和交付文件随测试清理。
+在源码仓库根目录运行，需 Python 3.9 以上、Git 和可用的系统隔离工具。macOS 使用 `sandbox-exec`，Linux 使用 `/usr/bin/bwrap`。外层环境不允许嵌套隔离时会停止。临时 Git 仓库、SQLite 任务库和交付文件随测试清理。
 
 ```sh
 python3 -B tools/acceptance.py

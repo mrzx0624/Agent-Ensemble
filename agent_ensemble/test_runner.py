@@ -184,6 +184,71 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertEqual((request["model"], request["effort"]), ("", ""))
         self.assertIn("默认", request["reason"])
 
+    def test_shared_physical_root_excludes_other_writers(self):
+        from projects import root_key
+        key = root_key(self.project)
+        with runner.project_lock(self.project, key, True):
+            with self.assertRaisesRegex(ValueError, "冲突"):
+                self.start("--goal", "修改文案", *self.edit)
+        with self.assertRaisesRegex(ValueError, "目录身份"):
+            self.start("--root-key", "outdated")
+        self.call.assert_not_called()
+        self.assertFalse(self.board.path.exists())
+
+    def test_project_group_explicit_scopes_independent_checks_and_budget(self):
+        from projects import catalog
+        home = self.project.parent
+        other = home/"next"
+        other.mkdir()
+        subprocess.check_call(["git","-c","core.hooksPath="+os.devnull,"clone","-q","--no-local",
+                               str(self.project),str(other)])
+        index = home/".codex-global-state.json"
+        index.write_text(json.dumps({"local-projects":{"group":{
+            "name":"项目","rootPaths":[str(self.project),str(other)]}}}))
+        item, = catalog("codex")["projects"]
+        one, two = [r["key"] for r in item["roots"]]
+        args = self.parser.parse_args(["--agent","codex","--goal","只读核对", "--max-calls","6","--max-tokens","40"])
+        args.source, args.workspace, args.stamp = "codex", item["id"], item["stamp"]
+        prompts = []
+        def client(agent,path,prompt,timeout,role,**kw):
+            self.assertNotIn(str(other),prompt)
+            self.assertNotIn(str(self.project),prompt)
+            if role == "评审":
+                self.assertEqual(prompt.count("sha256:"), 1)
+                return review(prompt)
+            prompts.append(prompt)
+            return answer("本地交付内容"+str(len(prompts)))
+        self.call.side_effect = client
+        with patch.dict(os.environ, AGENT_ENSEMBLE_HOME=str(home/"store")):
+            for args.scope in [[one,"unknown"],[one,one]]:
+                with self.assertRaisesRegex(ValueError,"目录"):
+                    runner.collaborate(args)
+            self.call.assert_not_called()
+            args.scope=[one,two]
+            r = runner.collaborate(args)
+            self.assertEqual((r["calls"],r["remaining_tokens"]),(4,0))
+            self.assertEqual([(i["id"], i["state"]) for i in r["results"]],[(1,"accept"),(1,"accept")])
+            self.assertNotEqual(r["results"][0]["path"],r["results"][1]["path"])
+            self.assertNotEqual(r["results"][0]["artifact"],r["results"][1]["artifact"])
+            self.assertIn(r["results"][0]["artifact"], prompts[1])
+            self.assertNotIn("本地交付内容", prompts[1])
+            self.call.reset_mock()
+            self.call.side_effect = [answer("报告"), answer("无法复核")]
+            with self.assertRaises(ValueError):
+                runner.collaborate(args)
+            self.assertEqual(self.call.call_count,2)
+
+    def test_verify_cannot_touch_other_files(self):
+        other = self.project.parent / "other"
+        other.write_text("keep")
+        body = ("from pathlib import Path\np=Path("+repr(str(other))+")\n"
+                "for action in (p.read_text,lambda:p.write_text('changed')):\n"
+                " try: action()\n except OSError: continue\n raise SystemExit(3)\n"
+                "assert Path('sample').read_text()=='old'")
+        rc, _ = runner.verify(["python3","-c",body],self.project,10,threading.Event())
+        self.assertEqual(rc,0)
+        self.assertEqual(other.read_text(),"keep")
+
     def test_preview_consult_and_parallel_repair_are_isolated(self):
         policy = Router()
         self.assertEqual(policy.choose("codex","开发",1, step=1,preview=True)["effort"],"medium")
@@ -797,6 +862,7 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertEqual(self.start(str(ui),"--resume")["state"],"accept")
         self.assertIn(result["artifact"], self.call.call_args.args[2])
         self.assertIn("userId", self.call.call_args.args[2])
+        self.assertNotIn(str(self.project.parent), self.call.call_args.args[2])
         self.assertEqual(self.info(parent)["state"], "active")
 
     def test_invalid_plans(self):

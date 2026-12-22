@@ -60,7 +60,7 @@ def assemble(root, mcp_only=False):
     write_json(root / CATALOG, MARKETPLACE)
     write_json(root / MANIFEST, DESCRIPTOR)
     with ZipFile(folder / APP) as archive:
-        if archive.testzip() or not {"__main__.py", "workflow.py", "progress.py"}.issubset(archive.namelist()):
+        if archive.testzip() or not {"__main__.py", "workflow.py", "progress.py", "projects.py"}.issubset(archive.namelist()):
             raise ValueError("插件内的服务包不完整，请重新解压")
         mcp_only = "runner.py" not in archive.namelist()
         skill = archive.read(".agents/skills/agent-ensemble/SKILL.md").decode("utf-8")
@@ -72,8 +72,15 @@ def assemble(root, mcp_only=False):
 
 def bind(root, project):
     """将本机路径限制在安装时生成的市场中。Codex 从插件缓存启动进程。"""
+    # 从即将安装的单文件包复用目录校验。轻量版和完整版使用相同身份规则。
+    sys.path.insert(0, str(root / PLUGIN / APP))
+    try:
+        from projects import root_key
+        key = root_key(project)
+    finally:
+        sys.path.pop(0)
     server = {"command": sys.executable, "cwd": ".",
-              "args": ["-B", "./" + APP, "--project", str(project), "mcp"]}
+              "args": ["-B", "./" + APP, "--project", str(project), "mcp", "--root-key", key]}
     state = os.environ.get("AGENT_ENSEMBLE_HOME") or os.environ.get("WANLAI_HOME")
     if state:
         server["env"] = {"AGENT_ENSEMBLE_HOME": str(Path(state).expanduser().resolve())}
@@ -132,6 +139,8 @@ def binding(market):
         raise SystemExit("本地市场缺少有效的绑定信息，请先检查安装目录。")
     data = config.read_bytes()
     params = json.loads(data)["mcpServers"][NAME]["args"]
+    if isinstance(params, list) and params[-2:-1] == ["--root-key"]:
+        params = params[:-2]
     if not (isinstance(params, list) and len(params) >= 3 and params[-3] == "--project" and params[-1] == "mcp"
             and isinstance(params[-2], str) and Path(params[-2]).is_absolute()):
         raise SystemExit("无法核对当前绑定，请先检查市场配置。")
@@ -174,7 +183,11 @@ def manage(args):
         cache = home / "plugins/cache" / MARKET / NAME
         if not (registered and cwd and Path(cwd).resolve().is_relative_to(cache)):
             raise SystemExit("同名 MCP 已配置。请先用 codex mcp get agent-ensemble 核对来源，未覆盖配置。")
-    project = args.project.expanduser().resolve(strict=True)
+    project = args.project.expanduser().absolute()
+    if sys.platform == "darwin" and project.parts[1:2] in (("tmp",), ("var",), ("etc",)):
+        project = Path("/private", *project.parts[1:])
+    if project != project.resolve(strict=True):
+        raise SystemExit("请指定真实项目目录，不能通过软链接绑定。")
     if not project.is_dir():
         raise SystemExit("请选择项目目录。")
     if args.expect_binding and project != args.project:

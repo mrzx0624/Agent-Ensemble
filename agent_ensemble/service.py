@@ -16,6 +16,7 @@ from pathlib import Path
 
 from workflow import TOOL_PREFIX, display_events, read, summary, visible_tasks
 from progress import resume_info
+from projects import root_key
 
 
 def diagnostics(project, store, agents):
@@ -23,12 +24,15 @@ def diagnostics(project, store, agents):
     from workspace import baseline
     problem = baseline(project, store)
     codex, dsh = bool(agents.get("codex")), bool(agents.get("dsh"))
+    codex_key = "codex" in agents and bool(os.environ.get("CODEX_API_KEY") or os.environ.get("OPENAI_API_KEY"))
     key = "dsh" in agents and bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
     checks = [
         dict(id="project", label="项目基线", ok=problem is None,
              message=problem or "Git 根目录干净，未发现受限文件"),
-        dict(id="codex", label="Codex", ok=codex,
-             message="已找到客户端，登录状态未验证" if codex else "未找到 Codex，请检查安装位置或 PATH"),
+        dict(id="codex", label="Codex", ok=codex and codex_key,
+             message="未找到 Codex，请检查安装位置或 PATH" if not codex else
+                     "隔离执行需在终端配置 CODEX_API_KEY 或 OPENAI_API_KEY，不读取桌面登录" if not codex_key else
+                     "已找到客户端和环境变量，密钥有效性未验证"),
         dict(id="dsh", label="DSH", ok=dsh and key,
              message="未找到 DSH，请检查安装位置或 PATH" if not dsh else
                      "请在启动环境中设置 DEEPSEEK_API_KEY" if not key else
@@ -99,6 +103,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
 
     def __init__(self, project, board, port, files):
         self.project, self.board, self.files = project, board, files
+        self.root_key = root_key(project)
         entry = Path(sys.argv[0]).resolve()
         self.entry = str(entry) if (entry.name == "cli.py" or entry.suffix == ".pyz") and entry.is_file() else None
         self.instance = secrets.token_hex(12)
@@ -157,6 +162,11 @@ class Request(BaseHTTPRequestHandler):
             self._headers(200, "text/event-stream")
             previous, pulse = None, 0
             while not srv.stopping.is_set():
+                try:
+                    root_key(srv.project, srv.root_key)
+                except (ValueError, OSError):
+                    self.close_connection = True
+                    return
                 # The CLI and MCP run in other processes. Watch commits without holding a reader.
                 version = _version(srv.board.path)
                 if version != previous or time.monotonic() >= pulse:
@@ -189,6 +199,10 @@ class Request(BaseHTTPRequestHandler):
         if shutdown:
             srv.stopping.set()
             return self._send({"running": False})
+        try:
+            root_key(srv.project, srv.root_key)
+        except (ValueError, OSError):
+            return self._send({"error": "项目已移动或被替换，请停止旧服务并重新选择目录"}, 409)
         if get and path == "/api/events":
             return self._stream()
         if get and path == "/api/insights":
@@ -205,7 +219,7 @@ class Request(BaseHTTPRequestHandler):
             selected = path.rsplit("/", 1)[-1] if path != "/api/doctor" else None
             return self._send(diagnostics(srv.project, srv.board.path, adapters.doctor(selected)))
         if get and path == "/api/state":
-            return self._send(dict(project=str(srv.project), entry=srv.entry, instance=srv.instance,
+            return self._send(dict(project=str(srv.project), rootKey=srv.root_key, entry=srv.entry, instance=srv.instance,
                                    storeDir=str(srv.board.path.parent.resolve()),
                                    tasks=srv.summaries()))
         if get and path.startswith("/api/tasks/"):
@@ -285,7 +299,7 @@ def _probe(state, stop=False):
 
 
 def _public(state, started=False):
-    return dict(running=True, pid=state["pid"], project=state["project"], started=started,
+    return dict(running=True, pid=state["pid"], project=state["project"], started=started, root_key=state.get("root_key"),
                 instance=state["instance"], url=f"http://127.0.0.1:{state['port']}/#token={state['token']}")
 
 
@@ -301,7 +315,7 @@ def _active(path):
     return None
 
 
-def _run(project, board, port, statefile, asset):
+def _run(project, board, port, statefile, asset, key):
     # 单文件演练和控制台共用同一套内嵌图标，不依赖外部字体或图片。
     marker = "<!-- role-marks -->"
     rehearsal = asset("万籁有声.html")
@@ -316,7 +330,9 @@ def _run(project, board, port, statefile, asset):
         if not acquired:
             raise ValueError("该项目已有后台进程，请用 status 查看")
         with ConsoleHTTP(project, board, port, files) as server:
-            state = dict(project=str(project), pid=os.getpid(), port=server.server_port,
+            if server.root_key != key:
+                raise ValueError("项目目录已变化")
+            state = dict(project=str(project), root_key=key, pid=os.getpid(), port=server.server_port,
                          token=server.token, control=server.control, instance=server.instance)
             with tempfile.NamedTemporaryFile(dir=statefile.parent, delete=False) as f:
                 f.write(_encode(state))
@@ -336,11 +352,12 @@ def _run(project, board, port, statefile, asset):
 def service(args, project, board, entry, asset):
     path = board.path.with_suffix(".service.json")
     if args.cmd in ("start", "serve"):
+        key = root_key(project, getattr(args, "root_key", None))
         if not 0 <= args.port <= 65535:
             raise ValueError("端口必须在 0 到 65535 之间")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if args.cmd == "serve":
-        return _run(project, board, args.port, path, asset)
+        return _run(project, board, args.port, path, asset, key)
     state = _active(path)
     stopped = dict(running=False, project=str(project))
     if args.cmd == "stop":
@@ -356,6 +373,8 @@ def service(args, project, board, entry, asset):
             time.sleep(.05)
         raise ValueError("后台仍忙，请稍后查看 status")
     if state:
+        if args.cmd == "start" and state.get("root_key") != key:
+            raise ValueError("目录已变化或后台版本过旧，请先停止旧服务并重新选择目录")
         if args.cmd == "start" and args.port and args.port != state["port"]:
             raise ValueError("项目已在其他端口运行，请先停止")
         return _public(state)
@@ -366,11 +385,13 @@ def service(args, project, board, entry, asset):
     # Do not keep the parent's CLI, plugin or desktop pipes open after detaching.
     with tempfile.TemporaryFile() as errors:
         child = subprocess.Popen([sys.executable, "-B", str(entry), "--project", str(project),
-                                  "serve", "--port", str(args.port)], stdin=subprocess.DEVNULL,
+                                  "serve", "--port", str(args.port), "--root-key", key], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=errors, **options)
         for _ in range(160):
             state = _active(path)
             if state:
+                if state.get("root_key") != key:
+                    raise ValueError("项目目录身份不一致")
                 return _public(state, state["pid"] == child.pid)
             if child.poll() is not None:
                 errors.seek(0)

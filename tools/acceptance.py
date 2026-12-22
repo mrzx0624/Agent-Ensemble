@@ -14,7 +14,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import sqlite3
 import subprocess
 import sys
@@ -159,9 +158,11 @@ def fixture(root):
                 source = f"from {SOURCES[index-1]}.item{i:03d} import VALUE as BASE\nVALUE = BASE + {WIDTH}\n"
             (project/module/f"item{i:03d}.py").write_text(source)
     for phase in ("block", "ok"):
-        command = shlex.join([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker", phase])
         path = root/phase
-        path.write_text("#!/bin/sh\nexec "+command+"\n")
+        # 执行器只读自身和获准的副本，不能从另一个目录再加载验收脚本。
+        source = Path(__file__).read_text(encoding="utf-8")
+        path.write_text("#!"+sys.executable+"\n"+source.replace('if __name__ == "__main__":\n',
+                        'if __name__ == "__main__":\n    sys.argv += ["--worker", '+repr(phase)+']\n'))
         path.chmod(0o700)
     return project
 

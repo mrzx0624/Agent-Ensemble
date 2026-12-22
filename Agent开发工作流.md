@@ -14,13 +14,13 @@
 
 **图形界面**　Mac 打开项目只连接本机后台。在[设置](macos/README.md)手选 Codex、DSH 或自定义程序查看接入方式。工具栏「打开 Agent 项目」可按所选客户端查本机已有目录。Web 和 Mac 都可从铃铛进入「项目待办」。停写和异常先查原记录，再决定是否接手。点「协作脉络」查看引用、时间线与本版证据。只有整组任务都验收后才归档，可在「项目待办 → 已归档」恢复。
 
-**已有项目**　运行 `python3 agent-ensemble.pyz projects --agent codex` 或 `python3 agent-ensemble.pyz projects --agent dsh` 列出目录。加 `--open` 后按编号选择一个项目并启动控制台。列项目不读取对话，也不调用模型。
+**已有项目**　运行 `python3 agent-ensemble.pyz projects --agent codex` 或 `python3 agent-ensemble.pyz projects --agent dsh` 按来源和项目编号分组。加 `--open` 后选择项目，再选一个真实目录。列项目不读取对话，也不调用模型。需要[多目录协作](docs/engines.md#多目录协作)时，在终端逐个指定目录和子目标。建议目录不会自动获得权限。
 
 **模型与强度**　自主执行只在你选定的客户端内调整。每次开新会话前按职责、复杂度、返工和预算重新判断。展开交接记录，查看请求值、调整原因、客户端回报和 Token。复核或重做时优先核实对应步骤的证据，强度提高本身不能证明结果正确。详见[分配规则](docs/engines.md#模型与推理强度)。
 
-**自主执行**　每次执行或续作都由你指定 Agent。独立复核默认使用同一客户端的新会话，另选客户端用 `--reviewer`。在干净的 Git 仓库根目录运行 `python3 /路径/agent-ensemble.pyz run --goal "定位问题并列出复现步骤" --agent codex`，默认只读。控制台可预览命令，在终端执行才会调用模型并可能产生费用。生成候选补丁还需指定 `--write` 与 `--verify "可信的验证命令"`。验证会以本机用户权限运行候选代码。独立复核通过后，由统筹决定是否合入。详见 [预算、隔离与验收](README.md#自主执行)。
+**自主执行**　每次执行或续作都由你指定 Agent。独立复核默认使用同一客户端的新会话，另选客户端用 `--reviewer`。在干净的 Git 仓库根目录运行 `python3 /路径/agent-ensemble.pyz run --goal "定位问题并列出复现步骤" --agent codex`，默认只读。控制台可预览命令，在终端执行才会调用模型并可能产生费用。生成候选补丁还需指定 `--write` 与 `--verify "可信的验证命令"`。验证只在单独的断网副本中执行。执行进程不能读取相邻目录。隔离不可用时停止。独立复核通过后，由统筹决定是否合入。详见 [预算、隔离与验收](README.md#自主执行)。
 
-**其他执行器**　按[接入协议](docs/engines.md)指定项目外的可信程序用于只读分析或复核。程序以当前用户权限启动，需要单独核实。续作时重新指定，不能自动切换到它。升级单文件包请先[核对基线与目标](docs/updates.md)，保留原包以便回退。
+**其他执行器**　按[接入协议](docs/engines.md)指定项目外的可信程序用于只读分析或复核。程序在只读副本中运行，不能联网或继承客户端凭据。续作时重新指定，不能自动切换到它。升级单文件包请先[核对基线与目标](docs/updates.md)，保留原包以便回退。
 
 使用 Codex 原生插件时，解压插件包，进入 `agent-ensemble-codex`，执行 `python3 install.py install --project "/项目绝对路径"`。在新会话中选择「万籁有声 · Agent Ensemble」。同一 Codex 配置仅绑定一个项目，插件内已含 MCP 服务，无需重复手动注册。见 [安装、换绑和卸载](README.md#codex-原生插件)。
 
@@ -62,7 +62,7 @@ python3 agent-ensemble.pyz export 1 > 交接索引.json
 - 创建任务时标记 `high:true`、中途 `flag` 或累计两次退回后启用监督。先停写，再由独立监督会话用 `inspect` 核查范围和恢复条件。独立复核后还须用 `audit` 核验本版证据。进行中父任务升级风险会同步暂停未完成的子任务。
 - 这是本机协作记录。各会话自行申报身份和证据，程序检查分工和顺序，无法验证身份真实性、测试结论或授予权限。只给可信客户端接入，不写密钥和私有对话全文。记录按项目路径保存在 `~/.local/state/agent-ensemble/` 的 SQLite 文件，`AGENT_ENSEMBLE_HOME` 可指定存储目录。仅查看不会建库。
 
-**显式只读咨询**　将问题从标准输入送给 `python3 agent-ensemble.pyz ask codex` 或 `python3 agent-ensemble.pyz ask dsh` 会启动相应 CLI，可能使用账号额度并向模型提供项目上下文。沿用客户端已有插件和配置，执行前检查其外部工具权限。使用 [Codex 非交互模式](https://developers.openai.com/codex/noninteractive/) 或 [DSH Headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) 的只读模式，返回原会话 ID 和最终答复。DSH 命令行需要独立可用的认证。咨询结果不会自动登记、转发或通过验收。此入口已用模拟输出测试，未调用付费模型。
+**显式只读咨询**　将问题从标准输入送给 `python3 agent-ensemble.pyz ask codex` 或 `python3 agent-ensemble.pyz ask dsh` 会启动相应 CLI，可能使用账号额度并向模型提供项目上下文。请在干净的 Git 仓库根目录运行。咨询和自主执行都使用临时配置和隔离副本，不读取桌面登录。终端中 Codex 需要 `CODEX_API_KEY` 或 `OPENAI_API_KEY`，DSH 需要 `DEEPSEEK_API_KEY`。使用 [Codex 非交互模式](https://developers.openai.com/codex/noninteractive/) 或 [DSH Headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md) 的只读模式，返回原会话 ID 和最终答复。咨询结果不会自动登记、转发或通过验收。此入口已用模拟输出测试，未调用付费模型。
 
 **复现与迁移**　`python3 -B -m unittest discover -s agent_ensemble` 做离线回归。源码下用 `python3 -B agent_ensemble/cli.py pack agent-ensemble.pyz` 打包，目标需不存在。单文件内置 `ui`、`skill`、`guide`，分别向标准输出提供工作台 HTML、技能和本文。旧版用户请重新生成客户端配置并替换旧条目。先用 `doctor` 检查数据库路径。同一项目默认沿用旧库，任务记录和用户配置不随包分发。
 

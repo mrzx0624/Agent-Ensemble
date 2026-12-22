@@ -10,7 +10,8 @@ import zipfile
 
 sys.dont_write_bytecode = True
 import adapters
-from stdio_mcp import database_path, serve
+from stdio_mcp import database_path, serve_project
+from projects import canonical, project_path, root_key
 from workflow import Board, SERVER_ID, TITLE, TOOL_PREFIX, TOOLS
 
 ENTRY = Path(sys.argv[0]).resolve()
@@ -31,11 +32,11 @@ def pack(target, *, mcp_only=False):
         raise ValueError("请在源码目录打包")
     # 轻量包直接使用同一套协议、状态机和权限检查，不打入执行器或 Web 资源。
     files = {"__main__.py": SOURCE/("stdio_mcp.py" if mcp_only else "cli.py")}
-    modules = ["workflow.py", "progress.py"]
+    modules = ["workflow.py", "progress.py", "projects.py"]
     assets = [SKILL, "LICENSE"]
     if not mcp_only:
         modules += ["stdio_mcp.py", "adapters.py", "service.py", "runner.py", "workspace.py", "practice.py", "scheduler.py",
-                    "benchmark.py", "updates.py", "projects.py", "inference.py"]
+                    "benchmark.py", "updates.py", "inference.py", "process_scope.py"]
         assets += [PAGE, "Agent开发工作流.md", "万籁有声.svg", "agent_ensemble/console.html", "agent_ensemble/console.js"]
     files.update((name, SOURCE/name) for name in modules)
     files.update((name, SOURCE.parent/name) for name in assets)
@@ -49,7 +50,7 @@ def pack(target, *, mcp_only=False):
 
 
 def config(project, client):
-    args = ["-B", str(ENTRY), "--project", str(project), "mcp",
+    args = ["-B", str(ENTRY), "--project", str(project), "mcp", "--root-key", root_key(project),
             "--state-dir", str(database_path(project).parent.resolve())]
     server = dict(command=sys.executable, args=args)
     if client == "codex":
@@ -63,14 +64,26 @@ def config(project, client):
 def cli():
     p = argparse.ArgumentParser(description=f"{TITLE}\n{__doc__}",
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--project", type=Path, default=Path.cwd(), help="绑定项目目录，默认为当前目录")
+    p.add_argument("--project", type=Path, help="绑定项目目录，默认为当前目录")
     commands = p.add_subparsers(dest="cmd", required=True)
     projects = commands.add_parser("projects", help="只读列出手选 Agent 的本地项目目录")
     projects.add_argument("--agent", required=True, choices=["codex", "dsh"], help="项目来源，不会连接模型")
     projects.add_argument("--open", action="store_true", help="按编号选择一个已有项目，启动或复用本机控制台")
+    projects.add_argument("--inspect", metavar="ID", help="只读汇总一个项目的目录、任务与用量")
+    projects.add_argument("--stamp", help="与项目列表中的目录快照一致才继续")
+    projects.add_argument("--goal", help="按目标中的目录名建议工作范围，不授予权限")
+    projects.add_argument("--link", nargs=3, metavar=("AGENT", "ID", "STAMP"),
+                          help="在本次概览中关联另一来源的相同目录，不增加授权")
     import runner
     runner.options(commands.add_parser("run", help="显式在独立 Git 副本中调度本机 Agent，会调用模型"))
+    group = commands.add_parser("collaborate", help="仅在明确指定的项目目录内分步执行并独立复核")
+    runner.options(group)
+    group.add_argument("--source", choices=("codex", "dsh"), required=True, help="项目来源，执行客户端仍需 --agent")
+    group.add_argument("--workspace", required=True, help="项目 ID")
+    group.add_argument("--stamp", required=True, help="已核对的目录快照")
+    group.add_argument("--scope", action="append", required=True, metavar="KEY[=目标]", help="按顺序明确纳入一个目录，可重复")
     doctor = commands.add_parser("doctor", help="检查项目基线与客户端环境，不登录或调用模型")
+    doctor.add_argument("--root-key", help="仅检查已核对的项目目录")
     doctor.add_argument("--agent", choices=["codex", "dsh"], help="仅检查手选的客户端")
     commands.add_parser("queue", help="同一状态目录下的调用名额和各优先级排队数")
     commands.add_parser("insights", help="本项目按分工统计的验收、用量、方法试用与回退记录")
@@ -83,11 +96,13 @@ def cli():
     updates.options(commands.add_parser("update", help="单文件包离线增量更新"))
     for name, hint in [("start", "启动或复用项目后台"), ("serve", "前台运行实时控制台")]:
         srv = commands.add_parser(name, help=hint)
+        srv.add_argument("--root-key", help="校验已选目录的身份")
         srv.add_argument("--port", type=int, default=0, help="本机端口，默认自动选择")
     commands.add_parser("status", help="查看后台状态及私有控制台链接")
     commands.add_parser("stop", help="停止本项目后台").add_argument("--instance", help="只停止指定实例")
-    commands.add_parser("mcp", help="启动 stdio MCP 服务").add_argument(
-        "--state-dir", type=Path, help="固定任务库目录，避免不同启动环境连接到同号任务")
+    mcp = commands.add_parser("mcp", help="启动 stdio MCP 服务")
+    mcp.add_argument("--root-key", help="仅连接已核对过的真实目录")
+    mcp.add_argument("--state-dir", type=Path, help="固定任务库目录，避免不同启动环境连接到同号任务")
     commands.add_parser("skill", help="输出内置协作技能")
     commands.add_parser("ui", help="输出离线工作台 HTML")
     commands.add_parser("guide", help="输出操作手册")
@@ -111,19 +126,44 @@ def cli():
     cmd.add_argument("--timeout", type=int, default=180)
     a = p.parse_args()
     if a.cmd == "projects":
-        from projects import catalog, select_project
+        from projects import catalog, select_project, checked_project, inspect_project
+        if a.open and a.project is not None:
+            p.error("不能通过 --open 切换已绑定的 --project，请单独选择项目")
         data = catalog(a.agent)
+        if a.inspect:
+            if a.open:
+                p.error("请单独打开一个目录")
+            selected = checked_project(data, a.inspect, a.stamp)
+            linked = None
+            if a.link:
+                source, ident, stamp = a.link
+                if source == a.agent:
+                    p.error("请指定另一个客户端的项目")
+                linked = checked_project(catalog(source), ident, stamp)
+            return inspect_project(selected, a.goal, linked)
+        if a.stamp or a.link or a.goal:
+            p.error("请提供 --inspect 和 --stamp")
         if not a.open:
             return data
         selection = select_project(data)
         if selection is None:
             return {"cancelled": True}
-        a.cmd, a.project, a.port = "start", selection, 0
+        a.cmd, a.project, a.port, a.root_key = "start", Path(selection["path"]), 0, selection["key"]
+    if a.cmd == "collaborate":
+        if a.project is not None:
+            p.error("单目录 --project 不能扩展到项目组，请使用 run")
+        return runner.collaborate(a)
+    a.project = a.project or Path.cwd()
     if a.cmd == "update":
         return updates.run(a)
     # 目录被改名或移走后，仍能用原绝对路径找回并停止后台。
     existing = a.cmd not in ("status", "stop")
-    project = a.project.expanduser().resolve(strict=existing)
+    project = a.project.expanduser()
+    if existing:
+        project = canonical(project)
+        root_key(project, getattr(a, "root_key", None))
+    else:
+        project = project_path(project)
     if existing and not project.is_dir():
         p.error("项目目录不存在")
     store = database_path(project)
@@ -147,7 +187,7 @@ def cli():
         from service import service
         return service(a, project, board, ENTRY, asset)
     if a.cmd == "mcp":
-        return serve(TOOLS, board.invoke)
+        return serve_project(project, board, a.root_key)
     if a.cmd == "config":
         return config(project, a.client)
     if a.cmd == "doctor":
@@ -161,10 +201,14 @@ def cli():
         return asset({"ui": PAGE, "skill": SKILL, "guide": "Agent开发工作流.md"}[a.cmd])
     if a.cmd == "ask":
         import threading
+        import tempfile
         from scheduler import slot
+        from workspace import Workspace
         prompt = sys.stdin.read()
-        with slot(board.path, "normal", threading.Event(), a.timeout):
-            return adapters.ask(a.client, project, prompt, a.timeout)
+        with runner.project_lock(project, None, False), slot(board.path, "normal", threading.Event(), a.timeout):
+            with tempfile.TemporaryDirectory(prefix="ensemble-ask-") as tmp:
+                isolated = Workspace(project, Path(tmp)).fork(scope=[])
+                return adapters.ask(a.client, isolated, prompt, a.timeout, sources=(project,))
     if a.cmd in ("export", "report"):
         rows = board.export(a.id)
         if a.cmd == "export":

@@ -87,19 +87,45 @@ class ServiceTest(unittest.TestCase):
         (home/".codex-global-state.json").write_text(json.dumps(
             {"local-projects":{"one":{"name":"组合", "rootPaths":[str(self.root),str(other)]}}}))
         self.assertEqual(self.cli("projects","--agent","dsh")["projects"],[])
-        self.assertEqual([p["path"] for p in self.cli("projects","--agent","codex")["projects"]],
-                         [str(self.root),str(other)])
+        item, = self.cli("projects","--agent","codex")["projects"]
+        self.assertEqual([p["path"] for p in item["roots"]], [str(self.root),str(other)])
+        self.cli("create",json.dumps(dict(title="同号任务",check="只在本项目",agent="Local",ref="operator")))
+        info = self.cli("projects","--agent","codex","--inspect",item["id"],"--stamp",item["stamp"])
+        self.assertEqual(info["counts"], {"ready":1})
+        self.assertFalse(info["roots"][1]["tasks"])
+        self.assertEqual(json.load(self.request("/api/state"))["rootKey"],item["roots"][0]["key"])
         self.assertFalse(self.cli("status",project=other)["running"])
         self.request("/api/projects/codex", status=404)
         command=[sys.executable, "-B", Path(__file__).with_name("cli.py"), "projects","--agent","codex","--open"]
         def choose(line):
             return json.loads(subprocess.check_output(command, input=line, env=self.env, stderr=subprocess.PIPE, timeout=15))
         self.assertTrue(choose(b"\n")["cancelled"])
-        self.assertEqual(choose(b"1\n")["instance"], self.first["instance"])
-        opened = choose(b"2\n")
+        self.assertEqual(choose(b"1\n1\n")["instance"], self.first["instance"])
+        opened = choose(b"1\n2\n")
         self.addCleanup(self.cli, "stop", "--instance", opened["instance"], project=other)
         self.assertEqual(opened["project"], str(other))
         self.assertNotEqual(opened["instance"], self.first["instance"])
+
+    def test_replaced_root_cannot_reuse_service(self):
+        root = self.root/"replacement"
+        root.mkdir()
+        value = self.start(root)
+        original = self.url, self.token
+        try:
+            self.url = urlsplit(value["url"])
+            self.token = parse_qs(self.url.fragment)["token"][0]
+            stream = self.request("/api/events")
+            self.assertTrue(stream.readline().startswith(b"data: "))
+            stream.readline()
+            root.rename(self.root/"original")
+            root.mkdir()
+            self.assertEqual(stream.readline(), b"")
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.cli("start","--root-key",value["root_key"],project=root)
+            self.request("/api/state",status=409)
+            self.request("/api/create",{},status=409)
+        finally:
+            self.url,self.token = original
 
     def test_lifecycle(self):
         self.assertFalse(self.cli("start")["started"])

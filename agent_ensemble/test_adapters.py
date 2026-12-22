@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import threading
 import time
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import adapters
+import process_scope
 
 
 _STUB = r"""
@@ -49,14 +51,30 @@ args = sys.argv[1:]
 assert args[-1] == "-" and os.environ["AGENT_ENSEMBLE_ASK_ACTIVE"] == "1"
 prompt = sys.stdin.read()
 ref = str(uuid.uuid4())
+if prompt == "boundary":
+    assert Path(os.environ["TMPDIR"]).is_relative_to(Path(os.environ["HOME"]))
+    assert "AGENT_ENSEMBLE_HOME" not in os.environ and "PRIVATE_FIXTURE" not in os.environ
+    assert os.environ.get("CODEX_HOME",os.environ.get("DSH_HOME")) == os.environ["HOME"]
+    for filename in ("../outside", "alias"):
+        try:
+            Path(filename).read_text()
+        except OSError:
+            continue
+        raise AssertionError("read beyond the authorized folder")
+    for filename in ("../outside","alias","inside"):
+        try:
+            Path(filename).write_text("changed")
+        except OSError:
+            continue
+        raise AssertionError("unexpected write")
+    assert Path("inside").read_text()=="source"
 if prompt == "timeout":
     import fcntl
-    lease = open("running", "wb")
+    lease = open("running", "rb")
     fcntl.flock(lease, fcntl.LOCK_EX)
     subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], pass_fds=(lease.fileno(),))
     sys.exit(0)  # 子进程继承 stdout 和锁，退出时自然释放
 if prompt == "cancel":
-    Path("waiting").touch()
     time.sleep(30)
 if prompt == "large":
     print("x" * 65536)
@@ -110,13 +128,83 @@ class AdapterTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.path = Path(tmp.name)
-        cli = self.path / "fake"
+        placeholder = patch.dict(os.environ, CODEX_API_KEY="fixture", OPENAI_API_KEY="fixture", DEEPSEEK_API_KEY="fixture")
+        placeholder.start()
+        self.addCleanup(placeholder.stop)
+        self.path = Path(tmp.name) / "project"
+        self.path.mkdir()
+        cli = self.path.parent / "fake"
         cli.write_text("#!" + sys.executable + "\n" + _STUB, encoding="utf-8")
         cli.chmod(0o700)
         mock = patch.object(adapters, "doctor", return_value=dict(codex=str(cli), dsh=str(cli)))
         mock.start()
         self.addCleanup(mock.stop)
+
+    def test_clients_cannot_come_from_source_directory(self):
+        for agent in ("codex", "dsh"):
+            with self.assertRaisesRegex(ValueError, "项目内程序"):
+                adapters.ask(agent, self.path, "scope", 5, sources=(self.path.parent,))
+
+    def test_os_boundary_for_native_and_ask(self):
+        outside = self.path.parent / "outside"
+        outside.write_text("private")
+        (self.path / "inside").write_text("source")
+        (self.path / "alias").symlink_to(outside)
+        with patch.dict(os.environ, PRIVATE_FIXTURE="fake"):
+            for agent in ("codex", "dsh"):
+                result = adapters.ask(agent, self.path, "boundary", 10)
+                self.assertEqual(result["text"], "boundary")
+        self.assertEqual(outside.read_text(), "private")
+        self.assertEqual((self.path / "inside").read_text(), "source")
+
+    def test_scoped_verification_rejects_outside_files_and_programs(self):
+        outside = self.path.parent / "outside"
+        outside.write_text("private")
+        (self.path / "alias").symlink_to(outside)
+        code = """
+from pathlib import Path
+Path("inside").write_text("local")
+for path in (Path("../outside"),Path("alias")):
+    try:
+        path.read_text()
+    except OSError:
+        pass
+    else:
+        raise AssertionError("read outside the project")
+    try:
+        path.write_text("forbidden")
+    except OSError:
+        pass
+    else:
+        raise AssertionError("wrote outside the project")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            command, env = process_scope.scoped_command(["python3", "-c", code], self.path, tmp, write=True)
+            subprocess.run(command, cwd=self.path, env=env, check=True, timeout=8)
+            with self.assertRaisesRegex(ValueError, "范围"):
+                process_scope.scoped_command([self.path.parent/"fake"], self.path, tmp, write=True)
+        self.assertEqual((self.path/"inside").read_text(), "local")
+        self.assertEqual(outside.read_text(), "private")
+
+    def test_scope_unavailable_stops_before_launch(self):
+        with patch("process_scope.subprocess.run", side_effect=PermissionError), patch("adapters.subprocess.Popen") as launch:
+            with self.assertRaisesRegex(ValueError, "无法建立项目进程隔离"):
+                adapters.ask("codex", self.path, "boundary", 5)
+            launch.assert_not_called()
+
+    def test_linux_isolation_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "platform", "linux"), \
+                patch("process_scope.subprocess.run"), tempfile.TemporaryFile() as memory:
+            command, env = process_scope.scoped_command([self.path.parent/"fake"], self.path, tmp, agent="codex")
+            for flag in ("--unshare-all", "--clearenv", "--new-session", "--remount-ro"):
+                self.assertIn(flag, command)
+            self.assertNotIn("CODEX_API_KEY", env)
+            with patch.object(os, "memfd_create", create=True, side_effect=lambda name: os.dup(memory.fileno())):
+                with process_scope.client_command(command, env, {"CODEX_API_KEY": "private-test"}) as launch:
+                    args, public, descriptors = launch
+                    self.assertNotIn("private-test", repr((args,public)))
+                    self.assertIn(b"CODEX_API_KEY\0private-test\0", os.read(descriptors[0], 100))
+            self.assertNotIn("--share-net",process_scope._linux(self.path, Path(tmp), self.path/"fake", False, "external"))
 
     def test_modes_sessions_and_usage(self):
         self.assertEqual(adapters.METERED, {"codex", "external"})
@@ -231,6 +319,11 @@ class AdapterTest(unittest.TestCase):
     def test_external_permissions(self):
         with self.assertRaisesRegex(ValueError, "写入"):
             adapters.run_agent("external", self.path, "demo", 2, write=True)
+        (self.path/"fake").write_text("external")
+        (self.path/"fake").chmod(0o700)
+        with patch.object(adapters, "doctor", return_value={"codex": str(self.path/"fake")}), \
+                self.assertRaisesRegex(ValueError, "项目内程序"):
+            adapters.ask("codex", self.path, "demo", 2)
         with self.assertRaisesRegex(ValueError, "项目外"):
             adapters.run_agent("external", self.path, "demo", 2, executor=self.path.resolve()/"fake")
         with patch.dict(os.environ, AGENT_ENSEMBLE_ASK_ACTIVE="1"), self.assertRaisesRegex(ValueError, "再次"):
@@ -246,6 +339,7 @@ class AdapterTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "取消"):
             adapters.run_agent("codex", self.path, "cancel", 5, cancel=event, on_alert=alerts.append)
         self.assertEqual(alerts, [])
+        (self.path / "running").touch()
         with self.assertRaisesRegex(ValueError, "超时"):
             adapters.run_agent("codex", self.path, "timeout", 1, on_alert=alerts.append, stall_seconds=.1)
         self.assertEqual(len(alerts), 1)

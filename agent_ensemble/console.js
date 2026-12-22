@@ -34,7 +34,7 @@ const agentOptions=`<option value="">请选择 Agent</option><option value="code
 const checks=['review','audit','accept','hold','stopping'];
 const modal=$('modal');
 let tasks=[],current=null,selected=null,project='',filter='all',loaded=false,requestSeq=0,toastTimer;
-let entryPath='',storeDir='',instance='',preferences={calls:''},visibleTasks=40,visibleEvents=30,exampleStep=0;
+let entryPath='',storeDir='',instance='',rootKey='',preferences={calls:''},visibleTasks=40,visibleEvents=30,exampleStep=0;
 let token=new URLSearchParams(location.hash.slice(1)).get('token'),signer='local';
 try{
   if(token)sessionStorage.setItem('session',token);
@@ -474,7 +474,7 @@ async function sync(focus,seq){
       }catch{}
     }
     project=s.project;tasks=s.tasks;loaded=true;instance=s.instance;
-    entryPath=s.entry||'';storeDir=s.storeDir||'';
+    entryPath=s.entry||'';storeDir=s.storeDir||'';rootKey=s.rootKey||'';
     if(!sameList||!knownIssues)refreshInbox();
     const base=project.split(/[/\\]/).filter(Boolean).pop()||project;
     $('projectName').textContent=base;$('project').title=project;
@@ -511,7 +511,7 @@ async function sync(focus,seq){
 function locked(){
   clearTimeout(retry);stream?.abort();
   connected=false;loaded=false;tasks=[];current=null;selected=null;
-  requestSeq++;entryPath='';storeDir='';project='';instance='';
+  requestSeq++;entryPath='';storeDir='';project='';instance='';rootKey='';
   $('main').classList.remove('selected','fresh');$('search').disabled=true;
   $('new').hidden=false;$('projectName').textContent='实时控制台';$('project').title='项目与接入';$('mobileProject').textContent='';
   connection('lost','需要链接');$('new').disabled=$('insights').disabled=true;
@@ -587,7 +587,7 @@ function pythonCommand(){
 }
 function commandBase(mode,path){
   const script=mode==='installed'&&entryPath?shellQuote(entryPath):mode==='source'?'-B agent_ensemble/cli.py':'agent-ensemble.pyz';
-  return pythonCommand()+script+' --project '+shellQuote(path);
+  return pythonCommand()+script+(path===undefined?'':' --project '+shellQuote(path));
 }
 function setup(){
   if(!loaded)return help();
@@ -614,8 +614,8 @@ function setup(){
   picker.onchange=()=>{
     const choice=picker.value;
     if(!clients.includes(choice)){$('accessSteps').innerHTML='';return}
-    const check=`<h3>打开已有项目</h3><p>在 Mac 客户端点「打开 Agent 项目」，或在本机终端运行下方命令，按编号选择。当前项目的网页不会获取其他项目的路径。</p>
-      ${snippet('projectsCmd',base+' projects --agent '+choice+' --open')}
+    const check=`<h3>打开已有项目</h3><p>在 Mac 客户端点「打开 Agent 项目」，或在终端运行下方命令。先按编号区分同名项目，再选工作目录。当前网页只连接已选目录。</p>
+      ${snippet('projectsCmd',base?commandBase('installed')+' projects --agent '+choice+' --open':'')}
       <div class="between"><h3>本机环境</h3>${button('diagnose','检查所选 Agent','link','refresh')}</div>
       <p>仅检查本机程序和项目基线，不登录、不调用模型。</p><div id="diagnostics" class="previewList" role="status"></div>`;
     $('accessSteps').innerHTML=choice==='codex'?`<h3>Codex 原生插件</h3><p>解压插件包，进入含 install.py 的目录。核对绑定项目后运行，在新会话中启用插件。</p>
@@ -758,6 +758,10 @@ function runCommand(t,path,options){
   if((options.tokens||options.reserve)&&usesDSH(options))throw Error(dshBudgetHint);
   if(options.priority&&!['urgent','normal','low'].includes(options.priority))throw Error('请选择有效的队列优先级。');
   let cmd=commandBase(options.entry,path)+' run '+t.id+' --agent '+agent;
+  if(rootKey){
+    if(!/^[0-9a-f]{24}$/.test(rootKey)||path!==project)throw Error('项目目录已变化，请重新连接。');
+    cmd+=' --root-key '+rootKey;
+  }
   if(resume)cmd+=' --resume';
   else if(options.rigorous)cmd+=' --rigorous';
   if(options.priority&&options.priority!=='normal')cmd+=' --priority '+options.priority;
@@ -806,7 +810,7 @@ function runDialog(chosen=''){
     </div>
     <p id="modelHint" class="autoRoute" role="status" hidden></p>
     <label id="verifyLabel" hidden>本机验证命令<input name="verify" autocomplete="off" maxlength="512" placeholder="例如 python3 -m unittest"></label>
-    <p id="verifyHint" hidden>补丁须经独立复核。验证以本机权限运行候选代码，失败日志末尾可能发给模型。只用可信命令，不含凭据、管道或重定向。</p>
+    <p id="verifyHint" hidden>验证在断网的隔离副本中执行，补丁须经独立复核。失败日志末尾可能发给模型。只用可信命令，不含凭据、管道或重定向。</p>
     <label>运行入口<select name="entry">${entryPath?'<option value="installed">当前后台 · 任意目录</option>':''}<option value="bundle">单文件包所在目录</option><option value="source">万籁有声源码根目录</option></select></label>
     <label class="checkbox"><input name="rigorous" type="checkbox" aria-describedby="rigorHint">严格验收</label>
     <p id="rigorHint">动工前独立设计用例，交付前互测，最后独立复核。</p>
@@ -821,10 +825,11 @@ function runDialog(chosen=''){
       <p id="budgetHint"></p>
     </details>
     <div id="executorPanel" hidden><label>可信程序的绝对路径<input name="executor" autocomplete="off" placeholder="/绝对路径/可执行文件"></label>
-      <p>仅限支持 agent-ensemble/1 协议的本机程序。它将以你的系统权限读取项目副本，不受系统沙箱限制。仅使用已核实的程序。本页不保存路径。</p></div>
+      <p>仅使用已核实且支持 agent-ensemble/1 协议的本机程序。程序只读访问当前目录副本，禁止联网。本页不保存路径。</p></div>
     <label>终端命令<textarea class="helpCode" readonly id="runPreview" rows="4" spellcheck="false"></textarea></label>
     <p>在 macOS 或 Linux 终端中运行。请核对项目路径，确保它是 Git 仓库根目录，且没有未提交的改动。</p>
-    <p>手动运行时会向模型提供项目上下文，可能产生费用。任务在隔离副本执行，结果保存在项目外。</p>`,'复制命令',async data=>{
+    <p>仅授权当前目录的隔离副本。隔离不可用时停止。结果保存在本机应用数据目录。</p>
+    <p>调用模型可能产生费用。终端须提供 Codex 或 DSH 所需的 API 密钥，不沿用桌面登录。请勿在此粘贴密钥。</p>`,'复制命令',async data=>{
       if(current?.id!==t.id||current.rev!==t.rev||project!==path||!canRun(current)||!sameResume(current,t))throw Error('任务已更新，请关闭窗口并核对最新记录。');
       await copy(runCommand(t,path,data));
     });

@@ -56,6 +56,68 @@ class WorkspaceTest(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
         self.assertEqual(list(self.area.iterdir()), [])
+        with patch.dict(os.environ, PATH=str(local.parent)+os.pathsep+os.environ["PATH"]):
+            workspace = Workspace(self.repo, self.area)
+            workspace.check()
+            self.assertNotIn(b"filter.sample", (workspace.fork()/".git/config").read_bytes())
+        self.assertFalse(marker.exists())
+        self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+
+    def test_repository_config_and_history_are_excluded(self):
+        old = self.git("rev-parse", "HEAD^").strip()
+        head = self.git("rev-parse", "HEAD").decode().strip()
+        self.git("pack-refs", "--all")
+        self.git("repack", "-ad")
+        (self.repo/".git/config").write_text("[broken config\n")
+        self.assertIsNone(baseline(self.repo, self.area))
+        workspace = Workspace(self.repo, self.area)
+        self.assertEqual(workspace.head, head)
+        self.assertEqual(self.git("cat-file", "--batch-check", cwd=workspace.fork(), data=old+b"\n"),
+                         old+b" missing\n")
+        (self.repo/".git/HEAD").write_text(head+"\n")
+        workspace.check()
+
+    def test_git_metadata_cannot_borrow_another_directory(self):
+        meta = self.repo/".git"
+        def blocked():
+            self.assertIsNotNone(baseline(self.repo, self.area))
+            with self.assertRaises(ValueError):
+                Workspace(self.repo, self.area)
+        for target in (meta, meta/"refs", meta/"HEAD", meta/"objects", meta/"index"):
+            with self.subTest(target=target.name):
+                saved = self.area/"saved"
+                target.rename(saved)
+                target.symlink_to(saved)
+                blocked()
+                target.unlink()
+                saved.rename(target)
+        alternate = meta/"objects/info/alternates"
+        alternate.parent.mkdir(exist_ok=True)
+        alternate.write_text(str(self.area)+"\n")
+        blocked()
+        alternate.unlink()
+        meta.rename(self.area/"outside.git")
+        meta.write_text("gitdir: "+str(self.area/"outside.git")+"\n")
+        blocked()
+
+    def test_tracked_hardlinks_and_redirected_subdirectories_are_rejected(self):
+        package = self.repo/"pkg"
+        package.mkdir()
+        (package/"example").write_text("example")
+        self.commit()
+        workspace = Workspace(self.repo, self.area)
+        outside = self.area/"alias"
+        os.link(package/"example", outside)
+        with self.assertRaisesRegex(ValueError, "硬链接"):
+            workspace.check()
+        self.assertIsNotNone(baseline(self.repo, self.area))
+        outside.unlink()
+        package.rename(outside)
+        package.symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "软链接"):
+            workspace.check()
+        with self.assertRaisesRegex(ValueError, "软链接"):
+            Workspace(self.repo, self.area)
 
     def test_preflight_project_limits(self):
         def check():

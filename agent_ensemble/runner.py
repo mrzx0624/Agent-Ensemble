@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePosixPath
 
 import adapters
@@ -24,6 +25,7 @@ from scheduler import PRIORITIES, slot
 from progress import Progress, command_id
 from workflow import TOOL_PREFIX, infer_route, pending, require
 from workspace import Workspace
+from projects import canonical, root_key
 
 
 def options(cmd):
@@ -33,7 +35,8 @@ def options(cmd):
     cmd.add_argument("--level", type=int, choices=range(4), help=argparse.SUPPRESS)
     cmd.add_argument("--agent", choices=tuple(adapters.ENGINES), required=True, help="手动指定本次 Agent，不会自动切换")
     cmd.add_argument("--reviewer", choices=tuple(adapters.ENGINES), help="独立复核客户端，默认使用同类新会话")
-    cmd.add_argument("--executor", type=Path, help="external 专用，须为项目外可信的绝对路径。仅在副本只读运行，以本机用户权限启动")
+    cmd.add_argument("--root-key", help="仅允许在已核对的真实项目目录上执行")
+    cmd.add_argument("--executor", type=Path, help="external 专用，须为项目外可信程序的绝对路径。仅可读取隔离副本，禁用网络")
     cmd.add_argument("--allow-fallback", choices=["codex", "dsh"], help=argparse.SUPPRESS)
     cmd.add_argument("--resume", action="store_true", help="按 ID 复用已完成的步骤，预算累计，写模式须重填原验证命令")
     cmd.add_argument("--stall-seconds", type=int, default=90, help="无进展提醒秒数，0 仅检测重复操作")
@@ -157,12 +160,9 @@ def plan(data, write, *, correction=False):
 
 
 def verify(argv, cwd, timeout, cancel):
-    # 验证命令只能来自操作者。其运行权限等同本地用户，副本只提供文件隔离。
-    with tempfile.TemporaryFile() as output:
-        env = {k: v for k, v in os.environ.items()
-               if k in ("PATH", "LANG", "HOME", "TMPDIR", "LC_ALL", "VIRTUAL_ENV", "JAVA_HOME",
-                        "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED")}
-        env.update(PYTHONDONTWRITEBYTECODE="1", AGENT_ENSEMBLE_ASK_ACTIVE="1")
+    from process_scope import scoped_command
+    with tempfile.TemporaryDirectory(prefix="ensemble-verify-") as tmp, tempfile.TemporaryFile() as output:
+        argv, env = scoped_command(argv, cwd, tmp, write=True)
         with subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                               stdout=output, stderr=subprocess.STDOUT) as proc:
             deadline = time.monotonic() + timeout
@@ -307,7 +307,7 @@ class Run:
                     sessions=list(self.sessions), stats=stats, peak=self.peak, routes=self.router.history)
 
     def checkpoint(self, steps):
-        state = dict(rigorous=self.a.rigorous, cases=self.cases, consults=self.consults, cross_methods=self.cross_methods,
+        state = dict(root_key=self.a.root_key, rigorous=self.a.rigorous, cases=self.cases, consults=self.consults, cross_methods=self.cross_methods,
                      reservation=self.a.reserve_tokens, receipts=True, head=self.ws.head, goal=self.goal, review_context=self.review_context,
                      criteria=self.criteria, steps=steps, runner=self.claim_ref,
                      allowed=self.allowed, repairs=self.repairs, correction=self.correction, title=self.task["title"],
@@ -325,6 +325,7 @@ class Run:
         self.progress = Progress(self.board, t["id"])
         self.guard()
         data, patch, used = self.progress.load()
+        require(data.get("root_key") == a.root_key, "项目目录身份已变化或旧断点缺少目录标识，请核对后重新发起任务")
         require(data["head"] == self.ws.head and data["verify"] == command_id(a.argv),
                 "基线或验证命令已变化，不能复用断点")
         require(t["title"] == data["title"] and data["criteria"] ==
@@ -473,6 +474,7 @@ class Run:
         key = None
         try:
             result = adapters.run_agent(agent, path, RULES+"\n"+prompt, self.a.timeout, write=write, cancel=self.stop,
+                                        sources=getattr(self.a, "sources", (self.ws.project,)),
                                         executor=self.a.executor if agent == "external" else None, role=role,
                                         on_alert=lambda text: self.alerts.put(f"{role} · {agent} · {text}"),
                                         stall_seconds=self.a.stall_seconds, inference=inference)
@@ -542,6 +544,9 @@ class Run:
         # 评审会话已接收完整编号列表，另保留非重复的总体要求和交接。
         self.goal = goal + ("\n验收条件："+criteria if criteria != goal else "") + handoff
         self.review_context = (goal if criteria != goal else "") + handoff
+        if getattr(a, "handoff", None):
+            # 上一目录的交付标识只供执行会话追溯，避免干扰本目录的独立验收。
+            self.goal += "\n"+a.handoff
         self.criteria = [s.strip() for s in criteria.splitlines() if s.strip()]
         level = self.task["level"] if self.task else a.level
         auto = level is None
@@ -576,6 +581,8 @@ class Run:
             raise ValueError("已转入独立监督，不执行写入")
         if self.task["state"] == "ready":
             self.claim()
+        if getattr(a, "handoff", None):
+            self.note("调度", a.handoff)
         if planner:
             self.note("架构" if len(steps)>1 or level==3 else "规划",
                       " · ".join(f"{i} {short(s['goal'],30)}"+(" ← "+",".join(map(str,s["after"])) if s["after"] else "")
@@ -592,6 +599,7 @@ class Run:
     def guard(self):
         self.flush_alerts()
         require(not self.stop.is_set(), "已停止")
+        root_key(self.ws.project, self.a.root_key)
         live = self.refresh()
         require(live["control_rev"] == self.task["control_rev"] and not live["children"],
                 "其他会话已更改任务，停止并重读")
@@ -791,9 +799,9 @@ class Run:
         role = "互测" if cross else "评审"
         reviewer = self.reviewer()
         prompt = "独立只读复核。未实际核实、缺证或超出范围都应 reject。不能只凭实现会话的结论作判断。\n"
+        prompt += f"交付标识：{artifact}\n"
         if self.review_context:
             prompt += f"总体要求：{self.review_context}\n"
-        prompt += f"交付标识：{artifact}\n"
         if self.a.write:
             if reviewer == "dsh":
                 require(len(content) <= 24000 and b"GIT binary patch" not in content,
@@ -1007,8 +1015,100 @@ def check_meter(args):
                 "当前 DSH 适配器无法完整计量 token，请改用 --max-calls，或仅使用支持计量的执行器")
 
 
-def run(args, project, board):
+@contextmanager
+def project_lock(project, key, write):
+    """按真实目录持锁，工作空间、客户端或任务库别名不能绕过写入互斥。"""
     require(os.name == "posix", "仅支持 POSIX 本机环境")
+    import fcntl
+    key = root_key(project, key)
+    fd = os.open(project, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_EX if write else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("该项目目录已有冲突的执行会话，请等待释放") from None
+        require(os.path.samestat(os.fstat(fd), os.stat(project, follow_symlinks=False)), "目录已被替换")
+        yield root_key(project, key)
+    finally:
+        os.close(fd)
+
+
+def run(args, project, board):
+    with project_lock(project, args.root_key, args.write) as args.root_key:
+        return _run_locked(args, project, board)
+
+
+def collaborate(args):
+    """不同目录独立运行，共享总预算，仅传递经独立复核的版本回执。"""
+    from projects import catalog, checked_project
+    from stdio_mcp import database_path
+    from workflow import Board
+    from workspace import baseline
+
+    def current():
+        return checked_project(catalog(args.source), args.workspace, args.stamp)
+
+    require(args.goal and args.goal.strip() and not (args.id is not None or args.resume or args.auto_finish
+                               or args.level is not None or args.root_key or args.allow_fallback),
+            "项目协作仅支持新目标，必须逐目录独立复核并由人工验收")
+    require(not args.write or infer_route(args.goal,args.check or "")[0] != 0, "只读目标不允许写入")
+    require(1 <= len(args.scope) <= 12, "请明确指定 1 至 12 个项目目录")
+    available = {r["key"]: r for r in current()["roots"] if r["available"]}
+    targets = {}
+    for item in args.scope:
+        key, _, goal = item.partition("=")
+        require(key in available and key not in targets, "目录失效、重复或不属于所选项目")
+        folder = canonical(available[key]["path"])
+        require(not any(folder.is_relative_to(p) or p.is_relative_to(folder) for p, _ in targets.values()),
+                "不能将相互嵌套的目录作为独立的执行范围")
+        targets[key] = folder, (goal.strip() or args.goal)
+    total = len(targets)
+    limit = args.max_calls if args.max_calls is not None else min(32, total*9)
+    minimum = 3 + 2*int(args.rigorous)
+    require(total*minimum <= limit <= 32, "调用额度不足以给每个目录保留规划、执行与独立复核，或总上限超过 32")
+    tokens = args.max_tokens
+    check_meter(args)
+    require(tokens is None or total*minimum*(args.reserve_tokens or 1) <= tokens < 2**63,
+            "Token 余量不足以覆盖所有目录")
+    batch = secrets.token_hex(6)
+    results = []
+    with ExitStack() as locks:
+        for key, (folder, goal) in targets.items():
+            locks.enter_context(project_lock(folder, key, args.write))
+            require(len(goal.encode("utf-16-le")) <= 1400 and goal.strip(), "子目标须为 1 至 700 字")
+            require(not args.write or infer_route(goal,args.check or "")[0] != 0, "只读子目标不允许写入")
+            if args.executor:
+                adapters.external_program(args.executor, folder)
+            problem = baseline(folder, database_path(folder))
+            require(not problem, problem)
+        for index, (key, (folder, goal)) in enumerate(targets.items()):
+            current()
+            remaining = total-index
+            part = argparse.Namespace(**vars(args))
+            part.sources = tuple(folder for folder, _ in targets.values())
+            part.root_key, part.goal = key, goal
+            if not part.check and goal != args.goal:
+                part.check = args.goal
+            part.max_calls = limit // remaining
+            part.max_tokens = None if tokens is None else tokens // remaining
+            part.reviewer = args.reviewer or args.agent
+            part.handoff = f"项目协作 {batch} · 目录 {index+1}/{total}。仅在本次副本内处理目标。"
+            if results:
+                part.handoff += f" 上一目录已独立复核，交付 {results[-1]['artifact']}。"
+            root_key(folder, key)
+            result = _run_locked(part, folder, Board(database_path(folder)))
+            require(result["state"] == "accept" and result.get("artifact"), "上一目录尚未通过独立复核")
+            limit -= result["calls"]
+            if tokens is not None:
+                tokens -= result["tokens"]
+            results.append(dict(key=key, **{k:result[k] for k in
+                                ("id","state","base","artifact","path","calls","tokens","unknown_calls")}))
+        current()
+    return dict(workspace=args.workspace, batch=batch, results=results,
+                calls=sum(r["calls"] for r in results), remaining_tokens=tokens)
+
+
+def _run_locked(args, project, board):
     require((args.id is None) != (args.goal is None), "请指定任务 ID 或 --goal 目标")
     if args.goal is not None:
         args.goal = args.goal.strip()

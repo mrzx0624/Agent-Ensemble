@@ -6,7 +6,9 @@ from pathlib import Path
 import io
 import sqlite3
 from unittest.mock import patch
-from projects import catalog, dsh_projects, select_project
+from projects import catalog, checked_project, dsh_projects, inspect_project, root_key, select_project
+from stdio_mcp import database_path
+from workflow import Board
 
 
 class DSHProjectsTest(unittest.TestCase):
@@ -26,7 +28,7 @@ class DSHProjectsTest(unittest.TestCase):
                     "d": {"path": "/unsafe\npath"}, "e": ["invalid"]}}}
         self.file.write_text(json.dumps(data))
         self.assertEqual(list(dsh_projects(self.home)),
-                         [("项目", "/Users/local/项目"), ("自定义名称", "/Users/local/project one")])
+                         [("b", "项目", "/Users/local/项目"), ("a", "自定义名称", "/Users/local/project one")])
 
     def test_dsh_missing_malformed_and_oversized(self):
         self.assertEqual(list(dsh_projects(self.home)), [])
@@ -56,7 +58,7 @@ class ProjectSelectionTest(unittest.TestCase):
         self.b = self.home/"项目 乙"
         self.a.mkdir()
         self.b.mkdir()
-        isolate = patch.dict(os.environ, CODEX_HOME=str(self.root))
+        isolate = patch.dict(os.environ, CODEX_HOME=str(self.root), AGENT_ENSEMBLE_HOME=str(self.home/"state"))
         isolate.start()
         self.addCleanup(isolate.stop)
 
@@ -74,10 +76,12 @@ class ProjectSelectionTest(unittest.TestCase):
         db.close()
         with patch("projects.dsh_projects", side_effect=AssertionError), patch("projects._index", side_effect=AssertionError):
             data = catalog("codex", self.home)
-        self.assertEqual(data["projects"], [dict(name="同一项目", path=str(p)) for p in (self.b, self.a)])
-        self.assertEqual(data["skipped"], 1)
-        with patch("sys.stderr", io.StringIO()), patch("sys.stdin", io.StringIO("2\n\n1\n")):
-            self.assertEqual(select_project(data), self.a)
+        item, = data["projects"]
+        self.assertEqual(item["name"], "同一项目")
+        self.assertEqual([r["path"] for r in item["roots"] if r["available"]], [str(self.b),str(self.a)])
+        self.assertFalse(item["roots"][-1]["available"])
+        with patch("sys.stderr", io.StringIO()), patch("sys.stdin", io.StringIO("1\n2\n\n1\n1\n")):
+            self.assertEqual(select_project(data)["path"], str(self.a))
             self.assertIsNone(select_project(data))
             self.b.rmdir()
             with self.assertRaises((ValueError, OSError)):
@@ -88,9 +92,61 @@ class ProjectSelectionTest(unittest.TestCase):
                                      "b":dict(name="第二",rootPaths=[str(self.b)])})
         data = {"local-projects":index["local_projects"], "project-order":["b","a"]}
         (self.root/".codex-global-state.json").write_text(json.dumps(data))
-        self.assertEqual(catalog("codex",self.home)["projects"][0]["path"],str(self.b))
+        self.assertEqual(catalog("codex",self.home)["projects"][0]["roots"][0]["path"],str(self.b))
         with self.assertRaises(ValueError):
             catalog(None,self.home)
         with patch("projects.codex_projects", side_effect=AssertionError):
             self.assertEqual(catalog("dsh", self.home)["projects"], [])
         self.assertFalse((self.home/".dsh").exists())
+
+    def groups(self, name="界面"):
+        raw = {"local-projects":{
+            "one":dict(name=name,rootPaths=list(map(str, [self.a,self.b,self.b]))),
+            "two":dict(name="界面",rootPaths=[str(self.b)])}}
+        (self.root/".codex-global-state.json").write_text(json.dumps(raw))
+        return catalog("codex", self.home)
+
+    def test_same_names_rename_shared_path_and_no_history_copy(self):
+        first, second = self.groups()["projects"]
+        self.assertNotEqual(first["id"],second["id"])
+        self.assertEqual(first["roots"][1],second["roots"][0])
+        renamed = self.groups("改名")["projects"][0]
+        self.assertEqual(first["id"],renamed["id"])
+        self.assertFalse((self.home/"state").exists())
+        store = database_path(self.a)
+        board = Board(store)
+        board.invoke("agent_ensemble_create",dict(title="界面",check="不在聚合中泄露",ref="local",agent="Local"))
+        before = store.read_bytes()
+        view = inspect_project(renamed, "检查项目 甲")
+        self.assertEqual(view["counts"],{"ready":1})
+        self.assertEqual(view["suggested"],[root_key(self.a)])
+        self.assertNotIn("不在聚合中泄露",str(view))
+        self.assertEqual(store.read_bytes(),before)
+        self.assertFalse(database_path(self.b).exists())
+        self.assertEqual(inspect_project(second)["counts"],{})
+
+    def test_swap_root_refused_and_new_links_never_followed(self):
+        project = self.groups()["projects"][0]
+        key = root_key(self.a)
+        self.a.rename(self.home/"原位置")
+        self.a.mkdir()
+        with self.assertRaises(ValueError):
+            root_key(self.a,key)
+        with self.assertRaises(ValueError):
+            checked_project(self.groups(),project["id"],project["stamp"])
+        self.a.rmdir()
+        self.a.symlink_to(self.b)
+        changed = self.groups()["projects"][0]
+        self.assertFalse(changed["roots"][0]["available"])
+        self.assertNotEqual(changed["stamp"],project["stamp"])
+        self.assertIn("error",inspect_project(project)["roots"][0])
+        with self.assertRaises(ValueError):
+            root_key(self.a)
+
+    def test_linked_source_does_not_add_scope(self):
+        one, two = self.groups()["projects"]
+        with patch("projects.dsh_projects", return_value=[("a","DSH",str(self.a))]):
+            linked = catalog("dsh",self.home)["projects"][0]
+        self.assertEqual(inspect_project(one,linked=linked)["linked"]["shared"],[root_key(self.a)])
+        with self.assertRaisesRegex(ValueError, "真实目录"):
+            inspect_project(two,linked=linked)

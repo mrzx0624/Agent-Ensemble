@@ -14,14 +14,15 @@ struct ClientError: LocalizedError {
 struct Console: Decodable {
     let instance: String
     let url: URL
-    let project: String
+    let project, root_key: String
     let running: Bool
     var origin: String { "http://127.0.0.1:\(url.port!)" }
 
-    static func parse(_ data: Data, for folder: URL) throws -> Self {
+    static func parse(_ data: Data, for folder: URL, expectedKey: String? = nil) throws -> Self {
         guard let result = try? JSONDecoder().decode(Self.self, from: data),
-              result.running, !result.instance.isEmpty,
-              URL(fileURLWithPath: result.project).resolvingSymlinksInPath().path == folder.path,
+              result.running, !result.instance.isEmpty, !result.root_key.isEmpty,
+              expectedKey == nil || expectedKey == result.root_key, result.project == folder.path,
+              folder.resolvingSymlinksInPath().path == folder.path,
               let port = result.url.port, (1...65535).contains(port),
               let fragment = result.url.fragment,
               fragment.range(of: #"^token=[A-Za-z0-9_-]{16,256}$"#, options: .regularExpression) != nil,
@@ -48,15 +49,68 @@ enum AgentChoice: String, CaseIterable {
 }
 
 struct ProjectCatalog: Decodable {
-    struct Item: Decodable { let name, path: String }
+    final class Entry: NSObject, Decodable, Sendable {
+        let id: Int
+        let title, state: String
+        var stateName: String {
+            ["hold":"待监督", "ready":"待领取", "active":"进行中", "stopping":"停写中",
+             "review":"待复核", "audit":"待核验", "accept":"待验收", "done":"已完成"][state] ?? state
+        }
+    }
+    final class Root: NSObject, Decodable, Sendable {
+        let path, key: String
+        let available: Bool
+        let error: String?
+        let tasks: [Entry]?
+        let counts: [String:Int]?
+        var selectable: Bool { available && !key.isEmpty && error == nil }
+        var total: Int { counts?.values.reduce(0, +) ?? 0 }
+        var status: String {
+            if !available { return "目录失效" }
+            if error != nil { return "记录不可用" }
+            return total > (tasks?.count ?? 0) ? "共 \(total) 项 · 最近 \(tasks?.count ?? 0) 项" : "\(total) 项任务"
+        }
+    }
+    struct Item: Decodable, Sendable {
+        let id, name, stamp: String
+        let roots: [Root]
+        let usage: [String:Int]?
+        let suggested: [String]?
+
+        var valid: Bool {
+            !id.isEmpty && !name.isEmpty && !stamp.isEmpty && !roots.isEmpty &&
+            (id + name + stamp).rangeOfCharacter(from: .controlCharacters) == nil &&
+            roots.allSatisfy { root in
+                root.path.hasPrefix("/") && (!root.available || !root.key.isEmpty) &&
+                (root.path + root.key).rangeOfCharacter(from: .controlCharacters) == nil
+            }
+        }
+        func matches(_ item: Item) -> Bool {
+            id == item.id && stamp == item.stamp && roots.elementsEqual(item.roots) {
+                $0.key == $1.key && $0.path == $1.path && $0.available == $1.available
+            }
+        }
+        var single: Root? { roots.count == 1 && roots[0].selectable ? roots[0] : nil }
+        var summary: String {
+            let total = roots.reduce(0) { $0 + $1.total }
+            let done = roots.reduce(0) { $0 + ($1.counts?["done"] ?? 0) }
+            var label = "\(roots.count) 个目录　未完成 \(total - done)　已完成 \(done)"
+            let tokens = usage?["known_tokens"] ?? 0
+            let partial = (usage?["unknown"] ?? 0) > 0
+            if tokens > 0 { label += "　" + (partial ? "已知 " : "") + tokens.formatted() + " Token" }
+            else if partial { label += "　用量未知" }
+            return label
+        }
+    }
     let agent: String
     let projects: [Item]
     let skipped: Int
 
     func matching(_ query: String) -> [Item] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return key.isEmpty ? projects : projects.filter {
-            $0.name.localizedCaseInsensitiveContains(key) || $0.path.localizedCaseInsensitiveContains(key)
+        return key.isEmpty ? projects : projects.filter { project in
+            project.name.localizedCaseInsensitiveContains(key) || project.id.localizedCaseInsensitiveContains(key) ||
+            project.roots.contains { $0.path.localizedCaseInsensitiveContains(key) }
         }
     }
 }
@@ -161,10 +215,25 @@ enum Backend {
         let data = try run(FileManager.default.homeDirectoryForCurrentUser, ["projects", "--agent", key])
         let catalog = try JSONDecoder().decode(ProjectCatalog.self, from: data)
         guard catalog.agent == key, catalog.projects.count <= 200, catalog.skipped >= 0,
-              catalog.projects.allSatisfy({ !$0.name.isEmpty && $0.path.hasPrefix("/") &&
-                  ($0.name + $0.path).rangeOfCharacter(from: .controlCharacters) == nil })
+              Set(catalog.projects.map(\.id)).count == catalog.projects.count,
+              catalog.projects.allSatisfy(\.valid)
         else { throw ClientError("项目列表未通过校验。") }
         return catalog
+    }
+
+    static func overview(_ item: ProjectCatalog.Item, from source: String, goal: String = "",
+                         run: (URL, [String]) throws -> Data = invoke) throws -> ProjectCatalog.Item {
+        var args = ["projects", "--agent", source, "--inspect", item.id, "--stamp", item.stamp]
+        if !goal.isEmpty { args.append("--goal=" + goal) }
+        let data = try run(FileManager.default.homeDirectoryForCurrentUser, args)
+        let result = try JSONDecoder().decode(ProjectCatalog.Item.self, from: data)
+        guard result.valid, result.matches(item) else { throw ClientError("项目目录已变化，请刷新后重新选择。") }
+        return result
+    }
+
+    static func start(_ folder: URL, key: String?, run: (URL, [String]) throws -> Data = invoke) throws -> Console {
+        let args = ["start"] + (key.map { ["--root-key", $0] } ?? [])
+        return try Console.parse(run(folder, args), for: folder, expectedKey: key)
     }
 
     private static func installer(_ arguments: [String], store: String? = nil) throws -> Data {
@@ -173,9 +242,9 @@ enum Backend {
         return try run(python, [script.path] + arguments, store: store)
     }
 
-    static func inspect(_ project: URL, choice: AgentChoice) throws -> SetupReport {
+    static func inspect(_ project: URL, choice: AgentChoice, key: String? = nil) throws -> SetupReport {
         func doctor(_ client: String) throws -> SetupReport.Doctor {
-            let data = try invoke(project, ["doctor", "--agent", client])
+            let data = try invoke(project, ["doctor", "--agent", client] + (key.map { ["--root-key", $0] } ?? []))
             let result = try JSONDecoder().decode(SetupReport.Doctor.self, from: data)
             guard URL(fileURLWithPath: result.project).resolvingSymlinksInPath().path == project.path else {
                 throw ClientError("项目目录已变化，请重新选择。")
@@ -200,10 +269,8 @@ enum Backend {
         }
     }
 
-    static func install(_ report: SetupReport.Plugin) throws {
-        guard report.project.resolvingSymlinksInPath().path == report.project.path else {
-            throw ClientError("项目路径已变更，请重新选择项目。")
-        }
+    static func install(_ report: SetupReport.Plugin, key: String) throws {
+        _ = try invoke(report.project, ["doctor", "--agent", "codex", "--root-key", key])
         _ = try installer(report.installArguments, store: report.store)
     }
 }
@@ -213,11 +280,19 @@ func recentPaths(_ items: [String], adding path: String) -> [String] {
 }
 
 @MainActor
-private final class ProjectPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
-    private let catalog: ProjectCatalog
+private final class ProjectPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate,
+                                   NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
+    private var catalog: ProjectCatalog
     private var rows: [ProjectCatalog.Item]
-    private let search = NSSearchField(frame: NSRect(x: 0, y: 224, width: 500, height: 24))
-    private let table = NSTableView()
+    private var overview: ProjectCatalog.Item?
+    private var suggestions = Set<String>()
+    private var revision = 0
+    private var openWhenReady = false
+    private let search = NSSearchField(frame: NSRect(x: 0, y: 308, width: 216, height: 24))
+    private let goal = NSTextField(frame: NSRect(x: 230, y: 308, width: 278, height: 24))
+    private let suggest = NSButton(title: "建议目录", target: nil, action: nil)
+    private let list = NSTableView(), tree = NSOutlineView()
+    private let heading = NSTextField(labelWithString: ""), summary = NSTextField(labelWithString: "")
     private weak var openButton: NSButton?
 
     init(_ catalog: ProjectCatalog) {
@@ -226,69 +301,266 @@ private final class ProjectPicker: NSObject, NSTableViewDataSource, NSTableViewD
         super.init()
     }
 
-    func show(in window: NSWindow, source: AgentChoice, open: @escaping (String) -> Void, manual: @escaping () -> Void) {
-        let alert = NSAlert()
-        alert.messageText = "\(source.rawValue) 项目"
-        alert.informativeText = "选择项目后，只打开对应目录的本机控制台。" +
-            (catalog.skipped > 0 ? " 已跳过 \(catalog.skipped) 项。" : "")
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 500, height: 248))
-        search.placeholderString = "按项目名或路径查找"
-        search.delegate = self
-        content.addSubview(search)
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 214))
+    private func pane(_ table: NSTableView, in parent: NSView, x: CGFloat, width: CGFloat, title: String) {
+        let scroll = NSScrollView(frame: NSRect(x: x, y: 0, width: width, height: 266))
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         table.frame = scroll.contentView.bounds
         table.autoresizingMask = [.width]
-        for (id, label, width) in [("name", "项目", 140.0), ("path", "目录", 330.0)] {
-            let column = NSTableColumn(identifier: .init(id))
-            column.title = label
-            column.width = width
-            table.addTableColumn(column)
-        }
+        let column = NSTableColumn(identifier: .init(title))
+        table.addTableColumn(column)
+        table.headerView = nil
+        table.setAccessibilityLabel(title)
         table.style = .fullWidth
-        table.rowHeight = 28
         table.allowsEmptySelection = true
-        table.allowsColumnReordering = false
         table.allowsMultipleSelection = false
-        table.dataSource = self
-        table.delegate = self
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        if table === tree {
+            tree.outlineTableColumn = column
+            tree.indentationPerLevel = 14
+            tree.dataSource = self
+            tree.delegate = self
+        } else {
+            list.rowHeight = 46
+            list.delegate = self
+            list.dataSource = self
+            list.target = self
+            list.doubleAction = #selector(openSingle)
+        }
         scroll.documentView = table
         table.sizeLastColumnToFit()
         table.deselectAll(nil)
-        content.addSubview(scroll)
+        parent.addSubview(scroll)
+    }
+
+    func show(in window: NSWindow, source: AgentChoice,
+              open: @escaping (ProjectCatalog.Root, ProjectCatalog.Item) -> Void, manual: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "\(source.rawValue) 项目"
+        alert.informativeText = "选择项目可只读查看任务。只有确认的一个目录会打开控制台。"
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 686, height: 338))
+        search.placeholderString = "搜索项目名、编号或路径"
+        search.delegate = self
+        content.addSubview(search)
+        goal.placeholderString = "按任务目标建议目录（可选）"
+        goal.toolTip = "本机匹配目标中的目录名，不调用模型，不改变执行范围。"
+        goal.delegate = self
+        goal.target = self
+        goal.action = #selector(recommend)
+        goal.cell?.sendsActionOnEndEditing = false
+        suggest.frame = NSRect(x: 512, y: 304, width: 84, height: 32)
+        suggest.target = self
+        suggest.action = #selector(recommend)
+        content.addSubview(goal)
+        content.addSubview(suggest)
+        let refresh = NSButton(title: "刷新", target: self, action: #selector(refresh(_:)))
+        refresh.frame = NSRect(x: 598, y: 304, width: 90, height: 32)
+        content.addSubview(refresh)
+        heading.frame = NSRect(x: 0, y: 276, width: 214, height: 18)
+        summary.frame = NSRect(x: 232, y: 276, width: 454, height: 18)
+        for label in [heading, summary] {
+            label.font = .systemFont(ofSize: 12, weight: .medium)
+            label.textColor = .secondaryLabelColor
+            label.lineBreakMode = .byTruncatingTail
+            content.addSubview(label)
+        }
+        pane(list, in: content, x: 0, width: 216, title: "项目")
+        pane(tree, in: content, x: 230, width: 456, title: "工作目录与任务")
         alert.accessoryView = content
-        let button = alert.addButton(withTitle: "打开项目")
-        openButton = button
-        button.isEnabled = false
+        openButton = alert.addButton(withTitle: "打开目录")
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: "手动选择目录…")
         alert.window.initialFirstResponder = search
+        filter()
         alert.beginSheetModal(for: window) { [self] response in
+            revision += 1
             if response == .alertThirdButtonReturn { manual(); return }
-            guard response == .alertFirstButtonReturn, rows.indices.contains(table.selectedRow) else { return }
-            open(rows[table.selectedRow].path)
+            guard response == .alertFirstButtonReturn, let root = selection, let overview else { return }
+            open(root, overview)
         }
     }
 
+    private var selection: ProjectCatalog.Root? {
+        guard let overview, rows.indices.contains(list.selectedRow),
+              overview.matches(rows[list.selectedRow]), tree.selectedRow >= 0,
+              let root = tree.item(atRow: tree.selectedRow) as? ProjectCatalog.Root,
+              root.selectable, overview.roots.contains(where: { $0 === root }) else { return nil }
+        return root
+    }
+    private func reset(_ hint: String) {
+        revision += 1
+        openWhenReady = false
+        openButton?.isEnabled = false
+        overview = nil
+        suggestions.removeAll()
+        goal.stringValue = ""
+        goal.isEnabled = false
+        suggest.isEnabled = false
+        tree.deselectAll(nil)
+        tree.reloadData()
+        summary.stringValue = hint
+        summary.toolTip = nil
+    }
+    private func filter() {
+        list.deselectAll(nil)
+        rows = catalog.matching(search.stringValue)
+        list.reloadData()
+        heading.stringValue = "\(rows.count) 个项目" + (catalog.skipped > 0 ? "　跳过 \(catalog.skipped) 项" : "")
+        reset(rows.isEmpty ? "没有匹配的项目，可手动选择目录" : "选择左侧项目查看目录和任务")
+    }
+    func controlTextDidChange(_ notification: Notification) {
+        if notification.object as? NSTextField === search { filter(); return }
+        guard let overview else { return }
+        suggest.isEnabled = !goal.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !suggestions.isEmpty {
+            suggestions.removeAll()
+            for root in overview.roots { tree.reloadItem(root) }
+        }
+        summary.stringValue = overview.summary
+    }
+    @objc private func recommend() {
+        let query = goal.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard suggest.isEnabled, let overview, !query.isEmpty else { return }
+        let selectedKey = selection?.key
+        reset("正在匹配工作目录…")
+        goal.stringValue = query
+        load(overview, query: query, keeping: selectedKey)
+    }
+    @objc private func refresh(_ sender: NSButton) {
+        let choice: AgentChoice = catalog.agent == "codex" ? .codex : .dsh
+        sender.isEnabled = false
+        search.isEnabled = false
+        list.isEnabled = false
+        list.deselectAll(nil)
+        reset("正在刷新项目…")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try Backend.projects(for: choice) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                sender.isEnabled = true
+                self.search.isEnabled = true
+                self.list.isEnabled = true
+                switch result {
+                case .success(let catalog): self.catalog = catalog; self.filter()
+                case .failure: self.reset("刷新失败，请重新打开项目列表。")
+                }
+            }
+        }
+    }
+    @objc private func openSingle() {
+        guard rows.indices.contains(list.clickedRow), list.clickedRow == list.selectedRow,
+              rows[list.clickedRow].single != nil else { return }
+        if overview == nil { openWhenReady = true }
+        else if selection != nil { openButton?.performClick(nil) }
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard notification.object as? NSTableView === list else { return }
+        reset("选择左侧项目查看目录和任务")
+        guard rows.indices.contains(list.selectedRow) else { return }
+        summary.stringValue = "正在读取任务概览…"
+        load(rows[list.selectedRow])
+    }
+    private func load(_ item: ProjectCatalog.Item, query: String = "", keeping key: String? = nil) {
+        let revision = self.revision, agent = catalog.agent
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard self?.revision == revision else { return }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let result = Result { try Backend.overview(item, from: agent, goal: query) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.revision == revision else { return }
+                    switch result {
+                    case .failure: self.reset("项目已变更或暂时不可用，请刷新后重试。")
+                    case .success(let item):
+                        self.overview = item
+                        self.goal.isEnabled = true
+                        self.suggest.isEnabled = !query.isEmpty
+                        self.suggestions = Set(item.suggested ?? [])
+                        let noMatch = !query.isEmpty && self.suggestions.isEmpty
+                        self.summary.stringValue = noMatch ? "没有匹配的目录，请手动选择" : item.summary
+                        self.summary.toolTip = item.summary
+                        self.tree.reloadData()
+                        if item.single != nil || item.roots.reduce(0, { $0 + $1.total + 1 }) <= 7 {
+                            self.tree.expandItem(nil, expandChildren: true)
+                        }
+                        if let root = item.single ?? item.roots.first(where: { $0.key == key && $0.selectable }) {
+                            let row = self.tree.row(forItem: root)
+                            guard row >= 0 else { return }
+                            self.tree.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                            self.openButton?.isEnabled = self.selection != nil
+                            if self.openWhenReady { self.openButton?.performClick(nil) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        openButton?.isEnabled = selection != nil
+    }
+
+    private func cell(_ title: String, _ subtitle: String?, dim: Bool = false, accent: Bool = false) -> NSView {
+        let result = NSTableCellView()
+        let name = NSTextField(labelWithString: title)
+        name.font = .systemFont(ofSize: 13, weight: subtitle == nil ? .regular : .medium)
+        name.textColor = dim ? .disabledControlTextColor : (accent ? .controlAccentColor : .labelColor)
+        let fields = [name] + (subtitle.map { [NSTextField(labelWithString: $0)] } ?? [])
+        if fields.count > 1 {
+            fields[1].font = .systemFont(ofSize: 11)
+            fields[1].textColor = .secondaryLabelColor
+        }
+        for field in fields {
+            field.lineBreakMode = .byTruncatingMiddle
+            field.translatesAutoresizingMaskIntoConstraints = false
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            result.addSubview(field)
+            NSLayoutConstraint.activate([
+                field.leadingAnchor.constraint(equalTo: result.leadingAnchor, constant: 6),
+                field.trailingAnchor.constraint(equalTo: result.trailingAnchor, constant: -6),
+                field.centerYAnchor.constraint(equalTo: result.centerYAnchor,
+                    constant: subtitle == nil ? 0 : (field === name ? -8 : 9))
+            ])
+        }
+        result.toolTip = fields.map(\.stringValue).joined(separator: "\n")
+        return result
+    }
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
         let item = rows[row]
-        let isPath = column?.identifier.rawValue == "path"
-        let field = NSTextField(labelWithString: isPath ? item.path : item.name)
-        field.lineBreakMode = .byTruncatingMiddle
-        field.toolTip = item.path
-        if isPath { field.textColor = .secondaryLabelColor }
-        return field
+        let sub = item.roots.count == 1 ? item.roots[0].path : "\(item.roots.count) 个目录"
+        let result = cell(item.name, "\(item.id.prefix(8))  ·  \(sub)")
+        result.toolTip = item.id + "\n" + item.roots.map(\.path).joined(separator: "\n")
+        return result
     }
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        openButton?.isEnabled = rows.indices.contains(table.selectedRow)
+    func outlineView(_ view: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        if let item { return (item as? ProjectCatalog.Root)?.tasks?.count ?? 0 }
+        return overview?.roots.count ?? 0
     }
-    func controlTextDidChange(_ notification: Notification) {
-        table.deselectAll(nil)
-        rows = catalog.matching(search.stringValue)
-        table.reloadData()
-        openButton?.isEnabled = false
+    func outlineView(_ view: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        if let root = item as? ProjectCatalog.Root, let tasks = root.tasks, tasks.indices.contains(index) { return tasks[index] }
+        if let roots = overview?.roots, roots.indices.contains(index) { return roots[index] }
+        return NSNull()
+    }
+    func outlineView(_ view: NSOutlineView, isItemExpandable item: Any) -> Bool {
+        ((item as? ProjectCatalog.Root)?.tasks?.count ?? 0) > 0
+    }
+    func outlineView(_ view: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+        (item as? ProjectCatalog.Root)?.selectable == true
+    }
+    func outlineView(_ view: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
+        item is ProjectCatalog.Root ? 46 : 26
+    }
+    func outlineView(_ view: NSOutlineView, viewFor column: NSTableColumn?, item: Any) -> NSView? {
+        if let root = item as? ProjectCatalog.Root {
+            let suggested = root.selectable && suggestions.contains(root.key)
+            let prefix = suggested ? "建议　" : ""
+            return cell(prefix + URL(fileURLWithPath: root.path, isDirectory: true).lastPathComponent + "　" + root.status,
+                        root.path, dim: !root.selectable, accent: suggested)
+        }
+        if let task = item as? ProjectCatalog.Entry {
+            return cell("#\(task.id)　\(task.stateName)　\(task.title)", nil)
+        }
+        return nil
     }
 }
 
@@ -304,7 +576,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private let setup = NSButton(), recent = NSButton()
     private let recentMenu = NSMenu(title: "最近项目")
     private var history = UserDefaults.standard.stringArray(forKey: "recentPaths") ?? []
+    private var historyKeys = UserDefaults.standard.dictionary(forKey: "recentRootKeys") as? [String:String] ?? [:]
     private var project: URL?
+    private var projectKey: String?
     private var console: Console?
     private var web: WKWebView?
     private var timer: Timer?
@@ -436,12 +710,13 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
+        panel.resolvesAliases = false
         panel.prompt = "打开项目"
         panel.message = "仅连接本机控制台。切换项目或退出应用后，后台服务继续运行。"
         panel.directoryURL = project
         panel.beginSheetModal(for: window) { [weak self] answer in
             guard answer == .OK, let path = panel.url else { return }
-            self?.connect(path, showSetup: showSetup)
+            self?.connect(path, key: nil, showSetup: showSetup)
         }
     }
 
@@ -464,7 +739,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                     switch result {
                     case .success(let catalog) where !catalog.projects.isEmpty:
                         ProjectPicker(catalog).show(in: self.window, source: choice,
-                            open: { [weak self] in self?.openExisting($0) },
+                            open: { [weak self] root, item in
+                                self?.openExisting(root.path, key: root.key, source: (choice, item))
+                            },
                             manual: { [weak self] in self?.selectProject() })
                     case .success: self.offerDirectory("未找到可打开的 \(choice.rawValue) 项目")
                     case .failure: self.offerDirectory("暂时无法读取 \(choice.rawValue) 的项目列表")
@@ -486,6 +763,8 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
 
     private func updateRecent() {
         UserDefaults.standard.set(history, forKey: "recentPaths")
+        historyKeys = historyKeys.filter { history.contains($0.key) }
+        UserDefaults.standard.set(historyKeys, forKey: "recentRootKeys")
         recentMenu.removeAllItems()
         for path in history {
             let url = URL(fileURLWithPath: path, isDirectory: true)
@@ -515,18 +794,16 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
     @objc private func openRecent(_ sender: NSMenuItem) {
         guard !busy, let path = sender.representedObject as? String else { return }
-        openExisting(path)
-    }
-    private func openExisting(_ path: String) {
-        guard !busy else { return }
-        let url = URL(fileURLWithPath: path, isDirectory: true)
-        var directory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue,
-              url.resolvingSymlinksInPath().path == path else {
-            notice("项目位置已变更", "请重新选择目录。当前控制台保持连接。")
+        guard let key = historyKeys[path], !key.isEmpty else {
+            offerDirectory("旧版最近记录缺少目录身份，请重新选择。")
             return
         }
-        if project != url || console == nil { connect(url) }
+        openExisting(path, key: key)
+    }
+    private func openExisting(_ path: String, key: String, source: (AgentChoice, ProjectCatalog.Item)? = nil) {
+        guard !busy, !key.isEmpty else { return }
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        if project != url || console?.root_key != key { connect(url, key: key, source: source) }
     }
 
     private func notice(_ title: String, _ info: String) {
@@ -545,7 +822,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         guard let project else { chooseProject(showSetup: true); return }
         let alert = NSAlert()
         alert.messageText = "选择要接入的 Agent"
-        alert.informativeText = "\(project.path)\n\n手动协作只需本机控制台。选择后可查看接入方式。自主执行时仍需单独选择 Agent。"
+        alert.informativeText = "\(project.path)\n\n手动协作只需本机控制台。选择后可查看接入方式。执行时仍需选择 Agent。"
         alert.addButton(withTitle: "暂不接入")
         for choice in AgentChoice.allCases { alert.addButton(withTitle: choice.rawValue + "…") }
         alert.beginSheetModal(for: window) { [weak self] response in
@@ -557,8 +834,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private func inspect(_ project: URL, choice: AgentChoice) {
         busy = true
         controls("正在检查…")
+        let key = projectKey
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try Backend.inspect(project, choice: choice) }
+            let result = Result { try Backend.inspect(project, choice: choice, key: key) }
             DispatchQueue.main.async {
                 self.finishSetupStep()
                 guard self.project == project else { return }
@@ -576,7 +854,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         case .codex(let plugin):
             alert.messageText = "Codex · " + project.lastPathComponent
             let hint = plugin.binding.available ? "可选装轻量插件，也可直接在任务中选择 Codex。" : "需要插件时，先安装支持插件的 Codex CLI。"
-            alert.informativeText = plugin.doctor.summary + "\n\n" + hint
+            alert.informativeText = plugin.doctor.summary + "\n\n" + hint + "\n\n隔离执行需要 CODEX_API_KEY 或 OPENAI_API_KEY，不沿用桌面登录。"
             if plugin.binding.available { alert.addButton(withTitle: "设置 Codex 插件…") }
         case .dsh(let checks, _):
             alert.messageText = "DSH · " + project.lastPathComponent
@@ -584,7 +862,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
             alert.addButton(withTitle: "复制 MCP 配置")
         case .external:
             alert.messageText = "自定义程序 · 只读"
-            alert.informativeText = "在任务中点「自主执行」，选择「自定义程序」，填写项目外可信执行器的绝对路径。\n\n程序以当前用户权限运行。核对命令后再到终端执行。"
+            alert.informativeText = "在任务中点「自主执行」，选择「自定义程序」，填写项目外可信执行器的绝对路径。\n\n程序只能在所选目录的隔离副本中运行。核对命令后再到终端执行。"
         }
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self, !self.busy, self.project == project, response == .alertSecondButtonReturn else { return }
@@ -601,7 +879,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         }
     }
     private func confirmInstall(_ report: SetupReport.Plugin) {
-        guard !busy, project == report.project else { return }
+        guard !busy, project == report.project, let projectKey else { return }
         let alert = NSAlert()
         alert.messageText = report.replacing ? "更换绑定项目并安装轻量插件？" : "安装或更新 Codex 轻量插件？"
         let previous = report.binding.project.map { "上次绑定\n\($0)\n\n" } ?? ""
@@ -610,11 +888,12 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: report.replacing ? "更换并安装" : "确认安装")
         alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self, response == .alertSecondButtonReturn, self.project == report.project, !self.busy else { return }
+            guard let self, response == .alertSecondButtonReturn, self.project == report.project,
+                  self.projectKey == projectKey, !self.busy else { return }
             self.busy = true
             self.controls("正在安装…")
             DispatchQueue.global(qos: .userInitiated).async {
-                let result = Result { try Backend.install(report) }
+                let result = Result { try Backend.install(report, key: projectKey) }
                 DispatchQueue.main.async {
                     self.finishSetupStep()
                     switch result {
@@ -631,7 +910,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         if let console { NSWorkspace.shared.open(console.url) }
     }
     @objc private func retryAction() {
-        if let project { connect(project) } else { selectProject() }
+        if let project, let projectKey { connect(project, key: projectKey) } else { selectProject() }
     }
     @objc private func reload() {
         // Preserve the current WebKit session and its signer on a normal refresh.
@@ -642,7 +921,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
 
     private func changeService(restart: Bool) {
         guard !busy, let project else { return }
-        guard let console else { connect(project); return }
+        guard let console else { retryAction(); return }
         let verb = restart ? "重新启动" : "停止"
         let alert = NSAlert()
         alert.messageText = "\(verb)「\(project.lastPathComponent)」的后台服务？"
@@ -651,7 +930,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         alert.addButton(withTitle: verb + "服务")
         alert.beginSheetModal(for: window) { [weak self] result in
             if result == .alertSecondButtonReturn, self?.console?.instance == console.instance {
-                self?.connect(project, stopping: console.instance, restart: restart)
+                self?.connect(project, key: console.root_key, stopping: console.instance, restart: restart)
             }
         }
     }
@@ -682,15 +961,17 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         message.stringValue = info
         retry.isHidden = busy
         startFromAgent.isHidden = busy
-        configure(retry, project == nil ? "选择项目…" : "重新连接", project == nil ? "folder" : "arrow.clockwise",
+        configure(retry, projectKey == nil ? "选择项目…" : "重新连接", projectKey == nil ? "folder" : "arrow.clockwise",
                   #selector(retryAction))
         controls(label)
     }
 
-    private func connect(_ path: URL, stopping: String? = nil, restart: Bool = false, showSetup: Bool = false) {
+    private func connect(_ path: URL, key: String?, source: (AgentChoice, ProjectCatalog.Item)? = nil,
+                         stopping: String? = nil, restart: Bool = false, showSetup: Bool = false) {
         guard !busy else { return }
-        let path = path.resolvingSymlinksInPath().standardizedFileURL
+        // Send exactly the selected path. A replaced path must not silently select a symlink target.
         project = path
+        projectKey = key
         let name = path.lastPathComponent
         folder.title = name.count > 26 ? String(name.prefix(14)) + "…" + String(name.suffix(10)) : name
         folder.toolTip = path.path
@@ -703,19 +984,33 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                     _ = try Backend.invoke(path, ["stop", "--instance", stopping])
                     if !restart { return nil }
                 }
-                return try Console.parse(Backend.invoke(path, ["start"]), for: path)
+                if let (choice, item) = source {
+                    let latest = try Backend.projects(for: choice)
+                    guard latest.projects.contains(where: { $0.matches(item) }) else {
+                        throw ClientError("项目目录列表已变化，请重新打开项目。")
+                    }
+                }
+                return try Backend.start(path, key: key)
             }
             DispatchQueue.main.async {
                 self.busy = false
                 switch result {
                 case .success(let session?):
+                    self.projectKey = session.root_key
+                    self.historyKeys[path.path] = session.root_key
                     self.history = recentPaths(self.history, adding: path.path)
                     self.updateRecent()
                     self.display(session)
                     if showSetup { self.wizard() }
                 case .success(nil):
                     self.idle("服务已停止。可以重新连接，或选择其他项目。", "已停止")
-                case .failure(let error): self.idle(error.localizedDescription, "连接失败")
+                case .failure(let error):
+                    self.project = nil
+                    self.projectKey = nil
+                    self.folder.title = "选择项目"
+                    self.folder.toolTip = "选择项目"
+                    self.folder.sizeToFit()
+                    self.idle(error.localizedDescription, "连接失败")
                 }
             }
         }
@@ -755,7 +1050,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
 
     func webView(_ page: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
         guard page === web, let console else { decisionHandler(.cancel); return }
         if action.shouldPerformDownload,
            action.request.url?.absoluteString.hasPrefix("blob:" + console.origin + "/") == true {
@@ -768,7 +1063,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         download.delegate = self
     }
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
-                  suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+                  suggestedFilename: String, completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
         let save = NSSavePanel()
         save.allowedContentTypes = [.json]
         save.nameFieldStringValue = "万籁有声-会话索引.json"
@@ -784,7 +1079,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         }
     }
     func webView(_ page: WKWebView, runJavaScriptConfirmPanelWithMessage text: String,
-                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable (Bool) -> Void) {
         let alert = NSAlert()
         alert.messageText = text
         alert.addButton(withTitle: "确认")
@@ -815,19 +1110,46 @@ if CommandLine.arguments.contains("--self-test") {
         precondition(AgentChoice.selected(fourth, from: sources) == nil)
         precondition(AgentChoice.selected(.alertFirstButtonReturn, from: sources) == nil)
         // A stub command never reads the host's project history.
-        let sample = Data(#"{"agent":"codex","projects":[{"name":"示例","path":"/First/示例"},{"name":"示例","path":"/Second/示例"}],"skipped":1}"#.utf8)
+        let group = #"{"id":"alpha","name":"示例","stamp":"snap","roots":[{"path":"/First/示例","key":"a","available":true},{"path":"/Second/示例","key":"b","available":true},{"path":"/Missing","key":"","available":false}]}"#
+        let solo = #"{"id":"beta","name":"示例","stamp":"other","roots":[{"path":"/First/示例","key":"a","available":true}]}"#
+        let sample = Data(#"{"agent":"codex","projects":[\#(group),\#(solo)],"skipped":1}"#.utf8)
         let catalog = try Backend.projects(for: .codex) { _, args in
             precondition(args == ["projects", "--agent", "codex"])
             return sample
         }
         precondition(catalog.matching("示例").count == 2 && catalog.skipped == 1)
-        precondition(catalog.matching("second").map(\.path) == ["/Second/示例"])
+        precondition(catalog.matching("second").map(\.id) == ["alpha"])
+        precondition(catalog.matching("BETA").map(\.id) == ["beta"])
+        let duplicate = Data(#"{"agent":"codex","projects":[\#(group),\#(group)],"skipped":0}"#.utf8)
+        precondition((try? Backend.projects(for: .codex) { _, _ in duplicate }) == nil)
+        let pick = catalog.projects[0]
+        precondition(pick.single == nil && !pick.roots[2].selectable && catalog.projects[1].single?.key == "a")
+        let detail = try Backend.overview(pick, from: catalog.agent) { _, args in
+            precondition(args == ["projects", "--agent", "codex", "--inspect", "alpha", "--stamp", "snap"])
+            return Data(group.replacingOccurrences(of: #""key":"a""#,
+                with: #""key":"a","tasks":[{"id":1,"title":"检查","state":"active"}],"counts":{"active":1,"done":2}"#).utf8)
+        }
+        precondition(detail.summary.contains("未完成 1") && detail.summary.contains("已完成 2"))
+        precondition(detail.roots[0].tasks?.first?.stateName == "进行中")
+        let unknown = try Backend.overview(pick, from: catalog.agent) { _, _ in
+            Data(group.replacingOccurrences(of: #""roots":"#, with: #""usage":{"unknown":1},"roots":"#).utf8)
+        }
+        precondition(unknown.summary.contains("用量未知"))
+        let hint = try Backend.overview(pick, from: catalog.agent, goal: "只读检查 First") { _, args in
+            precondition(args.last == "--goal=只读检查 First")
+            return Data(group.replacingOccurrences(of: #""roots":"#, with: #""suggested":["a"],"roots":"#).utf8)
+        }
+        precondition(hint.suggested == ["a"] && hint.single == nil)
+        for change in ["alpha", "snap", "/First/示例", #""key":"a"#] {
+            let changed = Data(group.replacingOccurrences(of: change, with: change + "changed").utf8)
+            precondition((try? Backend.overview(pick, from: catalog.agent) { _, _ in changed }) == nil)
+        }
         let empty = try Backend.projects(for: .dsh) { _, args in
             precondition(args == ["projects", "--agent", "dsh"])
             return Data(#"{"agent":"dsh","projects":[],"skipped":0}"#.utf8)
         }
         precondition(empty.projects.isEmpty)
-        let invalid = Data(#"{"agent":"dsh","projects":[{"name":"示例","path":"relative"}],"skipped":0}"#.utf8)
+        let invalid = Data(#"{"agent":"dsh","projects":[{"id":"c","name":"示例","stamp":"s","roots":[{"path":"relative","available":true,"key":"c"}]}],"skipped":0}"#.utf8)
         for data in [sample, invalid] {
             precondition((try? Backend.projects(for: .dsh) { _, _ in data }) == nil)
         }
@@ -851,11 +1173,16 @@ if CommandLine.arguments.contains("--self-test") {
                   FileManager.default.isReadableFile(atPath: url.path) else { throw ClientError("缺少内置安装资源") }
         }
         let url = "http://127.0.0.1:50100/#token=0123456789abcdef"
-        func check(_ candidate: String) throws -> Console {
-            let data = try JSONSerialization.data(withJSONObject: ["project": project.path, "url": candidate,
-                                                                  "running": true, "instance": "test"])
-            return try Console.parse(data, for: project)
+        func check(_ candidate: String, expected: String? = "root") throws -> Console {
+            try Backend.start(project, key: expected) { folder, args in
+                precondition(folder == project)
+                precondition(args == (expected.map { ["start", "--root-key", $0] } ?? ["start"]))
+                return try JSONSerialization.data(withJSONObject: ["project": project.path, "url": candidate,
+                    "running": true, "instance": "test", "root_key":"root"])
+            }
         }
+        precondition((try? check(url, expected: "changed")) == nil)
+        precondition((try? check(url, expected: nil))?.root_key == "root")
         let session = try check(url)
         precondition(session.allows(URL(string: session.origin + "/")))
         precondition(!session.allows(URL(string: "https://example.org")))
@@ -863,7 +1190,7 @@ if CommandLine.arguments.contains("--self-test") {
                     url.replacingOccurrences(of: "/#", with: "/?")] {
             precondition((try? check(bad)) == nil)
         }
-        print("PASS Agent Ensemble · embedded CLI, loopback URL, explicit Agent choice, project picker data, setup and recent projects")
+        print("PASS Agent Ensemble · embedded CLI, loopback URL, explicit Agent choice, grouped projects, root identity, task summaries, setup and recent projects")
     } catch {
         FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
         exit(1)

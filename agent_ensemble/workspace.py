@@ -1,6 +1,7 @@
 """隔离工作目录，只从执行副本取经检查的文件，绝不在其中运行 Git。"""
 import hashlib
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -24,18 +25,19 @@ def _guard(fn):
     return call
 
 
-def _git(cwd, *args, data=None, output=subprocess.PIPE, probe=None):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
+def _git(cwd, *args, data=None, source=None, output=subprocess.PIPE, probe=None):
+    # 仅在自建元数据中运行 Git。既不从当前目录向上发现仓库，也不从项目 PATH 加载程序。
+    env = dict(PATH=os.defpath, HOME=str(cwd), GIT_CEILING_DIRECTORIES=str(Path(cwd).parent),
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
                GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
-               GIT_TERMINAL_PROMPT="0")
-    if probe is not None:
+               GIT_TERMINAL_PROMPT="0", TMPDIR=tempfile.gettempdir())
+    if probe:
         env.update(probe)
     cmd = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
            "-c", "core.logAllRefUpdates=false", "-c", "protocol.allow=never",
-           "-c", "protocol.file.allow=always" if probe is None else "protocol.file.allow=never", *args]
-    proc = subprocess.run(cmd, cwd=cwd, env=env, input=data, stdout=output,
-                          stderr=subprocess.DEVNULL, timeout=90 if probe is None else 4)
+           "-c", "core.attributesFile=" + os.devnull, *args]
+    proc = subprocess.run(cmd, cwd=cwd, env=env, input=data, stdin=source, stdout=output,
+                          stderr=subprocess.DEVNULL, timeout=90 if probe is None else 10)
     if proc.returncode and not (args[0] == "check-ignore" and proc.returncode == 1):
         raise ValueError(f"Git {args[0]} 失败，请检查仓库、提交或隔离目录")
     return proc.stdout
@@ -51,54 +53,145 @@ def _name(name):
     return key
 
 
+def _regular(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("项目不能包含软链接、硬链接或特殊文件")
+
+
+def _directory(path):
+    if not stat.S_ISDIR(path.lstat().st_mode):
+        raise ValueError("不允许外置 Git 目录或软链接")
+
+
+def _head(project):
+    """只接受选中目录内的常规仓库。手动读取当前分支，避免解析本地 config 和 include。"""
+    meta = project / ".git"
+    if project.resolve(strict=True) != project:
+        raise ValueError("请选择包含 .git 的仓库根目录")
+    _directory(meta)
+    _regular(meta/"HEAD")
+    head = (meta/"HEAD").read_bytes().strip()
+    if head.startswith(b"ref: "):
+        ref = head[5:]
+        parts = ref.decode().split("/")
+        if parts[:2] != ["refs", "heads"] or len(parts) < 3 or any(
+                not part or part.startswith(".") or "\\" in part for part in parts):
+            raise ValueError("不支持该分支引用")
+        try:
+            path = meta
+            for part in parts[:-1]:
+                path /= part
+                _directory(path)
+            path /= parts[-1]
+            _regular(path)
+            head = path.read_bytes().strip()
+        except FileNotFoundError:
+            packed = meta / "packed-refs"
+            _regular(packed)
+            with packed.open("rb") as stream:
+                head = next((line.partition(b" ")[0] for line in stream
+                             if line.rstrip(b"\n").partition(b" ")[2] == ref), b"")
+    if not re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
+        raise ValueError("请确认仓库已有至少一次提交")
+    return head.decode("ascii")
+
+
+def _objects(folder):
+    _directory(folder)
+    # 对象可能位于松散目录或 pack。禁止借用其他仓库的对象和跨项目链接。
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.name.casefold() in ("alternates", "http-alternates"):
+                raise ValueError("不允许外置 Git 对象目录")
+            if entry.is_dir(follow_symlinks=False):
+                _objects(Path(entry.path))
+            else:
+                _regular(Path(entry.path))
+
+
+def _status(project, tmp, *, initial=False):
+    meta = project / ".git"
+    _regular(meta/"index")
+    exclude = meta/"info/exclude"
+    for path, check in [(meta/"info", _directory), (exclude, _regular)]:
+        try:
+            check(path)
+        except FileNotFoundError:
+            exclude = Path(os.devnull)
+            break
+    env = dict(GIT_DIR=str(tmp/".git"), GIT_INDEX_FILE=str(meta/"index"), GIT_WORK_TREE=str(project))
+    if initial:
+        _objects(meta/"objects")
+        env["GIT_OBJECT_DIRECTORY"] = str(meta/"objects")
+    checked = set()
+    for row in _git(tmp, "ls-files", "--stage", "-vz", probe=env).split(b"\0")[:-1]:
+        if not row.startswith(b"H "):
+            raise ValueError("请使用完整索引，先处理冲突、稀疏检出或跳过检查的文件")
+        if not row.startswith((b"H 100644 ", b"H 100755 ")):
+            raise ValueError("项目含软链接或子模块，请改用手动协作")
+        name = row.split(b"\t", 1)[1].decode()
+        try:
+            _name(name)
+        except ValueError:
+            raise ValueError("项目含受保护的配置或不支持的路径，请改用手动协作") from None
+        parent = project
+        for part in name.split("/")[:-1]:
+            parent /= part
+            if parent not in checked:
+                _directory(parent)
+                checked.add(parent)
+        try:
+            _regular(project/name)
+        except FileNotFoundError:
+            raise ValueError("需要干净的项目，请先处理删除改动") from None
+    if _git(tmp, "-c", "core.excludesFile="+str(exclude), "status", "--porcelain",
+            "-z", "--untracked-files=normal", "--ignore-submodules=dirty", probe=env):
+        raise ValueError("需要干净的项目，请先处理暂存、未暂存或未跟踪的改动")
+    return env
+
+
+def _prepare(project, tmp, *, checkout=False):
+    head = _head(project)
+    _git(tmp, "init", "-q", "--template=", "--object-format="+("sha256" if len(head)==64 else "sha1"))
+    for item in ("HEAD", "shallow"):
+        (tmp/".git"/item).write_text(head+"\n", encoding="ascii")
+    env = _status(project, tmp, initial=True)
+    if checkout:
+        # 仅打包当前提交。源仓库不作为 Git 工作目录或 fetch 远端，副本不保留源路径。
+        with tempfile.TemporaryFile(dir=tmp) as pack:
+            _git(tmp, "pack-objects", "--stdout", "--revs", data=(head+"\n").encode(),
+                 output=pack, probe={"GIT_OBJECT_DIRECTORY": env["GIT_OBJECT_DIRECTORY"]})
+            pack.seek(0)
+            _git(tmp, "index-pack", "--stdin", source=pack)
+        for row in _git(tmp, "ls-tree", "-rz", head).split(b"\0")[:-1]:
+            info, name = row.split(b"\t", 1)
+            if info.split()[0] not in (b"100644", b"100755"):
+                raise ValueError("项目不能包含软链接或子模块")
+            _name(name.decode())
+        _git(tmp, "read-tree", "--reset", "-u", "HEAD")
+    return head
+
+
 def baseline(project, store):
     """只读预检。仅向外返回固定提示，避免泄露文件名和命令输出。"""
     if os.name != "posix":
         return "自主执行需要 macOS 或 Linux"
-    # 切换 cwd 后，PATH 的空项或相对项可能指向项目自己的同名文件。
-    git = shutil.which("git", path=os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p)))
-    if not git:
+    if not shutil.which("git", path=os.defpath):
         return "请先安装 Git 2.29 或更高版本"
     try:
-        if Path(git).is_relative_to(project) or Path(git).resolve().is_relative_to(project):
-            return "请使用项目目录之外的 Git"
-        probe = dict(PATH=os.path.dirname(git))
-        if not (project / ".git").exists():
+        if not (project / ".git").is_symlink() and not (project / ".git").exists():
             return "请选择包含 .git 的仓库根目录"
         if store.resolve().is_relative_to(project):
             return "请将任务数据目录设在项目之外"
         if Path(tempfile.gettempdir()).resolve().is_relative_to(project):
             return "请将临时目录设在项目之外"
-        try:
-            meta = _git(project, "rev-parse", "--show-toplevel", "--git-path", "index",
-                        "--git-path", "objects", "--git-path", "info/exclude", "HEAD", probe=probe)
-        except ValueError:
-            return "请确认仓库可读，且已有至少一次提交"
-        top, index, objects, exclude, head = meta.decode().splitlines()
-        if Path(top).resolve() != project:
-            return "请选择 Git 仓库根目录"
-        # 禁用 hooks 仍不能阻止 git status 调用本地 clean/process 过滤器。
-        # 临时元数据只引用原索引和对象，不加载项目配置，不复制文件，不刷新索引。
         with tempfile.TemporaryDirectory(prefix="ensemble-check-") as tmp:
-            _git(tmp, "init", "-q", "--template=", "--object-format="+("sha256" if len(head)==64 else "sha1"),
-                 probe=probe)
-            (Path(tmp)/".git/HEAD").write_text(head+"\n", encoding="ascii")
-            env = dict(probe, GIT_INDEX_FILE=str(project/index), GIT_OBJECT_DIRECTORY=str(project/objects),
-                       GIT_WORK_TREE=str(project))
-            for row in _git(tmp, "ls-files", "--stage", "-vz", probe=env).split(b"\0")[:-1]:
-                if not row.startswith(b"H "):
-                    return "请使用完整索引，先处理冲突、稀疏检出或跳过检查的文件"
-                if not row.startswith((b"H 100644 ", b"H 100755 ")):
-                    return "项目含软链接或子模块，请改用手动协作"
-                try:
-                    _name(row.split(b"\t", 1)[1].decode())
-                except ValueError:
-                    return "项目含受保护的配置或不支持的路径，请改用手动协作"
-            if _git(tmp, "-c", "core.excludesFile="+str(project/exclude), "status", "--porcelain",
-                    "-z", "--untracked-files=normal", "--ignore-submodules=dirty", probe=env):
-                return "请先处理暂存、未暂存或未跟踪的改动"
-    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+            _prepare(project, Path(tmp))
+    except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError):
         return "预检未完成，请检查 Git 版本、仓库权限或稍后重试"
+    except ValueError as exc:
+        return str(exc)
     return None
 
 
@@ -145,39 +238,22 @@ class Workspace:
     def __init__(self, project: Path, root: Path):
         self.project = project.resolve(strict=True)
         self.root = root.resolve(strict=True)
+        if self.project != project.absolute():
+            raise ValueError("请选择项目真实目录，不要通过软链接进入")
         if self.root.is_relative_to(self.project):
             raise ValueError("隔离目录必须在项目之外")
-        self.head = _git(self.project, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
-        self.check()
         self.base = Path(tempfile.mkdtemp(dir=self.root, prefix="base-"))
-        _git(self.base, "init", "-q", "--template=", "--object-format=" + ("sha256" if len(self.head) == 64 else "sha1"))
-        _git(self.base, "fetch", "-q", "--depth=1", "--no-tags", "--no-write-fetch-head",
-             "--no-recurse-submodules", str(self.project), self.head)
-        for row in _git(self.base, "ls-tree", "-rz", self.head).split(b"\0")[:-1]:
-            info, name = row.split(b"\t", 1)
-            if info.split()[0] not in (b"100644", b"100755"):
-                raise ValueError("项目不能包含软链接或子模块")
-            _name(name.decode())
-        _git(self.base, "update-ref", "HEAD", self.head)
-        _git(self.base, "read-tree", "--reset", "-u", "HEAD")
+        self.head = _prepare(self.project, self.base, checkout=True)
         self._files = _scan(self.base)
         self._copies = {}
         self._patch = b""
 
     @_guard
     def check(self):
-        top = _git(self.project, "rev-parse", "--show-toplevel").decode().rstrip("\n")
-        if Path(top).resolve() != self.project:
-            raise ValueError("请选择 Git 仓库根目录")
-        if _git(self.project, "rev-parse", "HEAD").decode().strip() != self.head:
+        self._check_base()
+        if _head(self.project) != self.head:
             raise ValueError("原项目 HEAD 已变化")
-        for entry in _git(self.project, "ls-files", "--stage", "-vz").split(b"\0")[:-1]:
-            if not entry.startswith(b"H "):
-                raise ValueError("无法确认跳过检查的工作文件，请使用完整的干净仓库")
-            if entry.startswith((b"H 160000 ", b"H 120000 ")):
-                raise ValueError("项目不能包含软链接或子模块")
-        if _git(self.project, "status", "--porcelain", "-z", "--untracked-files=normal"):
-            raise ValueError("需要干净的项目，请先处理暂存、未暂存或未跟踪的改动")
+        _status(self.project, self.base)
 
     def _check_base(self):
         if _scan(self.base) != self._files:

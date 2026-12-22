@@ -53,6 +53,11 @@ assert.throws(()=>run("runCommand(current,project,{agent:'unknown'})"),/选择.*
 assert.throws(()=>run("runCommand(current,project,{agent:'dsh',reviewer:'unknown'})"),/复核 Agent/);
 input('agent',{value:'codex'});
 assert.match(node('modelHint').textContent,/角色.*复杂度.*返工.*预算.*模型与推理强度/);
+run("rootKey='a'.repeat(24)");
+assert.doesNotMatch(run("commandBase('installed')"),/--project/);
+assert.match(run("runCommand(current,project,{agent:'codex'})"),/--root-key a{24}/);
+assert.throws(()=>run("runCommand(current,'/different',{agent:'codex'})"),/目录已变化/);
+run("rootKey=''");
 assert.equal(preview(),String.raw`AGENT_ENSEMBLE_HOME='/data/Team'\''s' python3 '/cli app/agent-ensemble.pyz' --project '/workspace/演示' run 1 --agent codex --max-calls 5`);
 assert.match(node('modal').innerHTML,/name="rigorous".*严格验收/);
 assert.match(node('modal').innerHTML,/name="priority".*紧急/);

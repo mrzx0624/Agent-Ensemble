@@ -50,6 +50,21 @@ def _call(invoke, name, args):
     return {"content": [{"type": "text", "text": text}], "isError": failed}
 
 
+def serve_project(project, board, expected=None):
+    from projects import root_key
+    from workflow import TOOLS
+    key = root_key(project, expected)
+
+    def invoke(name, args):
+        try:
+            root_key(project, key)
+        except (OSError, ValueError):
+            raise ValueError("项目目录已失效或被替换，请重新核对绑定") from None
+        return board.invoke(name, args)
+
+    return serve(TOOLS, invoke)
+
+
 def serve(tools, invoke):
     """读到 EOF 即退出。invoke(name, arguments) 校验工具参数，返回字典或抛出 ValueError。"""
     names = {tool["name"] for tool in tools}
@@ -139,12 +154,16 @@ def serve(tools, invoke):
 
 if __name__ == "__main__":
     import argparse
-    from workflow import Board, TOOLS
+    from projects import canonical
+    from workflow import Board
 
     parser = argparse.ArgumentParser(description=f"{TITLE} · MCP 轻量版，仅提供本机协作工具")
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("command", choices=["mcp"])
-    project = parser.parse_args().project.expanduser().resolve()
-    if not project.is_dir():
-        parser.error("项目目录不存在")
-    serve(TOOLS, Board(database_path(project)).invoke)
+    parser.add_argument("--root-key")
+    args = parser.parse_args()
+    try:
+        project = canonical(args.project.expanduser())
+        serve_project(project, Board(database_path(project)), args.root_key)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
