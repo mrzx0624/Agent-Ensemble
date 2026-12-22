@@ -6,8 +6,9 @@ const vm = require('node:vm');
 const path = require('node:path');
 
 const elements = {};
-for (const [name, value] of Object.entries({entry:'installed', agent:'codex', mode:'read', verify:'', calls:'', tokens:''}))
+for (const [name, value] of Object.entries({entry:'installed', agent:'codex', mode:'read', verify:'', calls:'', tokens:'', reserve:'', priority:'normal'}))
   elements[name] = {value};
+elements.rigorous = {value:'on', checked:false};
 elements.resume = {value:'on', checked:false};
 const noop = ()=>{};
 const form = {elements, querySelector:()=>({})};
@@ -31,8 +32,51 @@ run(`project="/workspace/演示";entryPath="/cli app/agent-ensemble.pyz";storeDi
 const preview=()=>node('runPreview').value;
 const input=(key,change)=>{Object.assign(elements[key],change);form.oninput({target:elements[key]})};
 assert.equal(preview(),String.raw`AGENT_ENSEMBLE_HOME='/data/Team'\''s' python3 '/cli app/agent-ensemble.pyz' --project '/workspace/演示' run 1 --agent codex --max-calls 5`);
+assert.match(node('modal').innerHTML,/name="rigorous".*严格验收/);
+assert.match(node('modal').innerHTML,/name="priority".*紧急/);
+assert.match(node('modal').innerHTML,/name="reserve"/);
+assert.throws(()=>run("runCommand(current,project,{rigorous:true,calls:'3'})"),/4 次调用/);
+assert.throws(()=>run("runCommand({...current,level:3},project,{rigorous:true,calls:'4'})"),/5 次调用/);
+input('rigorous',{checked:true});
+input('priority',{value:'urgent'});
+input('reserve',{value:'900'});
+assert.equal(preview(),'');
+assert.match(node('error').textContent,/先设置 Token 阈值/);
+input('tokens',{value:'4000'});
+assert.match(preview(),/ --rigorous --priority urgent --max-calls 5 --max-tokens 4000 --reserve-tokens 900$/);
+input('reserve',{value:'4001'});
+assert.equal(preview(),'');
+assert.match(node('error').textContent,/不能超过/);
+for(const reserve of ['-1','1.2','0','00','1 & echo','1e3'])
+  assert.throws(()=>run(`runCommand(current,project,{tokens:'4000',reserve:${JSON.stringify(reserve)}})`),/正整数/);
+assert.throws(()=>run("runCommand(current,project,{priority:'low && true'})"),/优先级/);
+input('reserve',{value:''});
+input('tokens',{value:''});
+input('priority',{value:'low'});
+assert.match(preview(),/ --priority low /);
+input('priority',{value:'normal'});
 input('resume',{checked:true});
 assert.match(preview(),/ --resume$/);
+assert.equal(elements.rigorous.disabled,true);
+assert.equal(elements.rigorous.checked,false);
+input('resume',{checked:false});
+assert.match(preview(),/ --rigorous /);
+input('rigorous',{checked:false});
+run('Object.assign(current,{resume_rigorous:true,resume_tokens:3600,resume_reserve:600})');
+input('resume',{checked:true});
+assert.equal(elements.rigorous.checked,true);
+assert.match(preview(),/ --resume$/);
+assert.match(elements.reserve.placeholder,/600/);
+input('tokens',{value:'500'});
+assert.equal(preview(),'');
+input('tokens',{value:'5000'});
+input('reserve',{value:'3601'});
+assert.equal(preview(),'');
+input('tokens',{value:''});
+input('reserve',{value:'3600'});
+assert.match(preview(),/ --resume --reserve-tokens 3600$/);
+input('reserve',{value:''});
+run('Object.assign(current,{resume_rigorous:false,resume_tokens:null,resume_reserve:null})');
 input('calls',{value:'2'});
 input('resume',{checked:false});
 assert.match(preview(),/ --max-calls 2$/);
@@ -43,6 +87,10 @@ input('tokens',{value:'4000'});
 input('agent',{value:'dsh'});
 assert.equal(preview(),'');
 assert.match(node('error').textContent,/DSH/);
+input('tokens',{value:''});
+assert.equal(elements.reserve.disabled,true);
+assert.match(preview(),/ --agent dsh --resume /);
+assert.throws(()=>run("runCommand(current,project,{fallback:true,reserve:'30',tokens:'5000'})"),/DSH/);
 assert.throws(()=>run("shellQuote('坏路径\\n')"),/控制字符/);
 run(`tasks=Array.from({length:1000},(_,i)=>({id:i+1,level:2,title:"日志 "+i,role:"行简",updated:"2026-01-02",state:"review"}));index()`);
 assert.equal(node('taskList').innerHTML.match(/data-task=/g).length,40);
@@ -77,6 +125,24 @@ run(`traceTab='evidence';current.delivery=2;current.artifact='v';
 assert.match(node('traceBody').innerHTML,/本版 · #2 · v/);
 assert.match(node('traceBody').innerHTML,/历史 · #1 · v/);
 assert.match(run("benchmarkBody({groups:[{kind:'read-0',recent:{tasks:1,first_pass:1},status:'unmetered'}]})"),/暂不比较/);
+assert.match(run("benchmarkBody({groups:[{kind:'write-3-strict',status:'insufficient'}]})"),/跨模块协作 · 补丁 · 严格验收/);
+const empty=run("insightBody({queue:{limit:3,running:2,waiting:4,by_priority:{urgent:1,normal:1,low:2}}})");
+assert.match(empty,/运行 2 \/ 3.*等待 4/);
+assert.match(empty,/紧急 1.*普通 1.*低 2/);
+assert.match(empty,/还没有自主执行记录/);
+const summary=run(`insightBody({samples:6,quality:{assessed:6,first_pass:5,first_pass_rate:5/6},
+  experiments:[{role:'开发',agent:'<client>',kind:'read-3-strict',status:'rollback',active:'<method>',
+    next_method:'abc',promotions:1,rollbacks:1,disabled:['<disabled>'],
+    baseline:{method:'abc',tasks:3,passed:2,tokens:null,ids:[1,3,5]},
+    candidate:{method:'<x>',tasks:3,passed:3,tokens:1800,ids:[2,4,6]}}]})`);
+assert.match(summary,/方法对照 · 1 组/);
+assert.match(summary,/跨模块协作 · 只读 · 严格验收/);
+assert.match(summary,/基准[\s\S]*首次通过 2 \/ 3 · 计量不全/);
+assert.match(summary,/候选[\s\S]*首次通过 3 \/ 3 · 1,800 Token/);
+assert.match(summary,/连续失败，已回退/);
+assert.match(summary,/#2 #4 #6/);
+assert.doesNotMatch(summary,/<client>|<method>|<disabled>|<x>/);
+assert.equal(run('scopeLabel("<bad>")'),'&lt;bad&gt;');
 run(`modal.open=false;current={id:7,level:2,title:"客户端",rev:1,parent:3,state:"ready",next:["claim"],
   lead:["local","lead"],depends_on:[4],waiting_for:[4],inputs:[],attention:"dependency",
   events:[{seq:1,role:"经纬 · 架构",action:"create",agent:"Local",ref:"lead",at:"2026-01-02"}]};
@@ -105,10 +171,22 @@ assert.equal(run('canRun({...current,high:true})'),false);
 run(`step("note")`);
 assert.match(node('modal').innerHTML,/经纬 · 架构/);
 assert.match(node('modal').innerHTML,/合川 · 集成/);
+for(const name of ['明澈 · 验收设计','观澜 · 互测','闻溪 · 协商'])
+  assert.ok(node('modal').innerHTML.includes(name));
 assert.match(node('modal').innerHTML,/12 条/);
 run(`modal.open=true;traceId=7;traceTab='evidence';
      current.events.push({...current.events[0],seq:2,role:"合川 · 集成",action:"note",note:"集成用例通过"});fillTrace(current)`);
 assert.match(node('traceBody').innerHTML,/集成用例通过/);
+run(`current.state='active';current.team=[{step:1,module:'ui<script>',role:'开发',agent:'codex'}];
+     current.events[1].team=[{step:2,module:'服务端',role:'分析',agent:'<agent>'}];
+     current.events.push({...current.events[0],seq:3,role:'观澜 · 互测',action:'note',review_detail:'互测记录<proof>'});
+     draw(current);fillTrace(current)`);
+assert.match(node('content').innerHTML,/当前分工[\s\S]*ui&lt;script&gt;[\s\S]*开发 · codex/);
+assert.match(node('content').innerHTML,/当时分工[\s\S]*服务端[\s\S]*分析 · &lt;agent&gt;/);
+assert.doesNotMatch(node('content').innerHTML,/<script>|<agent>|<proof>/);
+assert.match(node('traceBody').innerHTML,/互测记录&lt;proof&gt;/);
+run("current.state='ready';delete current.team;draw(current)");
+assert.doesNotMatch(node('content').innerHTML,/当前分工/);
 
 // 多选使用重复的字段名，提交时要保留所有编号。用内存表单截获请求，无需启动服务。
 async function submitFields(){
@@ -140,4 +218,4 @@ async function submitFields(){
   assert.equal(payload,null);
   assert.match(node('error').textContent,/12/);
 }
-submitFields().then(()=>console.log('PASS console · state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration'));
+submitFields().then(()=>console.log('PASS console · state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, experiments'));

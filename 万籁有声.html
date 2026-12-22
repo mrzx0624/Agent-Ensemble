@@ -630,7 +630,7 @@ const members=[
  {name:'观澜',role:'测试',focus:'边界用例',job:'用正常输入和反例检查模块边界，验证旧缺陷不会重现。',out:'实际输入、期望、实测与版本',limit:'参与实现后不能独立复核自己的改动。',take:'失败样例直交对应模块，换版后复验。'}
 ];
 const levels=['只读调研','局部修改','独立复核','跨模块协作'];
-const levelHints=['查资料、找原因，不改文件','范围明确，改动后可自测','有回归风险，另开会话复验','按依赖分工，互测后再复核'];
+const levelHints=['查资料、找原因，不改文件','范围明确，改动后可自测','有回归风险，另开会话复验','按依赖分工，集成后再复核'];
 const levelBadge=i=>`${levels[i]} <span class="tierCode">L${i}</span>`;
 const levelPicker=selected=>`<fieldset class="tiers"><legend>协作方式</legend>${levels.map((name,i)=>
  `<label><input type="radio" name="level" value="${i}" ${i===selected?'checked':''}>${name}<small>L${i}</small><small>${levelHints[i]}</small></label>`).join('')}</fieldset>`;

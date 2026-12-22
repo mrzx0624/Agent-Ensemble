@@ -30,7 +30,7 @@ _ROLES = {
     "调度员": "调度", "验证员": "验证", "测试工程师": "测试",
 }
 _NAMES = {"统筹": "云舟", "分析": "知微", "评审": "明澈", "监督": "持衡", "顾问": "闻溪",
-          "架构": "经纬", "集成": "合川",
+          "架构": "经纬", "集成": "合川", "互测": "观澜", "协商": "闻溪", "验收设计": "明澈",
           "规划": "云舟", "测试": "观澜", "调度": "系统", "验证": "系统", "提醒": "系统"}
 _CODING = ("行简", "修远", "景初", "望舒")
 
@@ -191,6 +191,11 @@ def source_delivery(t):
     return proof
 
 
+def pending(ids, receipts):
+    """任务和计划步骤共用放行规则。仅认可上层校验过的验收凭据或完成回执。"""
+    return [i for i in ids if i not in receipts]
+
+
 def dependencies(t, db, detail=False):
     """只信任同级任务最终验收的产物。前置不可后加，已验收任务不可换版。"""
     ids = t.get("depends_on", [])
@@ -208,7 +213,15 @@ def dependencies(t, db, detail=False):
             if detail:
                 submitted = source["events"][proof["delivery"]-1]
                 accepted[ident].update(title=source["title"], note=submitted["note"])
-    return [i for i in ids if i not in accepted], [accepted[i] for i in ids if i in accepted]
+    return pending(ids, accepted), [accepted[i] for i in ids if i in accepted]
+
+
+def rejected_artifacts(t):
+    for e in t["events"]:
+        if e["action"] == "reject" and e.get("artifact"):
+            yield e["artifact"]
+        if e.get("cross_verdict") == "reject":
+            yield e["cross_artifact"]
 
 
 def delivery_fields(t, a):
@@ -218,8 +231,7 @@ def delivery_fields(t, a):
         require("artifact" in fields or not needs_version(t), "本次交付须填写产物版本 artifact")
         if fields:
             if fields["artifact"].startswith("sha256:"):
-                require(not any(e["action"] == "reject" and e.get("artifact") == fields["artifact"]
-                                for e in t["events"]), "返工没有进展，不能重复交付已退回的内容")
+                require(fields["artifact"] not in rejected_artifacts(t), "返工没有进展，不能重复交付已退回的内容")
             fields["delivery"] = len(t["events"])+1
             t["requires_artifact"] = True
     elif a["action"] in ("approve", "audit", "finish", "reject"):
@@ -323,6 +335,10 @@ def control_rev(t):
 
 def summary(t, db=None, *, detail=False):
     out = {k: t[k] for k in ("id", "title", "parent", "state", "level", "high", "returns", "scope", "owner")}
+    if detail and t["returns"]:
+        out["rejected_artifacts"] = list(rejected_artifacts(t))
+    if t.get("team") and t["state"] == "active":
+        out["team"] = t["team"]
     if t.get("independent"):
         out["independent"] = True
     if needs_version(t):
@@ -387,13 +403,14 @@ class Board:
             return dict(id=task_id, count=len(family), archived=not restore)
 
     def invoke(self, name, args, *, recover=False, contributor=False, independent=False, follow_notes=False,
-               review_detail=None):
+               review_detail=None, team=None, cross=None):
         a = validate(name, args)
         action = name.removeprefix(TOOL_PREFIX)
         require(not recover or a.get("action") == "release", "恢复操作只接受 release")
         require(not contributor or a.get("action") == "note", "登记工作会话只接受 note")
         require(not independent or a.get("action") == "submit", "强制独立复核只接受 submit")
-        require(review_detail is None or a.get("action") in ("approve", "reject"), "仅复核可补充完整证据")
+        require(review_detail is None or a.get("action") in ("approve", "reject")
+                or (follow_notes and contributor and a.get("role") in ("验收设计", "互测")), "仅复核可补充完整证据")
         if not self.path.exists():
             if action == "list" and "id" not in a:
                 return {"tasks": []}
@@ -449,6 +466,21 @@ class Board:
                     if control_rev(t) <= a["rev"] <= len(t["events"]):
                         a["rev"] = len(t["events"])
                 change(t, a, db, recover, contributor=contributor, independent=independent)
+                if cross is not None:
+                    require(follow_notes and contributor and a.get("role") == "互测", "互测证据限内部只读核验")
+                    digest, verdict = cross
+                    require(digest not in rejected_artifacts(t), "返工没有进展，不能重复互测已退回的内容")
+                    t["events"][-1].update(cross_artifact=digest, cross_verdict=verdict)
+                    t["requires_artifact"] = True
+                    if verdict == "reject":
+                        t["returns"] += 1
+                        if t["returns"] >= 2:
+                            t.update(high=True, state="stopping")
+                if team is not None:
+                    require(follow_notes and a["action"] == "note" and t["state"] == "active", "仅执行中可更新模块分工")
+                    t["team"] = t["events"][-1]["team"] = team
+                elif t["state"] != "active":
+                    t.pop("team", None)
                 if review_detail is not None:
                     t["events"][-1]["review_detail"] = review_detail
             save(db, t)

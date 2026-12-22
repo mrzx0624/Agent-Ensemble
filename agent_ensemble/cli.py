@@ -34,7 +34,7 @@ def pack(target, *, mcp_only=False):
     modules = ["workflow.py", "progress.py"]
     assets = [SKILL, "LICENSE"]
     if not mcp_only:
-        modules += ["stdio_mcp.py", "adapters.py", "service.py", "runner.py", "workspace.py", "practice.py",
+        modules += ["stdio_mcp.py", "adapters.py", "service.py", "runner.py", "workspace.py", "practice.py", "scheduler.py",
                     "benchmark.py", "updates.py"]
         assets += [PAGE, "Agent开发工作流.md", "万籁有声.svg", "agent_ensemble/console.html", "agent_ensemble/console.js"]
     files.update((name, SOURCE/name) for name in modules)
@@ -68,6 +68,7 @@ def cli():
     import runner
     runner.options(commands.add_parser("run", help="显式在独立 Git 副本中调度本机 Agent，会调用模型"))
     commands.add_parser("doctor", help="检查项目基线与客户端环境，不登录或调用模型")
+    commands.add_parser("queue", help="同一状态目录下的调用名额和各优先级排队数")
     commands.add_parser("insights", help="本项目按分工统计的验收、用量、方法试用与回退记录")
     commands.add_parser("benchmark", help="按同类已验收任务比较质量与用量，不调用模型").add_argument(
         "--window", type=int, default=5, help="每组的任务数，默认 5")
@@ -123,6 +124,9 @@ def cli():
         return compare(board, a.window)
     if a.cmd == "run":
         return runner.run(a, project, board)
+    if a.cmd == "queue":
+        from scheduler import snapshot
+        return snapshot(board.path)
     if a.cmd == "insights":
         from practice import Practice
         return Practice(board.path).summary()
@@ -143,7 +147,11 @@ def cli():
     if a.cmd in ("ui", "skill", "guide"):
         return asset({"ui": PAGE, "skill": SKILL, "guide": "Agent开发工作流.md"}[a.cmd])
     if a.cmd == "ask":
-        return adapters.ask(a.client, project, sys.stdin.read(), a.timeout)
+        import threading
+        from scheduler import slot
+        prompt = sys.stdin.read()
+        with slot(board.path, "normal", threading.Event(), a.timeout):
+            return adapters.ask(a.client, project, prompt, a.timeout)
     if a.cmd in ("export", "report"):
         rows = board.export(a.id)
         if a.cmd == "export":

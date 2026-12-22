@@ -10,11 +10,11 @@ def resume_info(db, task):
         return {}
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_progress'").fetchone():
         return {}
-    row = db.execute("SELECT rev, mode, phase, token_cap, runner FROM run_progress WHERE task=?",
+    row = db.execute("SELECT rev, mode, phase, token_cap, runner, data FROM run_progress WHERE task=?",
                      (task["id"],)).fetchone()
     if not row or db.execute("SELECT 1 FROM tasks WHERE parent=?", (task["id"],)).fetchone():
         return {}
-    rev, mode, phase, cap, runner = row
+    rev, mode, phase, cap, runner, raw = row
     if not 1 <= rev <= len(task["events"]):
         return {}
     later = [e["action"] for e in task["events"][rev:] if e["action"] != "note" or e.get("contributor")]
@@ -32,7 +32,14 @@ def resume_info(db, task):
               and task["events"][rev-1]["action"] == "submit"):
         return {}
     if mode in ("read", "write"):
-        return dict(resumable=True, resume_mode=mode, resume_tokens=cap)
+        try:
+            settings = json.loads(raw)
+        except (ValueError, RecursionError):
+            return {}
+        if not isinstance(settings, dict):
+            return {}
+        return dict(resumable=True, resume_mode=mode, resume_tokens=cap, resume_rigorous=bool(settings.get("rigorous")),
+                    resume_reserve=settings.get("reservation"))
     return {}
 
 

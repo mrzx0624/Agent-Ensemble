@@ -192,7 +192,8 @@ class Request(BaseHTTPRequestHandler):
             return self._stream()
         if get and path == "/api/insights":
             from practice import Practice
-            return self._send(Practice(srv.board.path).summary())
+            from scheduler import snapshot
+            return self._send(dict(Practice(srv.board.path).summary(), queue=snapshot(srv.board.path)))
         if get and path == "/api/archive":
             return self._send(srv.board.archive())
         if get and path == "/api/benchmark":

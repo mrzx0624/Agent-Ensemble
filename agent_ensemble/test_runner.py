@@ -732,6 +732,206 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertEqual(self.call.call_count, 2)
         self.assertEqual(self.info(2)["state"], "ready")
 
+    def test_strict_cross_repair_rechecks_only_affected_and_rebinds(self):
+        roles, digests = [], []
+
+        def client(agent, path, prompt, timeout, role, **kw):
+            roles.append(role)
+            if role == "规划":
+                return plan(step("修正字段", ["sample"]), step("审查说明"), step("消费字段", after=[1]))
+            if role == "验收设计":
+                self.assertNotIn("修正字段", prompt)
+                self.assertEqual((path / "sample").read_text(), "old")
+                return answer('{"cases":[{"id":1,"method":"读取 sample 的内容","expected":"fixed"}]}')
+            if role == "开发":
+                (path / "sample").write_text("fixed")
+                (path / "sample").chmod(0o755 if roles.count(role) == 1 else 0o644)
+                return done("已修正")
+            if role == "分析":
+                return answer("独立说明" if "审查说明" in prompt else "消费通过")
+            self.assertFalse(kw["write"])
+            self.assertEqual((path / "sample").read_text(), "fixed")
+            value = json.loads(review(prompt)["text"])
+            digests.append(value["artifact"])
+            if role == "互测":
+                if roles.count(role) == 1:
+                    value.update(decision="reject", evidence="sample 不应可执行", failed_steps=[1])
+                else:
+                    value.update(covered=[3, 1, 2])
+                    value["checks"][0]["method"] = "核对调用方读取及权限"
+            return answer(json.dumps(value))
+
+        self.call.side_effect = client
+        result = self.start(*self.edit, "--rigorous", "--max-calls", "12", "--jobs", "1", "--auto-finish")
+        self.assertEqual(roles, ["规划", "验收设计", "开发", "分析", "分析", "互测", "开发", "分析", "互测", "评审"])
+        self.assertNotEqual(digests[0], digests[1])
+        self.assertEqual(digests[1:], [result["artifact"]]*2)
+        self.assertEqual(result["state"], "done")
+
+    def test_cross_rejected_artifact_cannot_be_reused_or_bypassed(self):
+        def client(agent, path, prompt, timeout, role, **kw):
+            if role == "验收设计":
+                return answer('{"cases":[{"id":1,"method":"检查 sample 的值","expected":"fixed"}]}')
+            if role == "分析":
+                return answer("同一结果")
+            return review(prompt, "reject")
+        self.call.side_effect = client
+        with self.assertRaisesRegex(ValueError, "没有进展"):
+            self.start("--level", "2", "--rigorous", "--max-calls", "6", "--auto-finish")
+        self.assertEqual(self.call.call_count, 4)
+        task = self.info()
+        self.assertEqual(task["returns"], 1)
+        actor = dict(agent="Local", ref="manual", id=1, note="重试")
+        self.board.invoke("agent_ensemble_step", dict(actor, action="claim", rev=task["rev"], scope="manual"))
+        with self.assertRaisesRegex(ValueError, "没有进展"):
+            self.board.invoke("agent_ensemble_step", dict(actor, action="submit", rev=task["rev"]+1,
+                              artifact=task["rejected_artifacts"][0]))
+
+    def test_cross_failure_never_spends_final_review_slot(self):
+        self.call.side_effect = [answer('{"cases":[{"id":1,"method":"检查 sample 的值","expected":"fixed"}]}'),
+                                 answer("报告"), ValueError("连接失效")]
+        with self.assertRaisesRegex(ValueError, "调用上限"):
+            self.start("--level", "2", "--rigorous", "--max-calls", "4", "--retries", "1")
+        self.assertEqual(self.call.call_count, 3)
+        self.assertEqual(self.info()["state"], "ready")
+        with self.assertRaisesRegex(ValueError, "矛盾"):
+            runner.validate_cases({"cases": [{"id": 1, "method": "暂未执行检查", "expected": "fixed"}]}, ["结果"])
+
+    def test_strict_invalid_design_or_cross_never_publishes(self):
+        issues = dict(design="事前验收", expected="预期", missing="覆盖", duplicate="覆盖", bool="覆盖", session="重复使用")
+        for i, issue in enumerate(issues, 1):
+            pre = str(uuid.uuid4())
+            def client(agent, path, prompt, timeout, role, **kw):
+                if role == "验收设计":
+                    return answer('{"cases":[]}' if issue == "design" else
+                                  '{"cases":[{"id":1,"method":"读取 sample 内容","expected":"fixed"}]}', ref=pre)
+                if role == "分析":
+                    return answer("结果", ref=pre if issue == "session" else None)
+                data = json.loads(review(prompt)["text"])
+                if issue == "expected":
+                    data["checks"][0].update(expected="changed", observed="changed")
+                data.update(covered={"missing": [], "duplicate": [1,1], "bool": [True]}.get(issue, [1]))
+                return answer(json.dumps(data))
+
+            self.call.side_effect = client
+            with self.subTest(issue=issue), self.assertRaisesRegex(ValueError, issues[issue]):
+                self.start("--level", "1", "--rigorous")
+            self.assertEqual(self.info(i)["state"], "ready")
+            self.assertFalse(list(self.board.path.with_suffix(".runs").glob(f"{i}/*.md")))
+
+    def test_rigorous_resume_never_skips_or_repeats_checks(self):
+        roles = []
+        def client(agent, path, prompt, timeout, role, **kw):
+            roles.append(role)
+            if role == "验收设计":
+                return answer('{"cases":[{"id":1,"method":"读取 sample 内容","expected":"fixed"}]}')
+            if role == "分析":
+                return answer("报告")
+            data = json.loads(review(prompt)["text"])
+            if role == "互测":
+                data["covered"] = [1]
+            elif roles.count(role) == 2:
+                data["checks"][0]["method"] = "独立重跑反例测试"
+            else:
+                data["checks"][0]["method"] = "独立核对  SAMPLE 文件和差异。"
+            return answer(json.dumps(data))
+
+        self.call.side_effect = client
+        with self.assertRaisesRegex(ValueError, "不同于互测"):
+            self.start("--level", "1", "--rigorous", "--max-tokens", "60", "--reserve-tokens", "10")
+        info = self.info()
+        self.assertEqual((info["state"], info["resume_rigorous"], info["resume_reserve"]), ("review", True, 10))
+        result = self.start("1", "--resume")
+        self.assertEqual(roles, ["验收设计", "分析", "互测", "评审", "评审"])
+        self.assertEqual((result["state"], result["rigorous"], result["tokens"]), ("accept", True, 50))
+
+    def test_parallel_reservations_and_one_active_lead_per_module(self):
+        rendezvous = threading.Barrier(2, timeout=6)
+        calls = []
+        def client(agent, path, prompt, timeout, role, **kw):
+            if role == "规划":
+                return plan(dict(step("第一"), module="数据"), dict(step("第二"), module="数据"),
+                            dict(step("第三"), module="界面"))
+            if role == "评审":
+                return review(prompt)
+            active = self.info()["team"]
+            self.assertEqual(len({m["module"] for m in active}), len(active))
+            calls.append(next(name for name in ("第一", "第二", "第三") if name in prompt))
+            if calls[-1] != "第二":
+                rendezvous.wait()
+            return answer("核实")
+
+        self.call.side_effect = client
+        result = self.start("--level", "3", "--jobs", "3", "--max-tokens", "50", "--reserve-tokens", "10")
+        self.assertEqual(calls[-1], "第二")
+        self.assertEqual((result["peak_calls"], result["tokens"]), (2, 50))
+        self.assertNotIn("team", self.info())
+        self.assertIn([], [e.get("team") for e in self.info()["events"]])
+
+    def test_inflight_cost_is_unknown_only_in_checkpoint(self):
+        def client(agent, path, prompt, timeout, role, **kw):
+            with closing(sqlite3.connect(self.board.path)) as db:
+                state = json.loads(db.execute("SELECT meter FROM run_progress").fetchone()[0])
+            self.assertIsNone(state["stats"][role]["tokens"])
+            if role == "评审":
+                self.assertEqual(state["stats"]["分析"]["tokens"], 10)
+                return review(prompt)
+            return answer("证据")
+        self.call.side_effect = client
+        self.assertEqual(self.start("--level", "2")["tokens"], 20)
+
+    def test_reservations_and_cross_calls_fail_closed(self):
+        for invalid in [("--reserve-tokens","5"), ("--max-tokens","10","--reserve-tokens","0"),
+                        ("--max-tokens","10","--reserve-tokens","11"), ("--rigorous","--max-calls","3")]:
+            with self.assertRaises(ValueError):
+                self.start("--level", "1", *invalid)
+        self.call.assert_not_called()
+        self.call.side_effect = [plan(step("读"))]
+        with self.assertRaisesRegex(ValueError, "预留"):
+            self.start("--level", "3", "--max-tokens", "29", "--reserve-tokens", "10")
+        self.assertLessEqual(self.call.call_count, 1)
+
+    def test_readonly_consultation_cannot_modify_or_release_downstream(self):
+        def client(agent, path, prompt, timeout, role, **kw):
+            if role == "规划":
+                return plan(step("接口"), step("消费", after=[1]), step("汇总", after=[2]))
+            if role == "验收设计":
+                return answer('{"cases":[{"id":1,"method":"读取 sample 内容","expected":"fixed"}]}')
+            if role == "协商":
+                self.assertFalse(kw["write"])
+                (path / "sample").write_text("illegal")
+                return answer("声称已核实")
+            if "只负责本步：接口" in prompt:
+                return done("字段定义")
+            if "只负责本步：消费" in prompt:
+                return answer('{"status":"consult","peer":1,"question":"字段名是什么？"}')
+            self.fail("越界后不能放行")
+        self.call.side_effect = client
+        with self.assertRaisesRegex(ValueError, "文件不在允许范围"):
+            self.start("--level", "3", "--rigorous")
+        self.assertEqual(self.call.call_count, 5)
+        self.assertEqual(self.info()["state"], "ready")
+        self.assertEqual((self.project / "sample").read_text(), "old")
+
+    def test_consultation_rejects_unrelated_module_and_discards_changes(self):
+        def client(agent, path, prompt, timeout, role, **kw):
+            if role == "规划":
+                return plan(step("接口"), step("文案"), step("消费", ["sample"], [1]))
+            if role == "验收设计":
+                return answer('{"cases":[{"id":1,"method":"读取 sample 内容","expected":"fixed"}]}')
+            if role == "分析":
+                return done("据实核验")
+            if role == "开发":
+                (path / "sample").write_text("unapproved")
+                return answer('{"status":"consult","peer":2,"question":"字段名是什么？"}')
+            self.fail("禁止非前置协商或提前复核")
+        self.call.side_effect = client
+        with self.assertRaisesRegex(ValueError, "直接上游"):
+            self.start(*self.edit, "--rigorous")
+        self.assertTrue(self.info()["resumable"])
+        with closing(sqlite3.connect(self.board.path)) as db:
+            self.assertEqual(db.execute("SELECT patch FROM run_progress").fetchone()[0], b"")
+
     def test_write_requires_planning_and_review_budget(self):
         with self.assertRaisesRegex(ValueError, "调用上限"):
             self.start(*self.edit, "--max-calls", "2")

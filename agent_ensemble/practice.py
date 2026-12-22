@@ -6,12 +6,14 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 
-def _state(db, kind, role):
-    row = db.execute("SELECT data FROM practice_methods WHERE kind=? AND role=?", (kind, role)).fetchone()
-    if row:
-        return json.loads(row[0])
+def _blank():
     return dict(active="", candidate="", trials=0, previous=[], disabled=[], failures={},
                 promotions=0, rollbacks=0, last_failure=None)
+
+
+def _state(db, kind, role):
+    row = db.execute("SELECT data FROM practice_methods WHERE kind=? AND role=?", (kind, role)).fetchone()
+    return json.loads(row[0]) if row else _blank()
 
 
 def _learn(state, task, method, passed):
@@ -49,6 +51,99 @@ def _learn(state, task, method, passed):
         state["candidate" if state["active"] else "active"] = method
 
 
+def _group(method):
+    return dict(method=method, ids=[], tasks=0, passed=0, tokens=None)
+
+
+def _begin(trial, options):
+    allowed = [m for m in options if m not in trial["disabled"]]
+    active = trial["active"] if trial["active"] in allowed else next(iter(allowed), "")
+    # 退路保留，不拿来做下一轮试验。
+    candidate = next((m for m in allowed if m != active and m not in trial["previous"]), "")
+    trial.update(active=active, next_method=active, baseline=_group(active), candidate=_group(candidate),
+                 options=options, status="collecting" if candidate else "retained" if active else "disabled",
+                 cooldown=0)
+
+
+def _experiment(db, state, kind, role, agent, options):
+    by_agent = state.setdefault("experiments", {})
+    if agent not in by_agent:
+        # 老库的方法状态跨客户端。只重放本客户端的旧评分，不把旧成本混入新对照。
+        history = _blank()
+        for task, method, outcome in db.execute("""SELECT task, method, outcome FROM practice_samples
+                WHERE kind=? AND role=? AND agent=? AND outcome IN ('pass','fail') ORDER BY id""",
+                (kind, role, agent)):
+            if method in options:
+                _learn(history, task, method, outcome == "pass")
+        by_agent[agent] = history
+    trial = by_agent[agent]
+    if trial.get("options") != options:
+        _begin(trial, options)
+    return trial
+
+
+def _observe(trial, task, method, passed, tokens):
+    """自然任务交替分组。冻结首次评分时的累计用量，后续返工只更新总账。"""
+    base, candidate = trial["baseline"], trial["candidate"]
+    collecting = trial["status"] == "collecting"
+    if method in trial["disabled"] or (method != trial["active"] and
+                                       not (collecting and method == candidate["method"])):
+        return
+    if collecting:
+        group = base if method == base["method"] else candidate
+        # 同时启动的多个任务可能使用同一方法，满组后只监测失效。
+        if group["tasks"] < 3:
+            group["ids"].append(task)
+            if not group["tasks"]:
+                group["tokens"] = tokens
+            elif tokens is None or group["tokens"] is None:
+                group["tokens"] = None
+            else:
+                group["tokens"] += tokens
+            group["tasks"] += 1
+            group["passed"] += int(passed)
+    if passed:
+        trial["failures"].pop(method, None)
+    else:
+        trial["last_failure"] = dict(task_id=task, method=method)
+        trial["failures"][method] = trial["failures"].get(method, 0) + 1
+        if trial["failures"][method] >= 2:
+            trial["disabled"].append(method)
+            trial["status"] = "disabled"
+            if trial["active"] == method:
+                standby = [m for m in trial["previous"] if m in trial["options"] and m not in trial["disabled"]]
+                if standby:
+                    trial["active"] = standby.pop()
+                    trial.update(previous=standby, status="rollback", rollbacks=trial["rollbacks"]+1)
+                else:
+                    trial["active"] = next((m for m in trial["options"] if m not in trial["disabled"]), "")
+            trial["next_method"] = trial["active"]
+            return
+    if not collecting:
+        if trial["cooldown"]:
+            trial["cooldown"] -= 1
+            if not trial["cooldown"]:
+                _begin(trial, trial["options"])
+        return
+    if min(base["tasks"], candidate["tasks"]) < 3:
+        trial["next_method"] = (candidate if candidate["tasks"] < base["tasks"] else base)["method"]
+        return
+    status = "retained"
+    if candidate["passed"] == 3 and candidate["method"] not in trial["failures"]:
+        if base["passed"] < 3:
+            status = "quality"
+        elif None in (base["tokens"], candidate["tokens"]):
+            status = "unmetered"
+        elif base["tokens"] and candidate["tokens"] * 10 <= base["tokens"] * 9:
+            status = "cheaper"
+    if status in ("quality", "cheaper"):
+        trial["previous"].append(trial["active"])
+        trial.update(active=candidate["method"], promotions=trial["promotions"]+1)
+    else:
+        trial["cooldown"] = 3
+    trial.update(status=status, next_method=trial["active"])
+
+
 _STATS = """COUNT(DISTINCT task) tasks, COUNT(*) samples,
     COUNT(CASE outcome WHEN 'pass' THEN 1 END) passed, COUNT(CASE outcome WHEN 'fail' THEN 1 END) failed,
     COUNT(CASE outcome WHEN 'external' THEN 1 END) external, COUNT(CASE outcome WHEN 'unknown' THEN 1 END) unknown,
@@ -77,7 +172,7 @@ class Practice:
             ready = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='practice_samples'")
             yield db if ready.fetchone() else None
 
-    def store(self, task_id, kind, role, agent, method, outcome, tokens, seconds, *, cumulative=False):
+    def store(self, task_id, kind, role, agent, method, outcome, tokens, seconds, *, cumulative=False, options=None):
         """同任务同分工只计一次。续作可更新累计成本，不能覆盖首次独立验证的结论。"""
         if not (type(task_id) is int and 0 < task_id < 2**63 and outcome in ("pass", "fail", "unknown", "external")
                 and all(isinstance(s, str) and s.isprintable() and len(s) <= 160 for s in (kind, role, agent, method))
@@ -98,35 +193,48 @@ class Practice:
             db.execute("""CREATE TABLE IF NOT EXISTS practice_methods (
                 kind TEXT, role TEXT, data TEXT, PRIMARY KEY(kind, role))""")
             # 续作带回累计用量，覆盖临时记录。已评分的样本不能再次改变方法得分。
-            scored = db.execute("""SELECT id FROM practice_samples WHERE kind=? AND task=? AND role=?
-                                   AND outcome IN ('pass','fail')""", (kind, task_id, role)).fetchone()
-            if scored:
+            prior = db.execute("""SELECT id, outcome, agent, method FROM practice_samples
+                       WHERE kind=? AND task=? AND role=?""", (kind, task_id, role)).fetchone()
+            if prior and prior[1] in ("pass", "fail"):
                 if cumulative:
                     db.execute("UPDATE practice_samples SET agent=?, tokens=?, seconds=? WHERE id=?",
-                               (agent, tokens, seconds, scored[0]))
+                               (agent, tokens, seconds, prior[0]))
                 return
-            db.execute("INSERT OR REPLACE INTO practice_samples VALUES(NULL,?,?,?,?,?,?,?,?)",
-                       (task_id, kind, role, agent, method, outcome, tokens, seconds))
-            if outcome in ("pass", "fail") and method:
+            if (outcome in ("pass", "fail") and method and
+                    (options is None or agent != "mixed" and method in options and
+                     (not prior or prior[2:] == (agent, method)))):
                 state = _state(db, kind, role)
-                _learn(state, task_id, method, outcome == "pass")
+                if options is None:
+                    _learn(state, task_id, method, outcome == "pass")
+                else:
+                    trial = _experiment(db, state, kind, role, agent, list(dict.fromkeys(options)))
+                    # 放弃断点后重新领取的任务无法核对之前消耗，不能声称节省。
+                    _observe(trial, task_id, method, outcome == "pass", None if prior and not cumulative else tokens)
                 db.execute("INSERT OR REPLACE INTO practice_methods VALUES(?,?,?)",
                            (kind, role, json.dumps(state, ensure_ascii=False)))
+            db.execute("INSERT OR REPLACE INTO practice_samples VALUES(NULL,?,?,?,?,?,?,?,?)",
+                       (task_id, kind, role, agent, method, outcome, tokens, seconds))
 
     def hint(self, kind, role):
         with self._read() as db:
             if db is None:
                 return ""
             state = _state(db, kind, role)
+            if state.get("experiments"):
+                return next(iter(state["experiments"].values()))["active"]
             return state["candidate"] or state["active"]
 
-    def method(self, kind, role, options):
+    def method(self, kind, role, options, *, agent=None):
         """仅在本版内置方法中试用，旧库中的任意文字不得直接进入提示词。"""
         options = list(dict.fromkeys(options))
         with self._read() as db:
             if db is None:
                 return options[0] if options else ""
             state = _state(db, kind, role)
+            if agent is not None:
+                trial = _experiment(db, state, kind, role, agent, options)
+                method = trial["next_method"]
+                return method if method in options and method not in trial["disabled"] else ""
         allowed = [m for m in options if m not in state["disabled"]]
         if not allowed:
             return ""
@@ -194,7 +302,7 @@ class Practice:
     def summary(self):
         with self._read() as db:
             if db is None:
-                return dict(_stats(), methods=[], agents=[],
+                return dict(_stats(), methods=[], agents=[], experiments=[],
                             quality=dict(assessed=0, first_pass=0, first_pass_rate=None))
             totals = _stats(db.execute(f"SELECT {_STATS} FROM practice_samples").fetchone())
             assessed, passed = db.execute("""SELECT COUNT(*), COALESCE(SUM(ok), 0) FROM (
@@ -204,6 +312,15 @@ class Practice:
                                      first_pass_rate=passed/assessed if assessed else None)
             agents = db.execute(f"""SELECT kind, role, agent, {_STATS} FROM practice_samples
                                     GROUP BY kind, role, agent ORDER BY kind, role, agent""")
-            methods = db.execute("SELECT kind, role, data FROM practice_methods ORDER BY kind, role")
-            return dict(totals, agents=[_stats(row) for row in agents],
-                        methods=[dict(kind=k, role=r, **json.loads(data)) for k, r, data in methods])
+            methods, experiments = [], []
+            for kind, role, data in db.execute("SELECT kind, role, data FROM practice_methods ORDER BY kind, role"):
+                state = json.loads(data)
+                by_agent = state.pop("experiments", {})
+                if not by_agent:
+                    methods.append(dict(kind=kind, role=role, **state))
+                for agent, trial in sorted(by_agent.items()):
+                    # 只传展示与追溯需要的字段，省去内置方法列表、候补栈等内部状态。
+                    fields = ("active", "next_method", "status", "promotions", "rollbacks",
+                              "disabled", "last_failure", "baseline", "candidate")
+                    experiments.append(dict(kind=kind, role=role, agent=agent, **{k: trial[k] for k in fields}))
+            return dict(totals, agents=[_stats(row) for row in agents], methods=methods, experiments=experiments)
