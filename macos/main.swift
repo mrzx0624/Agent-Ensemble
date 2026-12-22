@@ -37,7 +37,35 @@ struct Console: Decodable {
     }
 }
 
-struct SetupReport {
+enum AgentChoice: String, CaseIterable {
+    case codex = "Codex", dsh = "DSH", external = "自定义程序"
+
+    // The first (default) button dismisses setup. Only named buttons opt in.
+    static func selected(_ response: NSApplication.ModalResponse, from choices: [Self] = allCases) -> Self? {
+        let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue - 1
+        return choices.indices.contains(index) ? choices[index] : nil
+    }
+}
+
+struct ProjectCatalog: Decodable {
+    struct Item: Decodable { let name, path: String }
+    let agent: String
+    let projects: [Item]
+    let skipped: Int
+
+    func matching(_ query: String) -> [Item] {
+        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return key.isEmpty ? projects : projects.filter {
+            $0.name.localizedCaseInsensitiveContains(key) || $0.path.localizedCaseInsensitiveContains(key)
+        }
+    }
+}
+
+enum SetupReport {
+    case codex(Plugin)
+    case dsh(Doctor, String)
+    case external
+
     struct Doctor: Decodable {
         struct Checks: Decodable {
             struct Check: Decodable { let label, message: String; let ok: Bool }
@@ -45,21 +73,27 @@ struct SetupReport {
         }
         let diagnostics: Checks
         let project, store: String
+        var summary: String {
+            diagnostics.checks.map { ($0.ok ? "✓  " : "·  ") + $0.label + "　" + $0.message }
+                .joined(separator: "\n\n")
+        }
     }
     struct Binding: Decodable {
         let home, stamp: String
         let project: String?
         let available: Bool
     }
-    let project: URL
-    let doctor: Doctor
-    let binding: Binding
-    var store: String { URL(fileURLWithPath: doctor.store).deletingLastPathComponent().path }
-    // Use the CLI's canonical path for comparing bindings (e.g. /tmp and /private/tmp).
-    var replacing: Bool { binding.project.map { $0 != doctor.project } ?? false }
-    var installArguments: [String] {
-        ["install", "--project", doctor.project, "--expect-binding", binding.stamp] +
-            (replacing ? ["--replace-project"] : [])
+    struct Plugin {
+        let project: URL
+        let doctor: Doctor
+        let binding: Binding
+        var store: String { URL(fileURLWithPath: doctor.store).deletingLastPathComponent().path }
+        // Use the CLI's canonical path for comparing bindings (e.g. /tmp and /private/tmp).
+        var replacing: Bool { binding.project.map { $0 != doctor.project } ?? false }
+        var installArguments: [String] {
+            ["install", "--project", doctor.project, "--expect-binding", binding.stamp] +
+                (replacing ? ["--replace-project"] : [])
+        }
     }
 }
 
@@ -121,22 +155,52 @@ enum Backend {
         return try run(python, [package.path, "--project", folder.path] + args)
     }
 
+    static func projects(for choice: AgentChoice, run: (URL, [String]) throws -> Data = invoke) throws -> ProjectCatalog {
+        guard choice == .codex || choice == .dsh else { throw ClientError("请先选择项目来源。") }
+        let key = choice.rawValue.lowercased()
+        let data = try run(FileManager.default.homeDirectoryForCurrentUser, ["projects", "--agent", key])
+        let catalog = try JSONDecoder().decode(ProjectCatalog.self, from: data)
+        guard catalog.agent == key, catalog.projects.count <= 200, catalog.skipped >= 0,
+              catalog.projects.allSatisfy({ !$0.name.isEmpty && $0.path.hasPrefix("/") &&
+                  ($0.name + $0.path).rangeOfCharacter(from: .controlCharacters) == nil })
+        else { throw ClientError("项目列表未通过校验。") }
+        return catalog
+    }
+
     private static func installer(_ arguments: [String], store: String? = nil) throws -> Data {
         guard let python, let script = Bundle.main.url(forResource: "install", withExtension: "py", subdirectory: "Codex")
         else { throw ClientError("未找到 Python 或内置插件安装器，请检查应用是否完整。") }
         return try run(python, [script.path] + arguments, store: store)
     }
 
-    static func inspect(_ project: URL) throws -> SetupReport {
-        let doctor = try JSONDecoder().decode(SetupReport.Doctor.self, from: invoke(project, ["doctor"]))
-        let binding = try JSONDecoder().decode(SetupReport.Binding.self, from: installer(["inspect"]))
-        let selected = project.resolvingSymlinksInPath().standardizedFileURL
-        guard URL(fileURLWithPath: doctor.project).resolvingSymlinksInPath().path == selected.path
-        else { throw ClientError("项目目录已变化。") }
-        return SetupReport(project: selected, doctor: doctor, binding: binding)
+    static func inspect(_ project: URL, choice: AgentChoice) throws -> SetupReport {
+        func doctor(_ client: String) throws -> SetupReport.Doctor {
+            let data = try invoke(project, ["doctor", "--agent", client])
+            let result = try JSONDecoder().decode(SetupReport.Doctor.self, from: data)
+            guard URL(fileURLWithPath: result.project).resolvingSymlinksInPath().path == project.path else {
+                throw ClientError("项目目录已变化，请重新选择。")
+            }
+            return result
+        }
+        switch choice {
+        case .codex:
+            let checks = try doctor("codex")
+            let binding = try JSONDecoder().decode(SetupReport.Binding.self, from: installer(["inspect"]))
+            return .codex(.init(project: project, doctor: checks, binding: binding))
+        case .dsh:
+            let checks = try doctor("dsh")
+            let data = try invoke(project, ["config", "dsh"])
+            guard let config = String(data: data, encoding: .utf8),
+                  (try? JSONSerialization.jsonObject(with: data)) is [[String: Any]] else {
+                throw ClientError("生成 DSH 配置失败。")
+            }
+            return .dsh(checks, config)
+        case .external:
+            return .external
+        }
     }
 
-    static func install(_ report: SetupReport) throws {
+    static func install(_ report: SetupReport.Plugin) throws {
         guard report.project.resolvingSymlinksInPath().path == report.project.path else {
             throw ClientError("项目路径已变更，请重新选择项目。")
         }
@@ -149,6 +213,86 @@ func recentPaths(_ items: [String], adding path: String) -> [String] {
 }
 
 @MainActor
+private final class ProjectPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+    private let catalog: ProjectCatalog
+    private var rows: [ProjectCatalog.Item]
+    private let search = NSSearchField(frame: NSRect(x: 0, y: 224, width: 500, height: 24))
+    private let table = NSTableView()
+    private weak var openButton: NSButton?
+
+    init(_ catalog: ProjectCatalog) {
+        self.catalog = catalog
+        rows = catalog.projects
+        super.init()
+    }
+
+    func show(in window: NSWindow, source: AgentChoice, open: @escaping (String) -> Void, manual: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "\(source.rawValue) 项目"
+        alert.informativeText = "选择项目后，只打开对应目录的本机控制台。" +
+            (catalog.skipped > 0 ? " 已跳过 \(catalog.skipped) 项。" : "")
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 500, height: 248))
+        search.placeholderString = "按项目名或路径查找"
+        search.delegate = self
+        content.addSubview(search)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 214))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        table.frame = scroll.contentView.bounds
+        table.autoresizingMask = [.width]
+        for (id, label, width) in [("name", "项目", 140.0), ("path", "目录", 330.0)] {
+            let column = NSTableColumn(identifier: .init(id))
+            column.title = label
+            column.width = width
+            table.addTableColumn(column)
+        }
+        table.style = .fullWidth
+        table.rowHeight = 28
+        table.allowsEmptySelection = true
+        table.allowsColumnReordering = false
+        table.allowsMultipleSelection = false
+        table.dataSource = self
+        table.delegate = self
+        scroll.documentView = table
+        table.sizeLastColumnToFit()
+        table.deselectAll(nil)
+        content.addSubview(scroll)
+        alert.accessoryView = content
+        let button = alert.addButton(withTitle: "打开项目")
+        openButton = button
+        button.isEnabled = false
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "手动选择目录…")
+        alert.window.initialFirstResponder = search
+        alert.beginSheetModal(for: window) { [self] response in
+            if response == .alertThirdButtonReturn { manual(); return }
+            guard response == .alertFirstButtonReturn, rows.indices.contains(table.selectedRow) else { return }
+            open(rows[table.selectedRow].path)
+        }
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+        let item = rows[row]
+        let isPath = column?.identifier.rawValue == "path"
+        let field = NSTextField(labelWithString: isPath ? item.path : item.name)
+        field.lineBreakMode = .byTruncatingMiddle
+        field.toolTip = item.path
+        if isPath { field.textColor = .secondaryLabelColor }
+        return field
+    }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        openButton?.isEnabled = rows.indices.contains(table.selectedRow)
+    }
+    func controlTextDidChange(_ notification: Notification) {
+        table.deselectAll(nil)
+        rows = catalog.matching(search.stringValue)
+        table.reloadData()
+        openButton?.isEnabled = false
+    }
+}
+
+@MainActor
 final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 810),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -156,7 +300,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private let folder = NSButton(), refresh = NSButton(), browser = NSButton(), power = NSButton()
     private let state = NSTextField(labelWithString: "未连接")
     private let message = NSTextField(wrappingLabelWithString: "")
-    private let retry = NSButton()
+    private let retry = NSButton(), agentProjects = NSButton(), startFromAgent = NSButton()
     private let setup = NSButton(), recent = NSButton()
     private let recentMenu = NSMenu(title: "最近项目")
     private var history = UserDefaults.standard.stringArray(forKey: "recentPaths") ?? []
@@ -182,8 +326,11 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         window.toolbarStyle = .unifiedCompact
         window.titleVisibility = .hidden
         configure(folder, "选择项目", "folder", #selector(selectProject))
+        for button in [agentProjects, startFromAgent] {
+            configure(button, "打开 Agent 项目", "list.bullet.rectangle", #selector(chooseAgentProject))
+        }
         configure(recent, "", "clock.arrow.circlepath", #selector(showRecent), "最近项目")
-        configure(setup, "设置", "slider.horizontal.3", #selector(wizard), "设置向导与 Codex 插件")
+        configure(setup, "设置", "slider.horizontal.3", #selector(wizard), "选择要接入的 Agent")
         configure(refresh, "", "arrow.clockwise", #selector(reload), "刷新控制台")
         configure(browser, "", "safari", #selector(openBrowser), "在默认浏览器中打开")
         configure(power, "启动服务", "play.circle", #selector(toggleService))
@@ -201,7 +348,10 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         message.textColor = .secondaryLabelColor
         configure(retry, "选择项目", "folder", #selector(retryAction))
         retry.controlSize = .large
-        let stack = NSStackView(views: [icon, title, message, retry])
+        startFromAgent.controlSize = .large
+        let actions = NSStackView(views: [startFromAgent, retry])
+        actions.spacing = 12
+        let stack = NSStackView(views: [icon, title, message, actions])
         stack.orientation = .vertical
         stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -213,7 +363,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
             stack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
             message.widthAnchor.constraint(equalToConstant: 460)
         ])
-        idle("选择项目目录，连接本机控制台。\n在设置向导中检查环境，按需安装 Codex 插件。")
+        idle("从 Codex、DSH 的项目列表或本机目录开始。\n系统按任务自动分工，执行时由你选择 Agent。")
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -225,6 +375,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         let options = NSMenu(title: "万籁有声")
         options.addItem(withTitle: "退出万籁有声", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let projectMenu = NSMenu(title: "项目")
+        let fromAgent = projectMenu.addItem(withTitle: "打开 Agent 项目…", action: #selector(chooseAgentProject), keyEquivalent: "o")
+        fromAgent.keyEquivalentModifierMask = [.command, .shift]
+        fromAgent.target = self
         projectMenu.addItem(withTitle: "打开项目…", action: #selector(selectProject), keyEquivalent: "o").target = self
         projectMenu.addItem(withTitle: "最近项目", action: nil, keyEquivalent: "").submenu = recentMenu
         updateRecent()
@@ -257,7 +410,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.init("project"), .init("recent"), .init("status"), .flexibleSpace, .init("setup"),
+        [.init("agentProjects"), .init("project"), .init("recent"), .init("status"), .flexibleSpace, .init("setup"),
          .init("reload"), .init("browser"), .init("power")]
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -265,7 +418,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        let views: [String: NSView] = ["project":folder, "recent":recent, "setup":setup, "status":state, "reload":refresh,
+        let views: [String: NSView] = ["agentProjects":agentProjects, "project":folder, "recent":recent, "setup":setup, "status":state, "reload":refresh,
                                       "browser":browser, "power":power]
         guard let view = views[id.rawValue] else { return nil }
         let item = NSToolbarItem(itemIdentifier: id)
@@ -283,12 +436,51 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.prompt = "连接项目"
-        panel.message = "切换项目或退出应用后，已启动的服务将继续在本机运行。"
+        panel.prompt = "打开项目"
+        panel.message = "仅连接本机控制台。切换项目或退出应用后，后台服务继续运行。"
         panel.directoryURL = project
         panel.beginSheetModal(for: window) { [weak self] answer in
             guard answer == .OK, let path = panel.url else { return }
             self?.connect(path, showSetup: showSetup)
+        }
+    }
+
+    @objc private func chooseAgentProject() {
+        guard !busy, window.attachedSheet == nil else { return }
+        let sources: [AgentChoice] = [.codex, .dsh]
+        let alert = NSAlert()
+        alert.messageText = "从哪里打开项目？"
+        alert.informativeText = "只读取你选中的 Agent 在本机记录的项目目录。不会启动 Agent 或更改插件绑定。"
+        alert.addButton(withTitle: "取消")
+        for source in sources { alert.addButton(withTitle: source.rawValue + "…") }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, !self.busy, let choice = AgentChoice.selected(response, from: sources) else { return }
+            self.busy = true
+            self.controls("正在读取项目…")
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                let result = Result { try Backend.projects(for: choice) }
+                DispatchQueue.main.async {
+                    self.finishSetupStep()
+                    switch result {
+                    case .success(let catalog) where !catalog.projects.isEmpty:
+                        ProjectPicker(catalog).show(in: self.window, source: choice,
+                            open: { [weak self] in self?.openExisting($0) },
+                            manual: { [weak self] in self?.selectProject() })
+                    case .success: self.offerDirectory("未找到可打开的 \(choice.rawValue) 项目")
+                    case .failure: self.offerDirectory("暂时无法读取 \(choice.rawValue) 的项目列表")
+                    }
+                }
+            }
+        }
+    }
+    private func offerDirectory(_ title: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = "可直接选择本机项目目录，原有的任务记录会继续保留。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "手动选择目录…")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertSecondButtonReturn { self?.selectProject() }
         }
     }
 
@@ -323,6 +515,10 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
     @objc private func openRecent(_ sender: NSMenuItem) {
         guard !busy, let path = sender.representedObject as? String else { return }
+        openExisting(path)
+    }
+    private func openExisting(_ path: String) {
+        guard !busy else { return }
         let url = URL(fileURLWithPath: path, isDirectory: true)
         var directory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue,
@@ -341,41 +537,70 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
     private func finishSetupStep() {
         busy = false
-        if let console { controls("已连接 · \(console.url.port!)", color: .systemGreen) }
+        if let console { controls("本机服务 · \(console.url.port!)", color: .systemGreen) }
         else { controls("未连接") }
     }
     @objc private func wizard() {
         guard !busy else { return }
         guard let project else { chooseProject(showSetup: true); return }
+        let alert = NSAlert()
+        alert.messageText = "选择要接入的 Agent"
+        alert.informativeText = "\(project.path)\n\n手动协作只需本机控制台。选择后可查看接入方式。自主执行时仍需单独选择 Agent。"
+        alert.addButton(withTitle: "暂不接入")
+        for choice in AgentChoice.allCases { alert.addButton(withTitle: choice.rawValue + "…") }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, !self.busy, self.project == project,
+                  let choice = AgentChoice.selected(response) else { return }
+            self.inspect(project, choice: choice)
+        }
+    }
+    private func inspect(_ project: URL, choice: AgentChoice) {
         busy = true
         controls("正在检查…")
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try Backend.inspect(project) }
+            let result = Result { try Backend.inspect(project, choice: choice) }
             DispatchQueue.main.async {
                 self.finishSetupStep()
+                guard self.project == project else { return }
                 switch result {
-                case .success(let report): self.showSetup(report)
-                case .failure: self.notice("暂时无法完成检查", "请检查 Python 3.9+、项目目录和本机插件市场的绑定文件。")
+                case .success(let report): self.showSetup(report, for: project)
+                case .failure(let error): self.notice("暂时无法检查 \(choice.rawValue)", error.localizedDescription)
                 }
             }
         }
     }
-    private func showSetup(_ report: SetupReport) {
+    private func showSetup(_ report: SetupReport, for project: URL) {
         let alert = NSAlert()
-        alert.messageText = "设置向导 · " + report.project.lastPathComponent
-        let checks = report.doctor.diagnostics.checks.map {
-            ($0.ok ? "✓  " : "·  ") + $0.label + "　" + $0.message
-        }
-        let hint = report.binding.available ? "可选装轻量插件，也可以直接使用控制台。" : "需要插件时，先安装支持插件的 Codex CLI。"
-        alert.informativeText = "当前项目\n\(report.project.path)\n\n" + checks.joined(separator: "\n\n") +
-            "\n\n手动协作无需登录模型。\n" + hint
         alert.addButton(withTitle: "完成")
-        if report.binding.available { alert.addButton(withTitle: "设置 Codex 插件…") }
+        switch report {
+        case .codex(let plugin):
+            alert.messageText = "Codex · " + project.lastPathComponent
+            let hint = plugin.binding.available ? "可选装轻量插件，也可直接在任务中选择 Codex。" : "需要插件时，先安装支持插件的 Codex CLI。"
+            alert.informativeText = plugin.doctor.summary + "\n\n" + hint
+            if plugin.binding.available { alert.addButton(withTitle: "设置 Codex 插件…") }
+        case .dsh(let checks, _):
+            alert.messageText = "DSH · " + project.lastPathComponent
+            alert.informativeText = checks.summary + "\n\n自主执行仅支持只读。要在 DSH 中管理任务，可复制本项目的 MCP 配置，核对后在 DSH 中启用。"
+            alert.addButton(withTitle: "复制 MCP 配置")
+        case .external:
+            alert.messageText = "自定义程序 · 只读"
+            alert.informativeText = "在任务中点「自主执行」，选择「自定义程序」，填写项目外可信执行器的绝对路径。\n\n程序以当前用户权限运行。核对命令后再到终端执行。"
+        }
         alert.beginSheetModal(for: window) { [weak self] response in
-            if response == .alertSecondButtonReturn { self?.confirmInstall(report) }
+            guard let self, !self.busy, self.project == project, response == .alertSecondButtonReturn else { return }
+            switch report {
+            case .codex(let plugin): self.confirmInstall(plugin)
+            case .dsh(_, let config):
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                if !pasteboard.setString(config, forType: .string) {
+                    self.notice("复制失败", "请在「项目与接入」中生成 DSH 配置。")
+                }
+            case .external: break
+            }
         }
     }
-    private func confirmInstall(_ report: SetupReport) {
+    private func confirmInstall(_ report: SetupReport.Plugin) {
         guard !busy, project == report.project else { return }
         let alert = NSAlert()
         alert.messageText = report.replacing ? "更换绑定项目并安装轻量插件？" : "安装或更新 Codex 轻量插件？"
@@ -435,6 +660,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         state.stringValue = text
         state.textColor = color
         state.sizeToFit()
+        agentProjects.isEnabled = !busy
+        startFromAgent.isEnabled = !busy
+        retry.isEnabled = !busy
         folder.isEnabled = !busy
         setup.isEnabled = !busy
         recent.isEnabled = !busy
@@ -453,6 +681,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         console = nil
         message.stringValue = info
         retry.isHidden = busy
+        startFromAgent.isHidden = busy
         configure(retry, project == nil ? "选择项目…" : "重新连接", project == nil ? "folder" : "arrow.clockwise",
                   #selector(retryAction))
         controls(label)
@@ -483,10 +712,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                     self.history = recentPaths(self.history, adding: path.path)
                     self.updateRecent()
                     self.display(session)
-                    if showSetup || !UserDefaults.standard.bool(forKey: "setupShown") {
-                        UserDefaults.standard.set(true, forKey: "setupShown")
-                        self.wizard()
-                    }
+                    if showSetup { self.wizard() }
                 case .success(nil):
                     self.idle("服务已停止。可以重新连接，或选择其他项目。", "已停止")
                 case .failure(let error): self.idle(error.localizedDescription, "连接失败")
@@ -507,7 +733,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         window.contentView!.addSubview(page)
         window.makeFirstResponder(page)
         page.load(URLRequest(url: session.url))
-        controls("已连接 · \(session.url.port!)", color: .systemGreen)
+        controls("本机服务 · \(session.url.port!)", color: .systemGreen)
         timer = Timer.scheduledTimer(withTimeInterval: 12, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkConnection() }
         }
@@ -579,12 +805,44 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
 if CommandLine.arguments.contains("--self-test") {
     let project = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
     do {
-        let data = try Backend.invoke(project, ["doctor"])
+        precondition(AgentChoice.selected(.alertFirstButtonReturn) == nil)
+        precondition(AgentChoice.selected(.cancel) == nil)
+        precondition(AgentChoice.selected(.alertSecondButtonReturn) == .codex)
+        precondition(AgentChoice.selected(.alertThirdButtonReturn) == .dsh)
+        let fourth = NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1)
+        precondition(AgentChoice.selected(fourth) == .external)
+        let sources: [AgentChoice] = [.codex, .dsh]
+        precondition(AgentChoice.selected(fourth, from: sources) == nil)
+        precondition(AgentChoice.selected(.alertFirstButtonReturn, from: sources) == nil)
+        // A stub command never reads the host's project history.
+        let sample = Data(#"{"agent":"codex","projects":[{"name":"示例","path":"/First/示例"},{"name":"示例","path":"/Second/示例"}],"skipped":1}"#.utf8)
+        let catalog = try Backend.projects(for: .codex) { _, args in
+            precondition(args == ["projects", "--agent", "codex"])
+            return sample
+        }
+        precondition(catalog.matching("示例").count == 2 && catalog.skipped == 1)
+        precondition(catalog.matching("second").map(\.path) == ["/Second/示例"])
+        let empty = try Backend.projects(for: .dsh) { _, args in
+            precondition(args == ["projects", "--agent", "dsh"])
+            return Data(#"{"agent":"dsh","projects":[],"skipped":0}"#.utf8)
+        }
+        precondition(empty.projects.isEmpty)
+        let invalid = Data(#"{"agent":"dsh","projects":[{"name":"示例","path":"relative"}],"skipped":0}"#.utf8)
+        for data in [sample, invalid] {
+            precondition((try? Backend.projects(for: .dsh) { _, _ in data }) == nil)
+        }
+        precondition((try? Backend.projects(for: .external) { _, _ in fatalError("unexpected client") }) == nil)
+        guard case .external = try Backend.inspect(project, choice: .external),
+              case .dsh(let dsh, let config) = try Backend.inspect(project, choice: .dsh),
+              dsh.diagnostics.checks.count == 2, config.contains("dsh-mcp-client") else {
+            throw ClientError("手动接入校验失败")
+        }
+        let data = try Backend.invoke(project, ["doctor", "--agent", "codex"])
         guard let info = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               info["name"] as? String == appName else { throw ClientError("组件校验失败") }
         let checks = try JSONDecoder().decode(SetupReport.Doctor.self, from: data)
         let fixture = SetupReport.Binding(home: "/temporary", stamp: "fixture", project: "/previous", available: true)
-        let report = SetupReport(project: project, doctor: checks, binding: fixture)
+        let report = SetupReport.Plugin(project: project, doctor: checks, binding: fixture)
         precondition(report.replacing && report.installArguments.suffix(3) == ["--expect-binding", "fixture", "--replace-project"])
         precondition(recentPaths(["a", "b", "c", "d", "e", "f", "g"], adding: "b") == ["b", "a", "c", "d", "e", "f"])
         for file in ["install.py", "plugins/agent-ensemble/agent-ensemble.pyz", "plugins/agent-ensemble/LICENSE",
@@ -605,7 +863,7 @@ if CommandLine.arguments.contains("--self-test") {
                     url.replacingOccurrences(of: "/#", with: "/?")] {
             precondition((try? check(bad)) == nil)
         }
-        print("PASS Agent Ensemble · embedded CLI, loopback URL, setup and recent projects")
+        print("PASS Agent Ensemble · embedded CLI, loopback URL, explicit Agent choice, project picker data, setup and recent projects")
     } catch {
         FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
         exit(1)

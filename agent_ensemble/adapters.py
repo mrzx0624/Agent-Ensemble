@@ -35,10 +35,12 @@ _DSH_DISABLED = (
 )
 
 
-def doctor() -> dict:
+def doctor(selected=None) -> dict:
     """只检查可执行文件，优先使用 PATH。"""
     paths = {}
     for agent, bundled in _BUNDLED.items():
+        if selected is not None and selected != agent:
+            continue
         path = shutil.which(agent) or shutil.which(bundled)
         paths[agent] = os.path.abspath(path) if path else None
     return paths
@@ -114,7 +116,7 @@ def _executable(agent, project, prompt, timeout, executor=None):
         return external_program(executor, project)
     if executor is not None:
         raise ValueError("仅 external 可指定执行器路径")
-    exe = doctor()[agent]
+    exe = doctor(agent)[agent]
     if not exe:
         raise ValueError(f"未找到 {agent} 可执行文件")
     return exe

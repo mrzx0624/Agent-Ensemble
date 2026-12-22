@@ -27,19 +27,14 @@ const labels={create:'创建任务',claim:'领取任务',submit:'交付',release
 const prompts={claim:'写明准备处理的内容和第一步验证。',submit:'记录交付版本、验证结果和未决项。',release:'确认已经停止写入，再交接当前进度与未决项。',approve:'用原例独立复验，记录版本和证据。',reject:'写明失败用例、实际结果与期望。',inspect:'核实范围、授权、停止与恢复条件。',audit:'核实独立复验、回退演练及数据完整性。',finish:'记录集成验收的版本、证据和遗留风险。',flag:'将暂停本任务和未完成的子任务。请写明风险及停止条件。',note:'附上可见证据、结论或下一步。'};
 const levels=['只读调研','局部修改','独立复核','跨模块协作'];
 const levelHints=['查资料、找原因，不改文件','范围明确，改动后可自测','有回归风险，另开会话复验','按依赖分工，集成后再复核'];
-const levelBadge=i=>`${levels[i]} <span class="tierCode">L${i}</span>`;
-const levelPicker=selected=>`<fieldset class="tiers"><legend>协作方式</legend>${levels.map((name,i)=>
- `<label><input type="radio" name="level" value="${i}" ${i===selected?'checked':''}>${name}<small>L${i}</small><small>${levelHints[i]}</small></label>`).join('')}</fieldset>`;
-const examples=[
-  ['调研前端图表库的选型','对照包体大小、可访问性和维护频率，注明来源与版本。'],
-  ['修正空日志提示','只在加载成功且没有记录时显示「暂无日志」，保留加载和错误提示。'],
-  ['保留退出码 0','运行时显示「运行中」，结束后分别验证退出码 0 和 1。'],
-  ['修复重连后的重复日志','日志流保留原编号，时间线按编号去重。内容相同、编号不同的日志都要保留。']
-];
+const levelBadge=i=>levels[i];
+// automatic-routing
+const clients=['codex','dsh','external'];
+const agentOptions=`<option value="">请选择 Agent</option><option value="codex">Codex</option><option value="dsh">DSH · 只读</option><option value="external">自定义程序 · 只读</option>`;
 const checks=['review','audit','accept','hold','stopping'];
 const modal=$('modal');
 let tasks=[],current=null,selected=null,project='',filter='all',loaded=false,requestSeq=0,toastTimer;
-let entryPath='',storeDir='',instance='',preferences={level:1,calls:''},visibleTasks=40,visibleEvents=30,exampleStep=0;
+let entryPath='',storeDir='',instance='',preferences={calls:''},visibleTasks=40,visibleEvents=30,exampleStep=0;
 let token=new URLSearchParams(location.hash.slice(1)).get('token'),signer='local';
 try{
   if(token)sessionStorage.setItem('session',token);
@@ -393,11 +388,12 @@ function draw(t){
    ${button('back','任务列表','link','back','id="mobileBack"')}
    <div class="between">
     <div class="overline">${parent?button('parent','父任务 #'+parent.id,'link','branch'):''}#${t.id}
-    <span class="tag" title="${levelHints[t.level]}">${levelBadge(t.level)}</span>${badge(t)}
+    <span class="tag" title="${esc(t.route_reason||levelHints[t.level])}">${levelBadge(t.level)}</span>${badge(t)}
     ${t.high?'<span class="tag blocked">高影响</span>':''}${t.returns?'<span class="tag warning">退回 '+t.returns+' 次</span>':''}</div>
     <div class="row">${iconBtn('handoff','复制交接','copy')+iconBtn('export','导出会话索引','download')}</div>
    </div>
    <h1 class="title">${esc(t.title)}</h1><p class="body">${esc(t.check)}</p>
+   ${t.route_reason?`<p class="small">自动分工 · ${esc(t.route_reason)}</p>`:''}
    <div class="facts"><span class="row">${icon('user')}${esc(t.events[0].role)}　${pretty(t.lead)}</span>
     ${t.owner?'<span class="row">'+icon('user')+esc([...t.events].reverse().find(e=>e.action==='claim')?.role||'当前执行')+'　'+pretty(t.owner)+'</span>':''}
     ${t.scope?'<span class="row">'+icon('folder')+esc(t.scope)+'</span>':''}
@@ -438,10 +434,10 @@ async function sync(focus,seq){
     const sameList=loaded&&project===s.project&&tasks.length===s.tasks.length&&
       s.tasks.every((x,i)=>x.id===tasks[i].id&&x.rev===tasks[i].rev);
     if(!loaded||project!==s.project||instance!==s.instance){
-      preferences={level:1,calls:''};
+      preferences={calls:''};
       try{
         const pref=JSON.parse(sessionStorage.getItem('preferences:'+s.instance));
-        if(pref&&Number.isInteger(pref.level)&&levels[pref.level]&&(pref.calls===''||/^(?:[1-9]|[12]\d|3[0-2])$/.test(pref.calls)))preferences=pref;
+        if(pref&&(pref.calls===''||/^(?:[1-9]|[12]\d|3[0-2])$/.test(pref.calls)))preferences={calls:pref.calls};
       }catch{}
     }
     project=s.project;tasks=s.tasks;loaded=true;instance=s.instance;
@@ -563,29 +559,35 @@ function setup(){
   try{base=commandBase('installed',project)}catch{}
   const snippet=(id,cmd)=>base?`<div class="codeRow"><code id="${id}" class="helpCode">${esc(cmd)}</code>${iconBtn('copyCode','复制命令','copy','data-code="'+id+'"')}</div>`:'<p>路径包含控制字符，请在终端手动核对。</p>';
   popup('项目与接入',`<div class="between"><p class="body" id="projectPath">${esc(project)}</p>${iconBtn('copyCode','复制项目路径','copy','data-code="projectPath"')}</div>
-    <div class="between"><h3>自主执行检查</h3>${button('diagnose','重新检查','link','refresh')}</div>
-    <div id="diagnostics" class="previewList" role="status"></div>
-    <p>根据后台启动环境检查。手动协作不受影响，检查不会登录或调用模型。</p>
-    <details><summary>接入 Codex 或 DSH</summary>
-      <h3>Codex 原生插件</h3><p>解压插件包，进入含 install.py 的目录。核对绑定项目后运行，在新会话中启用插件。</p>
-      ${snippet('pluginCmd',base?pythonCommand()+'install.py install --project '+shellQuote(project):'')}
-      <h3>DSH</h3><p>生成本项目的 MCP 配置，再按客户端说明启用。生成配置不会修改设置。</p>
-      ${snippet('dshCmd',base+' config dsh')}
-      <h3>终端检查</h3><p>终端和桌面端的环境变量可能不同。可在运行模型前再检查一次。</p>
-      ${snippet('doctorCmd',base+' doctor')}
-    </details>
+    <label>接入 Agent<select id="setupAgent">${agentOptions}</select></label>
+    <p>选择后查看接入步骤。连接本机控制台不会启动 Agent。</p>
+    <div id="accessSteps"></div>
     <details><summary>本页偏好</summary>
-      <div id="settings"><div class="row"><label class="grow">默认协作方式<select name="level">${levels.map((name,i)=>`<option value="${i}" ${i===preferences.level?'selected':''}>${name}</option>`).join('')}</select></label>
+      <div id="settings"><div class="row">
       <label class="grow">调用上限<input name="calls" type="number" min="1" max="32" placeholder="默认 9 次" value="${esc(preferences.calls)}"></label></div>
-      <p>仅在当前标签页的本次项目连接中保留。新任务和执行命令会预填，续作沿用原上限。授权选项每次单独确认。</p>
+      <p>仅在当前标签页的本次项目连接中保留。执行命令会预填调用上限，续作沿用原值。每次运行都要手选 Agent。</p>
         <button type="submit" class="btn">保存偏好</button></div>
     </details>`,'',async a=>{
-      const pref={level:Number(a.level),calls:a.calls?String(Number(a.calls)):''};
-      if(!Number.isInteger(pref.level)||!levels[pref.level]||pref.calls&&(!Number.isInteger(+pref.calls)||+pref.calls<1||+pref.calls>32))throw Error('调用上限请填写 1 到 32 的整数。');
+      const pref={calls:a.calls?String(Number(a.calls)):''};
+      if(pref.calls&&(!Number.isInteger(+pref.calls)||+pref.calls<1||+pref.calls>32))throw Error('调用上限请填写 1 到 32 的整数。');
       preferences=pref;
       try{sessionStorage.setItem('preferences:'+instance,JSON.stringify(pref));toast('已保存本页偏好')}catch{toast('已应用，刷新后恢复默认')}
     });
-  diagnose();
+  const picker=$('setupAgent');
+  picker.value='';
+  picker.onchange=()=>{
+    const choice=picker.value;
+    if(!clients.includes(choice)){$('accessSteps').innerHTML='';return}
+    const check=`<h3>打开已有项目</h3><p>在 Mac 客户端点「打开 Agent 项目」，或在本机终端运行下方命令，按编号选择。当前项目的网页不会获取其他项目的路径。</p>
+      ${snippet('projectsCmd',base+' projects --agent '+choice+' --open')}
+      <div class="between"><h3>本机环境</h3>${button('diagnose','检查所选 Agent','link','refresh')}</div>
+      <p>仅检查本机程序和项目基线，不登录、不调用模型。</p><div id="diagnostics" class="previewList" role="status"></div>`;
+    $('accessSteps').innerHTML=choice==='codex'?`<h3>Codex 原生插件</h3><p>解压插件包，进入含 install.py 的目录。核对绑定项目后运行，在新会话中启用插件。</p>
+      ${snippet('pluginCmd',base?pythonCommand()+'install.py install --project '+shellQuote(project):'')}${check}`:
+      choice==='dsh'?`<h3>DSH</h3><p>生成本项目的 MCP 配置，再按客户端说明启用。生成配置不会修改设置。</p>
+      ${snippet('dshCmd',base+' config dsh')}${check}`:
+      choice==='external'?'<p>在「自主执行」中选择自定义程序并填写可信程序绝对路径。仅支持只读，本页不保存路径。</p>':'';
+  };
 }
 async function diagnose(){
   const target=$('diagnostics'),refresh=modal.querySelector('[data-do="diagnose"]');
@@ -593,7 +595,9 @@ async function diagnose(){
   refresh.disabled=true;
   target.innerHTML='<p class="more">正在检查本机环境…</p>';
   try{
-    const data=await api('doctor');
+    const choice=$('setupAgent').value;
+    if(!['codex','dsh'].includes(choice))return;
+    const data=await api('doctor/'+choice);
     if(!modal.open||!modal.contains(target))return;
     target.innerHTML=data.checks.map(c=>`<div class="checkLine ${c.ok?'done':'warning'}"><i class="dot"></i><div><strong>${esc(c.label)}</strong><small>${c.ok?'已检查':'需处理'}</small><p>${esc(c.message)}</p></div></div>`).join('');
   }catch(e){
@@ -606,10 +610,10 @@ function help(){
     <h3>待办与追溯</h3><p>点铃铛查看异常、复核与验收。点击待办直达对应记录。点「协作脉络」按实际事件查看上下游、时间线和复核证据。已验收的整组任务可以归档，在待办中恢复。</p>
     <h3>快速定位</h3><p>按 ⌘ K 或 Ctrl K 搜索任务。用上下方向键选择，按回车打开。点「待检查」集中查看需要监督、复核或验收的任务。</p>
     <h3>拆分与依赖</h3><p>从执行中的任务点「拆分任务」，勾选需要先验收的同级任务。点击前置任务可查看对应的交付记录。全部前置验收后才能领取。未设置前置的任务可独立推进。</p>
-    <h3>自主执行</h3><p>没有子任务的普通任务，待领取时可点「自主执行」。核对命令后在本机终端运行。中断后如有可用进度，可从原步骤继续。高影响任务按人工监督流程推进。</p>
+    <h3>自主执行</h3><p>没有子任务的普通任务，待领取时可点「自主执行」。先手选 Agent，再核对命令并在终端运行。不会自动连接或切换客户端。中断后如有可用进度，可从原步骤继续。高影响任务按人工监督流程推进。</p>
     <h3>分工与验收</h3><p>经纬记录前置关系，闻溪协调模块分歧，合川验证合并副本。开启严格验收后，明澈先设计验收用例，观澜在交付前互测，再由独立会话复核。手动补充职责只影响记录显示。</p>
     <h3>协作成效</h3><p>查看本机共享队列、本项目首次通过率、各分工的方法对照与回退。队列按优先级放行，同级先到先用，等待越久越优先。</p>
-    <h3>如何选择协作方式</h3>${levels.map((name,i)=>`<p><strong>${name} · L${i}</strong>　${levelHints[i]}。</p>`).join('')}
+    <h3>如何自动分工</h3><p>根据任务名称、验收条件和前置依赖判断。规划发现更多依赖时会增加复核。</p>${levels.map((name,i)=>`<p><strong>${name}</strong>　${levelHints[i]}。</p>`).join('')}
     <h3>交接与复核</h3><p>点任务右上角「复制交接」，把指令发给负责的会话。通过 MCP 提交的进度会实时显示。高影响或累计退回两次会触发独立监督。</p>
     <h3>本机连接</h3><p>控制台链接含临时凭据，请勿转发。这里显示的是本项目登记的证据和会话 ID。新建任务不会自动启动模型。关闭页面后后台继续运行。</p>`);
 }
@@ -699,15 +703,18 @@ function canRun(t){
     !Object.keys(t.children||{}).length&&!tasks.some(x=>x.parent===t.id);
 }
 const dshBudgetHint='DSH 暂无完整的 Token 用量记录。请留空 Token 阈值，改用调用上限。';
-const inheritedBudgetHint='断点沿用原 Token 阈值。请改用支持计量的执行器和复核方，并取消备选客户端。';
-const usesDSH=opts=>opts.agent==='dsh'||opts.reviewer==='dsh'||!!opts.fallback;
+const inheritedBudgetHint='断点沿用原 Token 阈值。请改用支持计量的执行器和复核方。';
+const usesDSH=opts=>opts.agent==='dsh'||opts.reviewer==='dsh';
 function shellQuote(text){
   if(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/.test(text))throw Error('目录或命令含控制字符，无法安全复制。');
   return "'"+text.replaceAll("'","'\\''")+"'";
 }
 function runCommand(t,path,options){
   if(!canRun(t)||!Number.isSafeInteger(t.id))throw Error('任务状态已更新，请重新选择。');
-  const agent=['dsh','external'].includes(options.agent)?options.agent:'codex';
+  const agent=options.agent;
+  if(!clients.includes(agent))throw Error('请先选择本次执行的 Agent。');
+  if(options.reviewer&&!clients.includes(options.reviewer))throw Error('请重新选择复核 Agent。');
+  if(options.fallback)throw Error('不再自动选择备选客户端，请手动指定 Agent。');
   const resume=t.state==='review'||!!options.resume;
   if(resume&&(!t.resumable||!['read','write'].includes(t.resume_mode)))throw Error('没有可用的恢复记录，请刷新任务。');
   if(resume&&t.resume_tokens!=null&&usesDSH(options))throw Error(inheritedBudgetHint);
@@ -725,11 +732,9 @@ function runCommand(t,path,options){
   }
   if(['codex','dsh','external'].includes(options.reviewer))cmd+=' --reviewer '+options.reviewer;
   if(agent==='external'||options.reviewer==='external'){
-    if(options.fallback)throw Error('自定义程序不能同时启用备选客户端。');
     if(!options.executor?.startsWith('/'))throw Error('请填写可信程序的绝对路径。');
     cmd+=' --executor '+shellQuote(options.executor);
   }
-  if(options.fallback)cmd+=' --allow-fallback '+(agent==='codex'?'dsh':'codex');
   for(const [key,flag,max] of [['calls','max-calls',32],['tokens','max-tokens',Number.MAX_SAFE_INTEGER]]){
     const value=options[key];
     if(!value)continue;
@@ -750,7 +755,7 @@ function runCommand(t,path,options){
   }
   return cmd;
 }
-function runDialog(){
+function runDialog(chosen=''){
   const t=current,path=project;
   if(!canRun(t))return;
   popup(t.state==='review'?'继续复核':'自主执行',`<p>#${t.id} · ${esc(t.title)}</p>
@@ -758,7 +763,7 @@ function runDialog(){
     ${t.resumable?`<label class="checkbox"><input type="checkbox" name="resume" ${t.state==='review'?'checked disabled':''}>从中断处继续</label>
     <p>续作沿用原模式和验收要求，已用额度继续累计。${t.resume_tokens!=null?'原 Token 阈值为 '+esc(t.resume_tokens)+'，续作需全程使用支持计量的执行器。':''}${t.resume_mode==='write'?'生成补丁需重新填写原验证命令。':''}</p>`:''}
     <div class="row">
-      <label class="grow">执行器<select name="agent"><option value="codex">Codex</option><option value="dsh">DSH · 只读</option><option value="external">自定义程序 · 只读</option></select></label>
+      <label class="grow">执行 Agent<select name="agent" required autocomplete="off">${agentOptions}</select></label>
       <label class="grow">运行方式<select name="mode"><option value="read">只读分析</option>
       ${t.level?'<option value="write">生成候选补丁</option>':''}</select></label>
     </div>
@@ -769,9 +774,8 @@ function runDialog(){
     <p id="rigorHint">动工前独立设计用例，交付前互测，最后独立复核。</p>
     <details><summary>优先级、复核与调用预算</summary>
       <div class="row"><label class="grow">队列优先级<select name="priority"><option value="normal">普通</option><option value="urgent">紧急</option><option value="low">低</option></select></label>
-      <label class="grow">复核方式<select name="reviewer"><option value="">按任务要求，另开独立会话</option><option value="codex">指定 Codex 复核</option><option value="dsh">指定 DSH 复核</option><option value="external">指定自定义程序复核</option></select></label></div>
-      <label class="checkbox"><input name="fallback" type="checkbox">允许只读步骤和复核按历史选择另一客户端</label>
-      <p>可能向 <strong id="fallbackClient"></strong> 发送相关项目内容。已指定的复核方式优先，写入只用 Codex。</p>
+      <label class="grow">复核方式<select name="reviewer"><option value="">所选 Agent 另开独立会话</option><option value="codex">指定 Codex 复核</option><option value="dsh">指定 DSH 复核</option><option value="external">指定自定义程序复核</option></select></label></div>
+      <p>仅在明确指定其他复核 Agent 时，才会向它提供项目内容。</p>
       <label>调用上限<input name="calls" inputmode="numeric" placeholder="默认 9 次"></label>
       <p>单次计划最多 12 步。调用上限包含规划、执行、重试、互测与复核。</p>
       <div class="row"><label class="grow">Token 阈值<input name="tokens" inputmode="numeric" placeholder="可选" aria-describedby="budgetHint"></label>
@@ -788,6 +792,7 @@ function runDialog(){
     });
   const form=modal.querySelector('form');
   const {agent,mode,verify,resume,tokens,reserve,rigorous}=form.elements;
+  agent.value=clients.includes(chosen)?chosen:'';
   let original,wasContinuing,callsEdited=false;
   function preview(event){
     if(event?.target===form.elements.calls)callsEdited=true;
@@ -797,25 +802,26 @@ function runDialog(){
       wasContinuing=continuing;
     }
     form.elements.calls.placeholder=continuing?'沿用原上限':'默认 9 次';
-    if(continuing&&!original)original=[agent.value,mode.value,rigorous.checked];
-    if(!continuing&&original){[agent.value,mode.value,rigorous.checked]=original;original=null}
+    if(continuing&&!original)original=[mode.value,rigorous.checked];
+    if(!continuing&&original){[mode.value,rigorous.checked]=original;original=null}
+    if(event&&(event.target===resume||event.target===agent)){
+      if(event.target===resume)agent.value='';
+      if(form.elements.reviewer)form.elements.reviewer.value='';
+      verify.value='';
+      if(form.elements.executor)form.elements.executor.value='';
+    }
     rigorous.disabled=continuing;
     if(continuing)rigorous.checked=!!t.resume_rigorous;
-    agent.disabled=continuing&&t.resume_mode==='write';
-    if(agent.disabled)agent.value='codex';
+    for(const choice of agent.options||[])choice.disabled=!!choice.value&&choice.value!=='codex'&&continuing&&t.resume_mode==='write';
     mode.disabled=continuing||agent.value!=='codex'||!t.level;
     if(mode.disabled)mode.value=continuing?t.resume_mode:'read';
     const write=mode.value==='write';
     $('verifyLabel').hidden=$('verifyHint').hidden=verify.disabled=!write;
     verify.required=write;
-    $('fallbackClient').textContent=agent.value==='codex'?'DSH':'Codex';
     const external=agent.value==='external'||form.elements.reviewer?.value==='external';
     $('executorPanel').hidden=!external;
     if(form.elements.executor)form.elements.executor.disabled=!external;
-    if(form.elements.fallback){
-      if(external)form.elements.fallback.checked=false;
-      form.elements.fallback.disabled=external;
-    }
+    if(form.elements.reviewer)form.elements.reviewer.disabled=!agent.value;
     const opts=Object.fromEntries(new FormData(form));
     const unmetered=usesDSH(opts),inherited=continuing&&t.resume_tokens!=null;
     const inheritedReserve=continuing&&t.resume_reserve;
@@ -833,7 +839,8 @@ function runDialog(){
       send.disabled=false;$('error').textContent='';
     }catch(e){
       if(e.message.includes('调用上限'))form.querySelector('details').open=true;
-      $('runPreview').value='';send.disabled=true;$('error').textContent=e.message;
+      $('runPreview').value='';send.disabled=true;$('error').textContent=agent.value?e.message:'';
+      $('runPreview').placeholder=continuing&&t.resume_mode==='write'?'补丁续作请手动选择 Codex':'选择 Agent 后生成命令';
     }
   }
   form.oninput=preview;preview();
@@ -864,14 +871,15 @@ function dependencyPicker(parent){
     }).join('')}</div></fieldset>`;
 }
 function create(parent,sample=false){
-  const level=sample?2:preferences.level;
   const principal={agent:'Local',ref:signer};
   popup(parent?'拆分任务':'新建任务',`<p>${parent?'父任务 #'+parent.id+' · '+esc(parent.title):'云舟 · 统筹　'+esc(signer)}</p>
-    <label>任务名称<input autofocus name="title" required maxlength="56" placeholder="例如，${examples[level][0]}"></label>
+    <label>任务名称<input autofocus name="title" required maxlength="56" placeholder="例如，修复重连后的重复日志"></label>
     <div id="similar" aria-live="polite" hidden></div>
-    ${levelPicker(level)}
-    <label>验收条件<textarea name="check" rows="3" maxlength="700" required placeholder="例如，${examples[level][1]}"></textarea></label>
+    <label>验收条件<textarea name="check" rows="3" maxlength="700" required placeholder="例如，重放相同编号的记录时只显示一次"></textarea></label>
     ${dependencyPicker(parent)}
+    <div class="autoRoute" aria-live="polite" id="autoRoute"></div>
+    <label>执行 Agent（可选）<select name="chosen" autocomplete="off">${agentOptions.replace('请选择 Agent','暂不连接，仅创建任务')}</select></label>
+    <p id="choiceHint">选择后可继续配置执行命令。创建任务不会调用模型。</p>
     <label class="checkbox"><input type="checkbox" name="high" ${parent?.high?'checked disabled':''}>高影响 · 增加独立监督</label>
     <p>${parent?.high?'继承上游的高影响标记。':'涉及权限、生产数据或难以回退时勾选。'}开工和验收前都要核验。</p>`,
     '创建任务',async (a,fields)=>{
@@ -879,20 +887,36 @@ function create(parent,sample=false){
         a.depends_on=fields.getAll('depends_on').map(Number);
         if(a.depends_on.length>12)throw Error('请最多选择 12 个前置任务。');
       }
-      const result=await api('create',{...a,...principal,level:Number(a.level),high:!!a.high||!!parent?.high,...(parent?{parent:parent.id}:{})});
+      const result=await api('create',{...principal,title:a.title,check:a.check,high:!!a.high||!!parent?.high,
+        ...(parent?{parent:parent.id}:{}),...(a.depends_on?{depends_on:a.depends_on}:{})});
       $('search').value='';filter='all';await sync(result.id);toast('已创建任务 #'+result.id);
+      if(clients.includes(a.chosen)&&current?.id===result.id&&canRun(current))runDialog(a.chosen);
     });
   const form=modal.querySelector('form');
   if(sample){
     form.elements.title.value='修复重连后的重复日志';
     form.elements.check.value='重放 #42、#43 后，依次显示 #41、#42、#43，每个编号只出现一次。\n编号不同、内容相同的日志都应保留。';
   }
-  form.onchange=e=>{
-    if(e.target.name!=='level')return;
-    const [title,check]=examples[e.target.value];
-    form.elements.title.placeholder='例如，'+title;
-    form.elements.check.placeholder='例如，'+check;
-  };
+  const fields=form.elements;
+  if(fields.chosen)fields.chosen.value='';
+  function previewRoute(){
+    const title=fields.title.value?.trim()||'';
+    const check=fields.check?.value||'';
+    const high=!!parent?.high||!!fields.high?.checked;
+    const selected=[...(form.querySelectorAll?.('[name="depends_on"]:checked')||[])];
+    const waiting=selected.some(el=>tasks.find(x=>x.id===Number(el.value))?.state!=='done');
+    const route=inferRoute(title,check,high,selected.length);
+    $('autoRoute').innerHTML=title?`<strong>自动分工 · ${levels[route.level]}</strong><span>${esc(route.reason)}</span>`:
+      '填写任务后，将根据目标、验收条件和依赖自动分工。';
+    if(fields.chosen){
+      fields.chosen.disabled=high||waiting;
+      if(fields.chosen.disabled)fields.chosen.value='';
+      $('choiceHint').textContent=high?'高影响任务需独立监督，请按人工流程推进。':waiting?'前置任务验收后再选择 Agent。':
+        '选择后可继续配置执行命令。创建任务不会调用模型。';
+    }
+  }
+  form.oninput=previewRoute;
+  previewRoute();
   form.elements.title.oninput=e=>{
     const matches=similarTitles(e.target.value);
     $('similar').hidden=!matches.length;

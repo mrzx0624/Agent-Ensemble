@@ -22,9 +22,9 @@ def diagnostics(project, store, agents):
     """按需检查当前进程的环境，不启动客户端，不回传路径、密钥或登录信息。"""
     from workspace import baseline
     problem = baseline(project, store)
-    codex, dsh = bool(agents["codex"]), bool(agents["dsh"])
-    key = bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
-    return dict(checks=[
+    codex, dsh = bool(agents.get("codex")), bool(agents.get("dsh"))
+    key = "dsh" in agents and bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
+    checks = [
         dict(id="project", label="项目基线", ok=problem is None,
              message=problem or "Git 根目录干净，未发现受限文件"),
         dict(id="codex", label="Codex", ok=codex,
@@ -33,7 +33,8 @@ def diagnostics(project, store, agents):
              message="未找到 DSH，请检查安装位置或 PATH" if not dsh else
                      "请在启动环境中设置 DEEPSEEK_API_KEY" if not key else
                      "已找到客户端和环境变量，密钥有效性未验证")
-    ])
+    ]
+    return dict(checks=[c for c in checks if c["id"] == "project" or c["id"] in agents])
 
 
 def _encode(data):
@@ -199,9 +200,10 @@ class Request(BaseHTTPRequestHandler):
         if get and path == "/api/benchmark":
             from benchmark import compare
             return self._send(compare(srv.board))
-        if get and path == "/api/doctor":
+        if get and path in ("/api/doctor", "/api/doctor/codex", "/api/doctor/dsh"):
             import adapters
-            return self._send(diagnostics(srv.project, srv.board.path, adapters.doctor()))
+            selected = path.rsplit("/", 1)[-1] if path != "/api/doctor" else None
+            return self._send(diagnostics(srv.project, srv.board.path, adapters.doctor(selected)))
         if get and path == "/api/state":
             return self._send(dict(project=str(srv.project), entry=srv.entry, instance=srv.instance,
                                    storeDir=str(srv.board.path.parent.resolve()),
@@ -302,10 +304,13 @@ def _active(path):
 def _run(project, board, port, statefile, asset):
     # 单文件演练和控制台共用同一套内嵌图标，不依赖外部字体或图片。
     marker = "<!-- role-marks -->"
-    _, symbols, _ = asset("万籁有声.html").split(marker)
+    rehearsal = asset("万籁有声.html")
+    _, symbols, _ = rehearsal.split(marker)
+    _, routing, _ = rehearsal.split("// automatic-routing")
+    script = asset("agent_ensemble/console.js").replace("// automatic-routing", routing)
     page = asset("agent_ensemble/console.html").replace(marker, symbols)
     files = {"/": ("text/html", page.encode()),
-             "/console.js": ("text/javascript", asset("agent_ensemble/console.js").encode()),
+             "/console.js": ("text/javascript", script.encode()),
              "/icon.svg": ("image/svg+xml", asset("万籁有声.svg").encode())}
     with _lock(statefile.with_suffix(".lock")) as acquired:
         if not acquired:

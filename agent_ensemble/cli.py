@@ -35,7 +35,7 @@ def pack(target, *, mcp_only=False):
     assets = [SKILL, "LICENSE"]
     if not mcp_only:
         modules += ["stdio_mcp.py", "adapters.py", "service.py", "runner.py", "workspace.py", "practice.py", "scheduler.py",
-                    "benchmark.py", "updates.py"]
+                    "benchmark.py", "updates.py", "projects.py"]
         assets += [PAGE, "Agent开发工作流.md", "万籁有声.svg", "agent_ensemble/console.html", "agent_ensemble/console.js"]
     files.update((name, SOURCE/name) for name in modules)
     files.update((name, SOURCE.parent/name) for name in assets)
@@ -65,9 +65,13 @@ def cli():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--project", type=Path, default=Path.cwd(), help="绑定项目目录，默认为当前目录")
     commands = p.add_subparsers(dest="cmd", required=True)
+    projects = commands.add_parser("projects", help="只读列出手选 Agent 的本地项目目录")
+    projects.add_argument("--agent", required=True, choices=["codex", "dsh"], help="项目来源，不会连接模型")
+    projects.add_argument("--open", action="store_true", help="按编号选择一个已有项目，启动或复用本机控制台")
     import runner
     runner.options(commands.add_parser("run", help="显式在独立 Git 副本中调度本机 Agent，会调用模型"))
-    commands.add_parser("doctor", help="检查项目基线与客户端环境，不登录或调用模型")
+    doctor = commands.add_parser("doctor", help="检查项目基线与客户端环境，不登录或调用模型")
+    doctor.add_argument("--agent", choices=["codex", "dsh"], help="仅检查手选的客户端")
     commands.add_parser("queue", help="同一状态目录下的调用名额和各优先级排队数")
     commands.add_parser("insights", help="本项目按分工统计的验收、用量、方法试用与回退记录")
     commands.add_parser("benchmark", help="按同类已验收任务比较质量与用量，不调用模型").add_argument(
@@ -106,6 +110,15 @@ def cli():
     cmd.add_argument("client", choices=["codex", "dsh"])
     cmd.add_argument("--timeout", type=int, default=180)
     a = p.parse_args()
+    if a.cmd == "projects":
+        from projects import catalog, select_project
+        data = catalog(a.agent)
+        if not a.open:
+            return data
+        selection = select_project(data)
+        if selection is None:
+            return {"cancelled": True}
+        a.cmd, a.project, a.port = "start", selection, 0
     if a.cmd == "update":
         return updates.run(a)
     # 目录被改名或移走后，仍能用原绝对路径找回并停止后台。
@@ -139,7 +152,7 @@ def cli():
         return config(project, a.client)
     if a.cmd == "doctor":
         from service import diagnostics
-        agents = adapters.doctor()
+        agents = adapters.doctor(a.agent)
         return dict(name=TITLE, project=str(project), store=str(board.path), agents=agents,
                     tools=[tool["name"] for tool in TOOLS], diagnostics=diagnostics(project, board.path, agents))
     if a.cmd == "pack":

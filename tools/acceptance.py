@@ -221,7 +221,7 @@ def benchmark(root, cli, rounds):
 
     begin = time.monotonic()
     parent = step(create(), "claim", scope="root")
-    source = create(level=3, parent=parent["id"])["id"]
+    source = create(parent=parent["id"])["id"]
     child = create(parent=parent["id"], depends_on=[source])
     run(source, block=True, fails="注入分片暂不可用")
     prior = sessions(source)
@@ -244,13 +244,19 @@ def benchmark(root, cli, rounds):
     step(parent, "submit", artifact=digest, fails="子任务")
     for task in (downstream, parent):
         submitted = step(task, "submit", artifact=digest)
-        done = step(submitted, "finish", artifact=digest, delivery=submitted["delivery"])
+        check(submitted["level"] == 3 and submitted["state"] == "review", "跨模块任务缺少自动分工或独立复核")
+        binding = dict(artifact=digest, delivery=submitted["delivery"])
+        step(submitted, "finish", fails="当前状态", **binding)
+        reviewed = invoke("step", json.dumps(dict(agent="Local", ref="fixture-review",
+                          id=task["id"], rev=submitted["rev"], action="approve",
+                          note="独立对照报告内容和交付摘要", **binding)))
+        done = step(reviewed, "finish", **binding)
         check(done["state"] == "done", "任务树未完成验收")
     recovery_seconds = round(time.monotonic()-begin, 2)
 
     def repeat(i):
         before = time.monotonic()
-        output = run("--level", 3, "--goal", f"{GOAL} · {i}", "--check", CHECK, "--auto-finish")
+        output = run("--goal", f"{GOAL} · {i}", "--check", CHECK, "--auto-finish")
         check(output["state"] == "done", "未自动验收")
         return output, before, time.monotonic()
 

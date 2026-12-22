@@ -1,4 +1,5 @@
 """显式启动一次有上限的本机协作。只交付候选文件，不修改来源项目。"""
+import argparse
 import concurrent.futures as futures
 import hashlib
 import json
@@ -20,19 +21,19 @@ import adapters
 from practice import Practice
 from scheduler import PRIORITIES, slot
 from progress import Progress, command_id
-from workflow import LEVEL_HELP, TOOL_PREFIX, pending, require
+from workflow import TOOL_PREFIX, infer_route, pending, require
 from workspace import Workspace
 
 
 def options(cmd):
     cmd.add_argument("id", type=int, nargs="?", help="已就绪且未拆分的普通任务 ID")
-    cmd.add_argument("--goal", help="从目标新建任务，与 ID 二选一")
+    cmd.add_argument("--goal", help="从目标新建任务并自动判断协作方式，与 ID 二选一")
     cmd.add_argument("--check", help="新任务的验收条件")
-    cmd.add_argument("--level", type=int, choices=range(4), help=LEVEL_HELP+"。省略则由规划会话判断")
-    cmd.add_argument("--agent", choices=tuple(adapters.ENGINES), required=True, help="本机执行器，可能调用模型")
+    cmd.add_argument("--level", type=int, choices=range(4), help=argparse.SUPPRESS)
+    cmd.add_argument("--agent", choices=tuple(adapters.ENGINES), required=True, help="手动指定本次 Agent，不会自动切换")
     cmd.add_argument("--reviewer", choices=tuple(adapters.ENGINES), help="独立复核客户端，默认使用同类新会话")
     cmd.add_argument("--executor", type=Path, help="external 专用，须为项目外可信的绝对路径。仅在副本只读运行，以本机用户权限启动")
-    cmd.add_argument("--allow-fallback", choices=["codex", "dsh"], help="另授权此客户端参与只读步骤和未指定客户端的复核")
+    cmd.add_argument("--allow-fallback", choices=["codex", "dsh"], help=argparse.SUPPRESS)
     cmd.add_argument("--resume", action="store_true", help="按 ID 复用已完成的步骤，预算累计，写模式须重填原验证命令")
     cmd.add_argument("--stall-seconds", type=int, default=90, help="无进展提醒秒数，0 仅检测重复操作")
     cmd.add_argument("--write", action="store_true", help="在临时副本生成补丁，需 --verify")
@@ -292,19 +293,9 @@ class Run:
     def kind(self):
         return self.mode+"-"+str(self.task["level"])+("-strict" if self.a.rigorous else "")
 
-    def choose(self, role, *, exclude=None, small=True):
-        if role in ("评审", "验收设计", "互测") and self.a.reviewer:
-            return self.a.reviewer
-        agents = [self.a.agent]
-        if self.a.allow_fallback and role in ("评审", "分析"):
-            agents.append(self.a.allow_fallback)
-            paths = adapters.doctor()
-            agents = [a for a in agents if paths[a] and (a != "dsh" or os.environ.get("DEEPSEEK_API_KEY"))]
-            require(agents, "授权的客户端均未就绪，请检查可执行文件和 DSH 环境变量")
-        if not small:
-            agents = [a for a in agents if a != "dsh"]
-        require(agents, "当前复核客户端无法接收该补丁")
-        return self.history.choose(self.kind, role, [a for a in agents if a != exclude] or agents)
+    def reviewer(self):
+        # 默认只在本次选择的客户端另开会话，跨客户端须另行指定。
+        return self.a.reviewer or self.a.agent
 
     def meter(self):
         # 中断时未结算的角色不能把部分用量作为完整的对照样本。
@@ -417,7 +408,7 @@ class Run:
         return self.request("list", id=self.task["id"])
 
     def step(self, action, note, actor=None, **options):
-        flags = {k: options.pop(k) for k in ("independent", "contributor", "review_detail", "team", "cross") if k in options}
+        flags = {k: options.pop(k) for k in ("independent", "contributor", "review_detail", "team", "cross", "planned_level") if k in options}
         current = self.task
         args = dict(id=current["id"], rev=current["rev"], action=action,
                     note=short(note, 700), **(actor or self.actor), **options)
@@ -536,8 +527,12 @@ class Run:
         self.review_context = (goal if criteria != goal else "") + handoff
         self.criteria = [s.strip() for s in criteria.splitlines() if s.strip()]
         level = self.task["level"] if self.task else a.level
+        auto = level is None
+        if auto:
+            level, _ = infer_route(goal, criteria if criteria != goal else "")
+            require(not a.write or level != 0, "目标要求只读，请取消写入选项或明确修改目标")
         planner = None
-        if a.write or level is None or level == 3:
+        if a.write or level == 3 or (auto and level != 0):
             minimum = 2 + int(bool(self.independent or level == 3)) + 2*int(a.rigorous)
             require(a.max_calls >= minimum, f"调用上限过低，包含规划在内至少需要 {minimum} 次调用")
             folder = self.ws.fork()
@@ -550,8 +545,9 @@ class Run:
             shutil.rmtree(folder)
             decision = parse(reply)
             steps = plan(decision, a.write)
-            if level is None:
-                level = max(decision["level"], 1 if a.write else 0)
+            # 可发现未在目标中写明的依赖，不降低原有复核要求。
+            if auto or self.task and self.task.get("route_reason"):
+                level = max(level, decision["level"], 3 if len(steps) > 1 else 0)
         else:
             steps = [{"goal": "完成目标并给出依据", "module": "目标", "files": [], "after": []}]
         if self.task is None:
@@ -565,7 +561,7 @@ class Run:
         if planner:
             self.note("架构" if len(steps)>1 or level==3 else "规划",
                       " · ".join(f"{i} {short(s['goal'],30)}"+(" ← "+",".join(map(str,s["after"])) if s["after"] else "")
-                                 for i,s in enumerate(steps,1)), planner)
+                                 for i,s in enumerate(steps,1)), planner, planned_level=level)
         self.progress = Progress(self.board, self.task["id"])
         return steps
 
@@ -624,7 +620,7 @@ class Run:
         self.checkpoint(steps)
 
     def work(self, steps):
-        output, events, running, previous = self.output, self.events, {}, {}
+        output, events, running = self.output, self.events, {}
         todo = {i: step for i, step in enumerate(steps, 1) if i not in output}
         producers = {n for s in steps for n in s["after"]}
         blocked = {}
@@ -651,8 +647,7 @@ class Run:
                         if module in busy or pending(step["after"], output):
                             continue
                         role = "开发" if step["files"] else "分析"
-                        agent = self.choose(role, exclude=previous.get(i))
-                        team[i] = dict(step=i, module=step["module"], role=role, agent=agent)
+                        team[i] = dict(step=i, module=step["module"], role=role, agent=self.a.agent)
                         ready.append(i)
                         busy.add(module)
                     if ready:
@@ -680,7 +675,6 @@ class Run:
                             prompt += ('\n接口不明时，可在动工前向一个直接上游提问一次。本轮副本将丢弃。'
                                        '只返回 {"status":"consult","peer":上游步骤编号,"question":"具体问题"}。')
                         role, agent = team[i]["role"], team[i]["agent"]
-                        previous[i] = agent
                         job = pool.submit(self.call, agent, path, prompt, bool(files), role)
                         running[job] = i, step, path, batch
                     if not running and blocked:
@@ -761,15 +755,14 @@ class Run:
         prompt = ("动工前只读设计可复验的验收用例。只根据目标和基线，按验收项逐一写具体操作与确定的预期值。"
                   '只返回 JSON {"cases":[{"id":1,"method":"具体操作或命令","expected":"可逐字比较的结果"}]}。'
                   "\n总体要求："+self.review_context+"\n验收项："+json.dumps(dict(enumerate(self.criteria, 1)), ensure_ascii=False))
-        actor, text = self.readonly("验收设计", self.choose("验收设计"), prompt)
+        actor, text = self.readonly("验收设计", self.reviewer(), prompt)
         self.cases = validate_cases(parse(text), self.criteria)
         evidence = "\n".join(f"{c['id']}. {c['method']} → {c['expected']}" for c in self.cases)
         self.note("验收设计", evidence, actor, contributor=True, review_detail=evidence)
 
     def review(self, artifact, content, steps, *, cross=False):
-        small = not self.a.write or len(content) <= 24000 and b"GIT binary patch" not in content
         role = "互测" if cross else "评审"
-        reviewer = self.choose(role, small=small)
+        reviewer = self.reviewer()
         prompt = "独立只读复核。未实际核实、缺证或超出范围都应 reject。不能只凭实现会话的结论作判断。\n"
         if self.review_context:
             prompt += f"总体要求：{self.review_context}\n"
@@ -1007,9 +1000,9 @@ def run(args, project, board):
     require(not args.resume or args.id is not None, "从断点继续须指定任务 ID")
     require(args.stall_seconds >= 0, "静默阈值须为非负整数")
     check_meter(args)
+    require(not args.allow_fallback, "不再自动切换客户端，请手动指定 --agent，需要不同客户端复核时指定 --reviewer")
     require(not args.write or (args.agent in adapters.WRITABLE and args.level != 0), "当前模式不允许写入")
     if "external" in (args.agent, args.reviewer):
-        require(not args.allow_fallback, "external 不参与自动切换，请显式指定执行和复核客户端")
         args.executor = adapters.external_program(args.executor, project)
     else:
         require(args.executor is None, "仅 external 可以指定 --executor")

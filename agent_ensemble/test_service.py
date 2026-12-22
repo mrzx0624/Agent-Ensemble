@@ -78,6 +78,29 @@ class ServiceTest(unittest.TestCase):
         self.request("/api/create", {}, status=403, Origin="https://example.invalid")
         self.request("/api/stop", {}, status=401)  # 控制台凭据无停服权限
 
+    def test_only_chosen_catalog_then_open_correct_project(self):
+        home = self.root/".codex"
+        home.mkdir()
+        self.env["CODEX_HOME"] = str(home)
+        other = self.root/"第二个目录"
+        other.mkdir()
+        (home/".codex-global-state.json").write_text(json.dumps(
+            {"local-projects":{"one":{"name":"组合", "rootPaths":[str(self.root),str(other)]}}}))
+        self.assertEqual(self.cli("projects","--agent","dsh")["projects"],[])
+        self.assertEqual([p["path"] for p in self.cli("projects","--agent","codex")["projects"]],
+                         [str(self.root),str(other)])
+        self.assertFalse(self.cli("status",project=other)["running"])
+        self.request("/api/projects/codex", status=404)
+        command=[sys.executable, "-B", Path(__file__).with_name("cli.py"), "projects","--agent","codex","--open"]
+        def choose(line):
+            return json.loads(subprocess.check_output(command, input=line, env=self.env, stderr=subprocess.PIPE, timeout=15))
+        self.assertTrue(choose(b"\n")["cancelled"])
+        self.assertEqual(choose(b"1\n")["instance"], self.first["instance"])
+        opened = choose(b"2\n")
+        self.addCleanup(self.cli, "stop", "--instance", opened["instance"], project=other)
+        self.assertEqual(opened["project"], str(other))
+        self.assertNotEqual(opened["instance"], self.first["instance"])
+
     def test_lifecycle(self):
         self.assertFalse(self.cli("start")["started"])
         with self.assertRaises(subprocess.CalledProcessError):
@@ -96,6 +119,12 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(state["storeDir"], str((self.root / "state").resolve()))
         self.assertNotIn("diagnostics", state)
         result = json.load(self.request("/api/doctor"))
+        for name in ("codex","dsh"):
+            single = self.cli("doctor","--agent",name)
+            self.assertEqual(set(single["agents"]), {name})
+            self.assertEqual([item["id"] for item in single["diagnostics"]["checks"]], ["project", name])
+            remote = json.load(self.request("/api/doctor/"+name))
+            self.assertEqual([item["id"] for item in remote["checks"]], ["project", name])
         cli = self.cli("doctor")
         self.assertTrue({"name","store","project","agents","tools"} <= cli.keys())
         self.assertEqual(result, cli["diagnostics"])
@@ -196,6 +225,6 @@ class ServiceTest(unittest.TestCase):
         self.request("/api/step", claim, status=409)
         self.assertEqual(json.load(self.request("/api/state"))["tasks"][0]["rev"], 2)
         submit = dict(id=1, rev=2, action="submit", agent="Local", ref="writer", note="已验证")
-        self.assertEqual(json.load(self.request("/api/step", submit))["state"], "accept")
+        self.assertEqual(json.load(self.request("/api/step", submit))["state"], "review")
         self.assertEqual(json.load(self.request("/api/tasks/1"))["events"][-1]["note"], submit["note"])
         self.assertEqual(self.cli("list", "1")["rev"], 3)

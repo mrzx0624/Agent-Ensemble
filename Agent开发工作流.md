@@ -12,9 +12,11 @@
 
 在项目目录执行 `python3 agent-ensemble.pyz start`，用输出的完整私有链接进入实时控制台。`status` 可找回链接，`stop` 可停止服务。Apple 芯片的 Mac 可直接在「万籁有声.app」选择项目。控制台只显示已登记的证据和会话索引，原始对话留在各客户端。
 
-**图形界面**　Mac 端首次连接后按[设置向导](macos/README.md)检查环境，切换最近项目时单独核对 Codex 插件绑定。Web 和 Mac 都可从铃铛进入「项目待办」。停写和异常先查原记录，再决定是否接手。点「协作脉络」查看引用、时间线与本版证据。只有整组任务都验收后才归档，可在「项目待办 → 已归档」恢复。
+**图形界面**　Mac 打开项目只连接本机后台。在[设置](macos/README.md)手选 Codex、DSH 或自定义程序查看接入方式。工具栏「打开 Agent 项目」可按所选客户端查本机已有目录。Web 和 Mac 都可从铃铛进入「项目待办」。停写和异常先查原记录，再决定是否接手。点「协作脉络」查看引用、时间线与本版证据。只有整组任务都验收后才归档，可在「项目待办 → 已归档」恢复。
 
-**自主执行**　在干净的 Git 仓库根目录运行 `python3 /路径/agent-ensemble.pyz run --goal "定位问题并列出复现步骤" --agent codex`，默认只读。控制台可预览命令，在终端执行才会调用模型并可能产生费用。生成候选补丁还需指定 `--write` 与 `--verify "可信的验证命令"`。验证会以本机用户权限运行候选代码。独立复核通过后，由统筹决定是否合入。详见 [预算、隔离与验收](README.md#自主执行)。
+**已有项目**　运行 `python3 agent-ensemble.pyz projects --agent codex` 或 `python3 agent-ensemble.pyz projects --agent dsh` 列出目录。加 `--open` 后按编号选择一个项目并启动控制台。列项目不读取对话，也不调用模型。
+
+**自主执行**　每次执行或续作都由你指定 Agent。独立复核默认使用同一客户端的新会话，另选客户端用 `--reviewer`。在干净的 Git 仓库根目录运行 `python3 /路径/agent-ensemble.pyz run --goal "定位问题并列出复现步骤" --agent codex`，默认只读。控制台可预览命令，在终端执行才会调用模型并可能产生费用。生成候选补丁还需指定 `--write` 与 `--verify "可信的验证命令"`。验证会以本机用户权限运行候选代码。独立复核通过后，由统筹决定是否合入。详见 [预算、隔离与验收](README.md#自主执行)。
 
 **其他执行器**　按[接入协议](docs/engines.md)指定项目外的可信程序用于只读分析或复核。程序以当前用户权限启动，需要单独核实。续作时重新指定，不能自动切换到它。升级单文件包请先[核对基线与目标](docs/updates.md)，保留原包以便回退。
 
@@ -23,7 +25,7 @@
 用 Python 3.9 或更高版本运行单文件 `agent-ensemble.pyz`，无需安装依赖或启动网页。在目标项目根目录运行下列命令。若用仓库源码，把 `agent-ensemble.pyz` 换成 `agent_ensemble/cli.py`。组件放在别处时用绝对路径。
 
 ```sh
-python3 agent-ensemble.pyz doctor
+python3 agent-ensemble.pyz doctor --agent codex
 python3 agent-ensemble.pyz config codex
 python3 agent-ensemble.pyz config dsh
 python3 agent-ensemble.pyz config generic
@@ -37,10 +39,10 @@ python3 agent-ensemble.pyz config generic
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md) | 把 `config dsh` 输出保存为 YAML 补丁，启动时用 `dsh headless --patch /绝对路径/agent-ensemble.yml` 加载。若找不到 dsh，用 doctor 给出的路径 | 本机 0.3.0-rc.2 加载配置，内置 MCP 客户端探测和 SDK 领取、交付、自审拦截 |
 | 其他 Agent | 将 `config generic` 生成的服务项合入支持 stdio MCP 的客户端，保留已有条目。协议或配置格式不同的客户端可直接运行命令行 | 通用协议测试通过，其他具体客户端待验证 |
 
-**协作方式**　接入后先调 `agent_ensemble_list` 查重，传 `id` 查看条件、当前版本和最新 8 条事件，`after` 用于增量读取。统筹会话用 `agent_ensemble_create` 创建任务，所有人用 `agent_ensemble_step` 提交当前 `rev`、会话 ID 和简短证据。其他会话改过记录时须刷新。工具只操作任务记录，不能启动模型或执行任意命令。
+**协作方式**　接入后先调 `agent_ensemble_list` 查重，传 `id` 查看条件、当前版本和最新 8 条事件，`after` 用于增量读取。统筹会话用 `agent_ensemble_create` 提供目标和验收条件，系统自动分工。所有人用 `agent_ensemble_step` 提交当前 `rev`、会话 ID 和简短证据。其他会话改过记录时须刷新。工具只操作任务记录，不能启动模型或执行任意命令。
 
 ```sh
-python3 agent-ensemble.pyz create '{"title":"保留退出码 0","check":"进程未结束时不显示退出码，结束后如实显示 0 或 1","level":2,"agent":"Local","ref":"lead"}'
+python3 agent-ensemble.pyz create '{"title":"保留退出码 0","check":"进程未结束时不显示退出码，结束后如实显示 0 或 1","agent":"Local","ref":"lead"}'
 python3 agent-ensemble.pyz list 1
 python3 agent-ensemble.pyz step '{"id":1,"rev":1,"action":"claim","scope":"runner/status","agent":"Local","ref":"author","note":"只检查退出码显示逻辑和对应测试"}'
 python3 agent-ensemble.pyz step '{"id":1,"rev":2,"action":"note","sources":[1,2],"agent":"Local","ref":"author","note":"按验收条件分别检查运行中、退出码 0 和退出码 1 三种状态"}'
@@ -51,7 +53,7 @@ python3 agent-ensemble.pyz export 1 > 交接索引.json
 示例假设新任务编号为 1。实际操作请用创建结果中的任务编号、当前 `rev` 和对应事件编号。人工操作使用 `Local` 和自己的署名。代理用真实工具名和原会话 ID，缺少标识时由人工记录，不能冒充独立会话。交接快照只读，包含子任务和承接关系。索引可导入工作台，每次最多 500 条。原始对话保留在各自客户端。
 
 - `note` 可直接回应上游。用 `reply_to` 指定一条记录，或用 `sources` 列出本任务中 1 至 12 个不重复的已有事件编号。两个字段均可省略，不能同时填写。
-- `claim` 领取，`submit` 附版本和验证结果，`finish` 由最初统筹任务的会话执行终验。选择「独立复核」或「跨模块协作」时，先请未参与实现的会话复验，通过用 `approve`，发现问题用 `reject` 退回。高影响任务、返工交付和自主执行生成的候选补丁也要独立复核。
+- `claim` 领取，`submit` 附版本和验证结果，`finish` 由最初统筹任务的会话执行终验。系统安排「独立复核」或「跨模块协作」时，先请未参与实现的会话复验，通过用 `approve`，发现问题用 `reject` 退回。高影响任务、返工交付和自主执行生成的候选补丁也要独立复核。
 - 可给实施中的任务建带 `parent` 的子任务，各自领取与验收。创建时可加 `"depends_on":[2,3]`，填写同一父任务下至多 12 个已存在的任务编号，不能跨组、指向未来任务或事后补加。`waiting_for` 列出未放行的编号，`inputs` 列出已验收的交付。任务详情包含对应摘要。写在备注中的依赖只作提示。父任务等子任务全部完成再交付。独占范围 `scope` 按约定名称判重，不能锁住磁盘文件。当前会话停写后用 `release` 释放范围。失联时先核实进程已终止、权限已收回，再由原统筹会话用 `recover --confirmed-stopped` 提交带证据的 release 参数。此恢复入口只在终端提供。
 - 跨模块、高影响、已拆分的父任务和依赖双方在 `submit` 时填写 `artifact`。用 `list` 检查 `requires_artifact`。已交付但没有版本的任务不能新选作前置。`approve`、`audit` 和 `finish` 回传本次 `delivery` 和 `artifact`。
 - 已就绪且未继续拆分的普通子任务可在干净仓库中用 `run 4 --agent codex` 启动。请替换编号。前置交付会带入本次上下文，不会自动应用此前的补丁。普通子任务不自动终验。
@@ -78,7 +80,7 @@ python3 agent-ensemble.pyz export 1 > 交接索引.json
 
 **换项目**可将 `SKILL.md` 放在目标项目的 `.agents/skills/agent-ensemble/` 下，或让代理读取现有技能路径。[Codex 技能加载与调用](https://learn.chatgpt.com/docs/build-skills)说明了发现路径和各界面入口。
 
-**选择工具**　在工作台点「复制指令」，默认 Codex。[DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/skills.zh.md) 配置 `skill-filesystem` 后可发现项目的 `.agents/skills`。其他工具选「通用」，粘贴完整指令。
+**选择工具**　在演练页点「复制指令」，手选 Codex、DSH 或通用，只会复制文本。[DSH（DeepSeek Harness）](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/skills.zh.md) 配置 `skill-filesystem` 后可发现项目的 `.agents/skills`。其他工具选「通用」，粘贴完整指令。
 
 **会话交接**　按实际代理创建线程，角色无需逐一建线程，见第 3 节的 Codex 子代理指南。
 
@@ -96,16 +98,16 @@ python3 agent-ensemble.pyz export 1 > 交接索引.json
 
 > 重连后重复编号只显示一次 ｜ 同文不同编号都保留 ｜ 比对日志编号序列 ｜ 只改日志流、时间线及原测试
 
-选择协作方式时，先看是否需要修改文件，再判断有几个模块要协调、是否需要另一会话复验。命令行 `--level` 与 MCP 的 `level` 字段填写编号中的数字。
+新建时根据标题、验收条件、前置任务和风险自动分工，详情中可查看理由。明确只读的调查跳过规划。规划发现更多依赖时会加强复核。新命令和 MCP 请求可省略旧的 `--level` 与 `level` 字段。
 
-| 协作方式 | 适用范围 | 如何验收 | 编号 |
-| --- | --- | --- | --- |
-| **只读调研** | 需要查依据、做比较或定位原因 | 核对版本、来源和反例，标明未验证项，不修改文件 | L0 |
-| **局部修改** | 范围明确、容易回退，一人可以验证 | 用最小失败例确认修复，检查相邻行为 | L1 |
-| **独立复核** | 单处改动也可能引入回归，需另一会话验证 | 先复现并自测，再把同一版本交给未参与实现的会话复验 | L2 |
-| **跨模块协作** | 多处改动需要先约定接口、兼容条件或合并顺序 | 按依赖分工，互测各入口，独立复核后验证完整路径 | L3 |
+| 协作方式 | 适用范围 | 如何验收 |
+| --- | --- | --- |
+| **只读调研** | 需要查依据、做比较或定位原因 | 核对版本、来源和反例，标明未验证项，不修改文件 |
+| **局部修改** | 范围明确、容易回退，一人可以验证 | 用最小失败例确认修复，检查相邻行为 |
+| **独立复核** | 单处改动也可能引入回归，需另一会话验证 | 先复现并自测，再把同一版本交给未参与实现的会话复验 |
+| **跨模块协作** | 多处改动需要先约定接口、兼容条件或合并顺序 | 按依赖分工，互测各入口，独立复核后验证完整路径 |
 
-例如，只核对重复日志产生在哪一步，选「只读调研」。只改时间线、需防止误删日志，选「独立复核」。若还要调整日志流的编号规则，选「跨模块协作」。
+例如，「只读定位重复日志的原因」会走只读调研。「修复时间线的重复日志」会增加独立复核。若标题或验收条件还提到日志流与时间线的联动，系统会安排跨模块协作。
 
 **高影响单独判断。** 可能损坏数据、影响大量用户或难以回退时，勾选「高影响」。高影响或同一任务累计两次退回，立即按第 3 节安排独立监督。换人、改分工或修订版本，退回次数和监督要求都保留。发布、外发及不可逆操作按实际授权执行。
 
@@ -162,7 +164,7 @@ python3 agent-ensemble.pyz export 1 > 交接索引.json
 
 ## 4　按结果复验，卡住时换方法
 
-**每轮自检，找出改变下一步的新证据。** 低风险的局部修改通常可先自测再交付。跨接口要互测。选择「独立复核」「跨模块协作」或已触发监督时，还须由未参与实现的会话独立验证。
+**每轮自检，找出改变下一步的新证据。** 低风险的局部修改通常可先自测再交付。跨接口要互测。任务需要独立复核、跨模块协作或已触发监督时，还须由未参与实现的会话独立验证。
 
 1. **互测**　行简用重放样例核对修远的时间线，修远检查行简的日志流是否保留原始编号。两人只读互测，发现差异直接反馈给对方。
 2. **独立复核**　明澈让 #42 与 #43 正文相同。若日志流能看到 #43，时间线却只显示 #41、#42，就把复现步骤和预期结果 #41、#42、#43 退回修远。
@@ -208,7 +210,7 @@ python3 agent-ensemble.pyz export 1 > 交接索引.json
 
 其余八例是 `None`、空串、字符串 `"0"`、含逗号的文本、含双引号的文本、含换行的文本、整数 7 和中文。统筹确认原暂存内容、未暂存修改和草稿均保留。相对接手时的状态，生产代码替换一行，测试增加六行、删除两行，新增文件为零。`git diff --check` 通过。全套三项中仍有一项预置的 `BadgeTests.test_label` 失败，修改前后都是 `wx` 与 `WX` 不符。
 
-这次试跑证明了样例中的行为与差异边界。没有单独测出协作耗时或相对单代理的节省。日常遇到同类局部缺陷，默认选「局部修改」。本次另派代理完成修复，是为了验证这套技能。
+这次试跑证明了样例中的行为与差异边界。没有单独测出协作耗时或相对单代理的节省。日常遇到同类问题，系统会根据目标和回归风险安排验证。本次另派代理完成修复，是为了验证这套技能。
 
 ## 6　实测二　一次回填能否支持新旧客户端共存
 

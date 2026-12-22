@@ -367,23 +367,43 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertTrue(profile.hint("read-2", "分析"))
         self.assertEqual(self.call.call_count, 2)
 
-    @patch("adapters.doctor", return_value={"codex": "/bin/codex", "dsh": "/bin/dsh"})
-    def test_adaptive_routing_is_opt_in_and_explicit_review_wins(self, doctor):
-        history = runner.Practice(self.board.path)
-        for role in ("分析", "评审"):
-            for i, agent in enumerate(["codex","dsh","codex","dsh"], 20):
-                history.store(i, "read-2", role, agent, "", "pass" if agent=="dsh" else "fail", None, 1)
-        def worker(agent, path, prompt, timeout, **kw):
-            if "独立只读复核" in prompt:
-                return review(prompt)
-            return dict(answer("分析结果"), agent=agent)
-        self.call.side_effect = worker
-        with patch.dict(os.environ, DEEPSEEK_API_KEY="fixture"):
-            self.start("--level", "2", "--allow-fallback", "dsh", "--reviewer", "codex")
-        with patch.dict(os.environ, DEEPSEEK_API_KEY=""):
-            self.start("--level", "2", "--allow-fallback", "dsh")
-        self.start("--level", "2")
-        self.assertEqual([c.args[0] for c in self.call.call_args_list], ["dsh"]+["codex"]*5)
+    def test_only_selected_clients_can_run_even_after_failure(self):
+        with self.assertRaisesRegex(ValueError, "不再自动切换"):
+            self.start("--allow-fallback", "dsh")
+        self.call.assert_not_called()
+        self.call.side_effect = [ValueError("所选客户端不可用"), ValueError("仍不可用")]
+        with self.assertRaisesRegex(ValueError, "仍不可用"):
+            self.start("--level", "2", "--agent", "dsh")
+        self.assertEqual([c.args[0] for c in self.call.call_args_list], ["dsh", "dsh"])
+        self.call.reset_mock()
+        self.call.side_effect = lambda agent,path,prompt,*a,role,**kw: review(prompt) if role=="评审" else answer("依据")
+        self.start("--level", "2", "--agent", "dsh", "--reviewer", "codex")
+        self.assertEqual([c.args[0] for c in self.call.call_args_list], ["dsh", "codex"])
+
+    def test_auto_read_needs_no_planner_and_never_grants_writes(self):
+        self.call.return_value = answer("依据")
+        self.assertEqual(self.start("--goal","调研项目架构")["level"], 0)
+        self.assertEqual(self.call.call_count, 1)
+        with self.assertRaisesRegex(ValueError, "只读"):
+            self.start("--goal", "只读分析", *self.edit)
+        self.assertEqual(self.call.call_count, 1)
+
+    def test_auto_promotes_existing_task_on_discovered_dependencies(self):
+        task = self.board.invoke("agent_ensemble_create", dict(title="更新页面文案", check="显示新文案",
+                                                             agent="Local", ref="local"))
+        self.assertEqual(task["level"], 1)
+        def client(agent, path, prompt, timeout, role, **kw):
+            if role == "规划":
+                return answer(json.dumps(dict(level=1, high=False, steps=[
+                    step("更新", ["sample"]),step("下游核对", after=[1])])))
+            if role == "开发":
+                (path/"sample").write_text("fixed")
+                return done("已更新")
+            return review(prompt) if role == "评审" else answer("已核对")
+        self.call.side_effect = client
+        result = self.start(str(task["id"]), *self.edit)
+        self.assertEqual((result["level"], result["state"]), (3,"accept"))
+        self.assertIn("规划", self.info()["route_reason"])
 
     def test_resume_preserves_nondefault_call_cap(self):
         self.call.side_effect = [answer("分析")] + [answer("无效复核") for _ in range(8)]

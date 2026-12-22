@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cli import database_path
-from workflow import Board
+from workflow import Board, ROUTE_RULES, TOOLS
 
 
 class WorkflowTest(unittest.TestCase):
@@ -22,6 +22,7 @@ class WorkflowTest(unittest.TestCase):
         self.board = Board(self.root / "tasks.db")
 
     def create(self, **kwargs):
+        kwargs.setdefault("level", 1)  # 原有状态机样例明确使用局部修改
         return self.board.invoke("agent_ensemble_create", dict(
             agent="Local", ref="lead", title="保留退出码 0", check="区分退出码 0、1 和未结束", **kwargs))["id"]
 
@@ -45,6 +46,34 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.step("submit", "lead"), "accept")
         self.assertEqual(self.step("finish", "lead"), "done")
         self.assertEqual([e["parent"] for e in self.board.export(1)], [0, 1, 1, 3, 4])
+
+    def test_automatic_routing_without_any_agent_or_level(self):
+        create = next(t for t in TOOLS if t["name"].endswith("_create"))
+        self.assertNotIn("level",create["inputSchema"]["properties"])
+        for title, check, level in [
+            ("调研图表库","比较兼容性，不改文件",0), ("修改空态提示文案","保留原布局",1),
+            ("排查并修复重连异常","重放消息不得重复",2), ("适配前端和后端","接口联调",3),
+            ("新增接口","兼容旧版数据库",3), ("只读分析前后端接口","给出结论",0)]:
+            with self.subTest(title=title):
+                t = self.board.invoke("agent_ensemble_create",
+                                      dict(agent="Local", ref="lead", title=title, check=check))
+                self.assertEqual(t["level"],level)
+                self.assertTrue(t["route_reason"])
+                self.assertEqual(t["route_reason"],self.detail(t["id"])["route_reason"])
+        html = (Path(__file__).resolve().parents[1]/"万籁有声.html").read_text()
+        rules = html.split("const routeRules=",1)[1].split(";\nfunction inferRoute",1)[0]
+        self.assertEqual(json.loads(rules), ROUTE_RULES)
+
+    def test_auto_routes_dependency_count_and_high_risk(self):
+        def create(**fields):
+            return self.board.invoke("agent_ensemble_create",dict(title="调整提示文案", check="空态", agent="Local",
+                                                                ref="lead", **fields))
+        self.assertEqual(create(high=True)["state"],"hold")
+        parent = create()["id"]
+        self.step("claim",task=parent,who="lead")
+        inputs = [create(parent=parent)["id"] for _ in range(2)]
+        self.assertEqual(create(parent=parent,depends_on=inputs[:1])["level"],2)
+        self.assertEqual(create(parent=parent,depends_on=inputs)["level"],3)
 
     def test_archive_requires_complete_tree_and_restores_original_evidence(self):
         self.assertEqual(self.board.archive(), [])

@@ -8,7 +8,37 @@ from progress import resume_info
 
 TITLE = "万籁有声 · Agent Ensemble"
 LEVELS = ("只读调研", "局部修改", "独立复核", "跨模块协作")
-LEVEL_HELP = "只读调研 (0) 不写入，局部修改 (1) 范围明确，独立复核 (2) 须另开会话验证，跨模块协作 (3) 拆分后集成复核"
+# 前端以同一顺序预览，最终分工以任务库判定为准。仅使用 Python 与 JS 共有的正则语法。
+ROUTE_RULES = [
+    [0,"明确要求只读，不授予写入范围","^(?:请|帮我|先|\\s)*只读|仅限只读|只读(?:调研|排查|检查|模式下|分析|查看)|仅(?:需)?(?:调研|研究|分析|排查|查看|审查|评估)|不(?:要|允许|用|需|得)?(?:修改|改动|改写|改|写入|动)(?:任何|项目|源码|代码|文件|仓库)|read[- ]only|do not (?:edit|change|modify)"],
+    [0,"目标是查明原因或整理依据","^(?:请|帮我|先|麻烦|\\s)*(?:调研|研究|解释|查阅|比较|对比|分析|排查|查看|查找|归纳|梳理|总结|查询|定位|阅读|评估|为什么|如何|investigate|research|explain|compare|summarize|analy[sz]e|find out)(?!.*(?:并修|并改|并实|并更|并重|并新|并优|并提|后修|后改|后实|并在|然后|[，,、 ](?:修复|实现|修改|新增|更新|重构)|\\band (?:fix|implement|update|change)\\b))"],
+    [3,"存在跨模块交接，需要拆分与集成验证","跨(?:多个|多)?(?:模块|端|项目|服务|平台|系统|组件|仓库)|多(?:个)?(?:模块|服务|系统|仓库)|前后端|全栈|端到端|联调|全链路|并行开发|微服务|全局重构|分布式|cross[- ](?:module|service)|full[- ]stack|end[- ]to[- ]end"],
+    [3,"界面和服务需要共同验证","^(?=.*(?:前端|客户端|页面|界面|frontend|front-end|web ?ui|\\bui\\b))(?=.*(?:后端|服务端|数据库|服务层|接口|backend|back-end|\\bapi\\b))"],
+    [3,"涉及多个独立组件或数据层","^(?=.*(?:服务端|后端|接口|\\bapi\\b|backend))(?=.*(?:数据库|存储层|数据层|表结构|database|schema))|^(?=.*日志流)(?=.*时间线)"],
+    [2,"涉及行为、兼容性或回归风险","复核|评审|审计|互测|回归|重构|故障|异常|超时|重连|重试|退出码|崩溃|性能|并发|竞态|幂等|缓存|鉴权|登录|认证|权限|安全|加密|凭据|生产(?:环境|数据|部署)|发布|上线|迁移|数据丢失|兼容|协议|去重|事务|回滚|回退|导入导出|\\b(?:bug|regression|review|audit|refactor|auth|security|race|migration|compatibility|concurrency|timeout|crash)\\b"],
+    [2,"多项验收条件需要独立核对","(?:[^。；;]*[。；;]){3}"],
+    [1,"改动范围明确，完成后就地验证","文案|提示文字|样式|拼写|错别字|错字|颜色|间距|排版|注释|标点|改名|重命名|说明文档|\\b(?:typo|copywriting|spacing|readme)\\b"],
+    [2,"修复行为需要独立复验","修复|\\bfix\\b"],
+    [2,"目标涉及业务行为或多步改动","添加功能|新增功能|完整实现|数据同步|增加测试|批量|导出|导入|删除|覆盖|重试|集成|切换|合并|转换|解析|优化算法|限流|调度|架构|拆分|\\b(?:integrate|implement|delete|replace)\\b"]
+]
+
+
+def infer_route(title, check, high=False, count=0):
+    checks = "；".join(line.strip().rstrip("。；;") for line in check.splitlines() if line.strip())
+    text = " ".join((title+" "+checks).lower().split())
+    level, reason = next(((n, why) for n, why, pattern in ROUTE_RULES if re.search(pattern, text, re.ASCII)),
+                         (1, "单一目标，先做局部验证"))
+    if level == 0:
+        return level, reason
+    if count >= 2 and level < 3:
+        return 3, "需要汇合多项前置交付"
+    if level < 2 and len([s for s in check.splitlines() if s.strip()]) >= 3:
+        return 2, "多项验收条件需要独立核对"
+    if (count or high) and level < 2:
+        return 2, "高影响任务需要独立监督" if high else "依赖前置交付，需要独立复核"
+    return level, reason
+
+
 SERVER_ID = "agent-ensemble"
 TOOL_PREFIX = SERVER_ID.replace("-", "_") + "_"
 
@@ -75,9 +105,9 @@ ACTOR = dict(agent=string(24, "Codex、DSH 或其他客户端名"),
 TOOLS = [
     tool("list", "每次列 20 个任务，after 为上一页末尾 ID。传 id 查详情和最近 8 条交接，after 改为交接序号。", [],
          id=integer(), after=integer(0)),
-    tool("create", "由统筹创建任务。"+LEVEL_HELP+"。高影响单独设 high，各档均需监督。",
+    tool("create", "由统筹创建任务。根据任务、验收条件和依赖自动安排协作，返回 level_name 与依据。高影响单独设 high。",
          ["title", "check", "agent", "ref"], **ACTOR,
-         title=string(56), check=string(700, "范围、成功条件、禁区"), level=integer(0, maximum=3),
+         title=string(56), check=string(700, "范围、成功条件、禁区"),
          high=dict(type="boolean"), parent=integer(description="实施中父任务 ID，子任务独立验收"),
          depends_on=dict(type="array", items=integer(), minItems=1, maxItems=12, uniqueItems=True,
                          description="同一父任务下已有的前置任务 ID，全部按版本验收后才可领取")),
@@ -102,6 +132,9 @@ def require(ok, message):
 def validate(name, args):
     spec = next((t["inputSchema"] for t in TOOLS if t["name"] == name), None)
     require(spec and isinstance(args, dict), "未知工具或无效参数")
+    # 兼容已经保存的旧版调用。新客户端不再收到手选协作方式的字段。
+    if name == TOOL_PREFIX+"create" and "level" in args:
+        spec = dict(spec, properties=dict(spec["properties"], level=integer(0, maximum=3)))
     require(not (args.keys() - spec["properties"].keys()), "有不支持的参数")
     for key in spec["required"]:
         require(key in args, "缺少 " + key)
@@ -330,11 +363,13 @@ def change(t, a, db, recover=False, *, contributor=False, independent=False):
 
 def control_rev(t):
     """只有普通留言不影响正在进行的操作。领取、登记实施会话和变更交付均使旧操作失效。"""
-    return next(e["seq"] for e in reversed(t["events"]) if e["action"] != "note" or e.get("contributor"))
+    return next(e["seq"] for e in reversed(t["events"]) if e["action"] != "note" or e.get("contributor") or e.get("planned_level"))
 
 
 def summary(t, db=None, *, detail=False):
     out = {k: t[k] for k in ("id", "title", "parent", "state", "level", "high", "returns", "scope", "owner")}
+    if t.get("route_reason"):
+        out["route_reason"] = t["route_reason"]
     if detail and t["returns"]:
         out["rejected_artifacts"] = list(rejected_artifacts(t))
     if t.get("team") and t["state"] == "active":
@@ -403,7 +438,7 @@ class Board:
             return dict(id=task_id, count=len(family), archived=not restore)
 
     def invoke(self, name, args, *, recover=False, contributor=False, independent=False, follow_notes=False,
-               review_detail=None, team=None, cross=None):
+               review_detail=None, team=None, cross=None, planned_level=None):
         a = validate(name, args)
         action = name.removeprefix(TOOL_PREFIX)
         require(not recover or a.get("action") == "release", "恢复操作只接受 release")
@@ -449,12 +484,15 @@ class Board:
                             require(source_delivery(source), f"前置任务 #{ident} 缺少一致的交付版本，请选用有版本的任务")
                         else:
                             mark_version_required(db, source)
+                level, reason = infer_route(a["title"], a["check"], high, len(ids))
                 task_id = db.execute("INSERT INTO tasks DEFAULT VALUES").lastrowid
                 t = dict(id=task_id, parent=a.get("parent"), root=parent["root"] if "parent" in a else task_id,
                          upstream=len(parent["events"]) if "parent" in a else 0, depends_on=ids,
                          lead=lead, title=a["title"], check=a["check"],
-                         level=a.get("level", 1), high=high, state="hold" if high else "ready", returns=0,
+                         level=a.get("level", level), high=high, state="hold" if high else "ready", returns=0,
                          owner=None, scope=None, authors=[], reviewers=[], supervisors=[], events=[])
+                if "level" not in a or a["level"] == level:
+                    t["route_reason"] = reason
                 event(t, a, "create")
             else:
                 t = read(db, a["id"])
@@ -466,6 +504,11 @@ class Board:
                     if control_rev(t) <= a["rev"] <= len(t["events"]):
                         a["rev"] = len(t["events"])
                 change(t, a, db, recover, contributor=contributor, independent=independent)
+                if planned_level is not None and planned_level > t["level"]:
+                    require(follow_notes and t["state"] == "active" and a["action"] == "note"
+                            and 0 < t["level"] < planned_level <= 3, "不能更改只读范围或撤销复核")
+                    t.update(level=planned_level, route_reason="规划发现多步依赖或额外复核要求")
+                    t["events"][-1]["planned_level"] = planned_level
                 if cross is not None:
                     require(follow_notes and contributor and a.get("role") == "互测", "互测证据限内部只读核验")
                     digest, verdict = cross
