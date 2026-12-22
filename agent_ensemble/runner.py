@@ -534,6 +534,8 @@ class Run:
             require(not t["children"], "已有子任务，请先在原流程完成交接")
             require(not a.write or t["level"] > 0, "只读调研不允许写入")
             goal, criteria = t.get("prompt", t["title"]), t["check"]
+            if getattr(a, "quick", False) and t.get("deliverable"):
+                goal += "\n预期交付："+t["deliverable"]+"。结合项目判断必要步骤，按原始需求给出可核实的结果，注明未验证项。"
             if t["returns"]:
                 handoff = "\n最近交接："+short(t["events"][-1]["note"], 300)
             if t.get("inputs"):
@@ -1037,7 +1039,7 @@ def project_lock(project, key, write):
 
 
 def run_prompt(project, board, ident, key, agent, calls, write, stop):
-    """网页只选择内置执行模式，不接受命令、程序路径或其他运行参数。"""
+    """只运行服务端确定的内置流程，不接受网页提供的命令或程序路径。"""
     parser = argparse.ArgumentParser()
     options(parser)
     argv = [str(ident), "--agent", agent, "--root-key", key, "--max-calls", str(calls)]

@@ -11,7 +11,7 @@ LEVELS = ("只读调研", "局部修改", "独立复核", "跨模块协作")
 # 前端以同一顺序预览，最终分工以任务库判定为准。仅使用 Python 与 JS 共有的正则语法。
 ROUTE_RULES = [
     [0,"明确要求只读，不授予写入范围","^(?:请|帮我|先|\\s)*只读|仅限只读|只读(?:调研|排查|检查|模式下|分析|查看)|仅(?:需)?(?:调研|研究|分析|排查|查看|审查|评估)|不(?:要|允许|用|需|得)?(?:修改|改动|改写|改|写入|动)(?:任何|项目|源码|代码|文件|仓库)|read[- ]only|do not (?:edit|change|modify)"],
-    [0,"目标是查明原因或整理依据","^(?:请|帮我|先|麻烦|\\s)*(?:调研|研究|解释|查阅|比较|对比|分析|排查|查看|查找|归纳|梳理|总结|查询|定位|阅读|评估|为什么|如何|investigate|research|explain|compare|summarize|analy[sz]e|find out)(?!.*(?:并修|并改|并实|并更|并重|并新|并优|并提|后修|后改|后实|并在|然后|[，,、 ](?:修复|实现|修改|新增|更新|重构)|\\band (?:fix|implement|update|change)\\b))"],
+    [0,"目标是查明原因或整理依据","^(?:请|帮我|先|麻烦|\\s)*(?:调研|研究|解释|查阅|比较|对比|分析|排查|查看|查找|归纳|梳理|总结|查询|定位|阅读|评估|为什么|如何|investigate|research|explain|compare|summarize|analy[sz]e|find out)(?!.*(?:并修|并改|并实|并更|并重|并新|并优|并提|并在|然后|(?:再|后|请|帮我|并|[。！？；，,、 ])(?:修复|实现|修改|新增|更新|重构|补充|优化|完善|添加|调整|解决)|\\band (?:fix|implement|update|change)\\b))"],
     [3,"存在跨模块交接，需要拆分与集成验证","跨(?:多个|多)?(?:模块|端|项目|服务|平台|系统|组件|仓库)|多(?:个)?(?:模块|服务|系统|仓库)|前后端|全栈|端到端|联调|全链路|并行开发|微服务|全局重构|分布式|cross[- ](?:module|service)|full[- ]stack|end[- ]to[- ]end"],
     [3,"界面和服务需要共同验证","^(?=.*(?:前端|客户端|页面|界面|frontend|front-end|web ?ui|\\bui\\b))(?=.*(?:后端|服务端|数据库|服务层|接口|backend|back-end|\\bapi\\b))"],
     [3,"涉及多个独立组件或数据层","^(?=.*(?:服务端|后端|接口|\\bapi\\b|backend))(?=.*(?:数据库|存储层|数据层|表结构|database|schema))|^(?=.*日志流)(?=.*时间线)"],
@@ -41,9 +41,60 @@ def infer_route(title, check, high=False, count=0):
 
 def prompt_risk(text):
     """确定会影响外部系统或不可逆的请求先交监督，规划阶段仍可追加拦截。"""
-    return bool(re.search(r"(?:删除|清空|销毁|重置|覆盖|迁移).{0,10}(?:生产|线上|数据库|全部数据)|"
-                          r"(?:部署|发布|推送)(?:到|至)?(?:生产|线上|远程)|强制推送|"
-                          r"\b(?:drop (?:database|table)|push --force|deploy to production)\b", text, re.I))
+    return bool(re.search(r"(?:删除|清空|销毁|重置|覆盖|迁移).{0,10}(?:生产|线上|正式环境|数据库|全部数据)|"
+                          r"(?:生产|线上|正式环境).{0,8}(?:删库|清空|删除|部署|发布|迁移)|高影响|先.{0,4}独立监督|"
+                          r"(?:部署|发布|推送)\s*(?:到|至)?\s*(?:生产|线上|正式环境|远程|github)|强制推送|"
+                          r"\b(?:drop (?:database|table)|git push|push (?:--force|to github)|deploy to prod(?:uction)?)\b",
+                          text, re.I))
+
+
+def prompt_plan(text, agent, high=False):
+    """本机确定本轮的权限上限和预期产物。具体步骤与证据由执行会话结合项目细化。"""
+    text = " ".join(text.lower().split())
+    if high or prompt_risk(text):
+        return "hold", "等待独立监督核对范围、停止条件和恢复方案"
+    if not agent or re.search(r"^(?:请|帮我|麻烦|\s)*(?:只|仅|先)(?:需|要)?(?:登记|记录|记下|保存任务)|"
+                              r"(?:只|仅)(?:登记|记录)(?:任务|需求|待办)|"
+                              r"(?:别|不要|暂不|先不|无需|不必|禁止)(?:直接|马上|实际|现在)?(?:执行|启动|(?:调用|运行)\s*(?:模型|agent))|"
+                              r"(?:等|待)我(?:确认|同意|批准)|\b(?:save only|(?:do not|don't) (?:run|execute|start))\b", text):
+        return "save", "需求记录和验收条件，留待接手"
+
+    # 限制针对整个请求生效。验收示例中的动作不能单独触发改动。
+    limited = re.search(r"(?:仅|只)(?:需|要|做|进行)?(?:分析|查看|检查|排查|给|提供|输出|说明|建议|读)|"
+                        r"(?:不要|不用|不必|无需|禁止|不得|暂不|别|不)(?:直接|实际|动手|再|做出?|进行)?(?:任何)?"
+                        r"(?:修改|更改|改|动|写|编辑|实施|实现|生成补丁)|"
+                        r"\b(?:don['’]t|do not|never) (?:\w+ )?(?:edit|change|modify|write|implement)|"
+                        r"\b(?:no (?:code )?(?:changes|edits|modifications)|analysis only|without (?:changing|editing|modifying))\b", text)
+    goal = re.split(r"(?:验收(?:标准|条件|要求)?|预期结果|acceptance criteria)\s*[：:]", text, 1)[0]
+    # 区分「如何修复」「给出修复方案」与「定位后修复」「更新 README」。
+    change = re.search(
+        r"(?:^|[，,。；;！？!?、：:\s]|并且?|再|后|同时|顺便|直接|请|帮我|需要|希望|麻烦|一起|想办法|给[^，。；]{1,24}(?=添加|增加|新增))"
+        r"(?:修复|修正|改正|解决|修改|更新|补充|补齐|补全|新增|添加|增加|实现|开发|创建|新建|编写|"
+        r"写一?个|写一份|补写|补上|完善|优化|重构|重写|调整|适配|替换|移除|删除|清理|重命名|生成补丁|"
+        r"fix\b|implement\b|add\b|update\b|edit\b|change\b|refactor\b|remove\b|rename\b|write\b|create\b|replace\b)"
+        r"(?!方案|建议|思路|步骤|方法|指南|计划)|改为|改成|换成|改掉|改一下", goal)
+    question = re.search(r"(?:如何|怎么|是否|怎样|能否|为什么|想知道|\bhow (?:to|can|do|should)|"
+                         r"\b(?:explain|review|why|should i|what if)\b)[^，,。；;！？!?]*$",
+                         goal[:change.start()]) if change else False
+    query_only = re.search(r"(?:哪些|什么|多少|哪里|了吗|了没有|对不对|吗|any suggestions)[^，。；,!?？]*[?？]?\s*$|"
+                           r"(?:写|生成|给出|输出).{0,12}(?:分析报告|审查报告|评审报告|建议书|方案)[。！. ]*$", goal)
+    if change and not (limited or question or query_only) and infer_route(text, "")[0] != 0:
+        if agent != "codex":
+            return "read", "修改建议、涉及文件和验证步骤（DSH 仅支持只读）"
+        if re.search(r"readme|文档|说明书|操作指引|documentation", goal):
+            return "patch", "候选补丁、文档更新和核对结果"
+        if re.search(r"单测|用例|测试|\btests?\b", goal):
+            return "patch", "候选补丁、测试用例和验证结果"
+        return "patch", "候选补丁、改动说明和验证结果"
+    if re.search(r"排查|复现|定位|原因|为什么|故障|诊断|debug|diagnos|root cause", goal):
+        return "read", "原因分析、定位依据和复现步骤"
+    if re.search(r"评审|审查|审计|review|audit", goal):
+        return "read", "按影响排序的问题、位置和修复建议"
+    if re.search(r"对比|比较|选型|compare", goal):
+        return "read", "方案对比、取舍依据和建议"
+    if re.search(r"怎么|如何|方案|建议|设计|思路|how to", goal):
+        return "read", "实施建议、涉及范围和验证步骤"
+    return "read", "分析结论、可核实的依据和待确认项"
 
 
 def prompt_fields(text, level):
@@ -412,6 +463,8 @@ def summary(t, db=None, *, detail=False):
         out["rejected_artifacts"] = list(rejected_artifacts(t))
     if detail and "prompt" in t:
         out["prompt"] = t["prompt"]
+        if "deliverable" in t:
+            out["deliverable"] = t["deliverable"]
     if t.get("team") and t["state"] == "active":
         out["team"] = t["team"]
     if t.get("independent"):
@@ -478,7 +531,7 @@ class Board:
             return dict(id=task_id, count=len(family), archived=not restore)
 
     def invoke(self, name, args, *, recover=False, contributor=False, independent=False, follow_notes=False,
-               review_detail=None, team=None, cross=None, planned_level=None, inference=None):
+               review_detail=None, team=None, cross=None, planned_level=None, inference=None, launch=None):
         a = validate(name, args)
         action = name.removeprefix(TOOL_PREFIX)
         require(not recover or a.get("action") == "release", "恢复操作只接受 release")
@@ -527,6 +580,9 @@ class Board:
                 if "prompt" in a:
                     high |= prompt_risk(a["prompt"])
                     level, reason = infer_route(a["prompt"], "", high, len(ids))
+                    # 只读建议不应显示为「局部修改」。保留跨模块和有风险任务的复核要求。
+                    if launch and launch[0] == "read" and level == 1:
+                        level, reason = 0, "本次只提供分析或建议，不生成补丁"
                     a["title"], a["check"] = prompt_fields(a["prompt"], level)
                 else:
                     level, reason = infer_route(a["title"], a["check"], high, len(ids))
@@ -538,6 +594,8 @@ class Board:
                          owner=None, scope=None, authors=[], reviewers=[], supervisors=[], events=[])
                 if "prompt" in a:
                     t["prompt"] = a["prompt"]
+                    if launch:
+                        t["deliverable"] = launch[1]
                 if "level" not in a or a["level"] == level:
                     t["route_reason"] = reason
                 event(t, a, "create")

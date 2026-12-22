@@ -170,7 +170,7 @@ main.fresh article{display:flex;flex:1;background:transparent}
 .intro{margin:auto;width:min(100%,700px);padding:20px 0}
 .intro h1{font-size:clamp(24px,3vw,32px);letter-spacing:-.02em;margin:8px 0}
 .intro>p{font-size:15px;line-height:1.75}
-.intro .primary,.intro .btn{height:39px;padding:0 17px}
+.intro .primary{height:39px;padding:0 17px}
 .quickTask{margin:18px 0 30px}
 .composer{padding:14px;border:1px solid #dcd8e8;background:white;border-radius:16px;box-shadow:0 6px 24px #35234408}
 .composer:focus-within{border-color:#a995d1;box-shadow:0 0 0 3px #a085d417,0 8px 20px #35234407}
@@ -180,14 +180,12 @@ main.fresh article{display:flex;flex:1;background:transparent}
 .composer select:focus-visible{border-color:#a995d1}
 .composer .primary{margin-left:auto}
 .composer .primary:disabled{opacity:.56}
-.promptMeta{margin:9px 4px 0;display:flex;gap:6px 15px;align-items:flex-start;flex-wrap:wrap}
-.promptMeta p{font-size:12px;flex:1 1 220px}
-.promptMeta .link{font-size:12px;margin-left:auto}
+p.promptHint{margin:9px 4px 0;font-size:12px}
 .promptError:not(:empty){margin:9px 4px 0;overflow-wrap:anywhere;font-size:13px}
 .originalPrompt{margin:10px 0 14px;color:var(--sub);font-size:13px}
 .originalPrompt summary{color:var(--accent);cursor:pointer;width:fit-content}
 .originalPrompt[open] p{margin-top:7px;padding:10px 14px;border-left:2px solid var(--lav);max-height:34vh;overflow:auto}
-.originalPrompt+h3{margin:0 0 4px;font-size:13px}
+.details>h3{margin:10px 0 4px;font-size:13px}
 dialog:has(.composer){width:min(600px,94vw)}
 dialog .composer{margin-top:15px}
 @media(min-width:560px){.composer .primary:not(:disabled):after{content:attr(data-hotkey);font:12px system-ui;color:#e5def4;margin-left:5px}}
@@ -198,15 +196,6 @@ dialog .composer{margin-top:15px}
  .composer textarea{font-size:16px}
  dialog:has(.composer){padding:16px}
 }
-.case{background:var(--paper);border:1px solid var(--line);border-radius:18px;box-shadow:0 6px 32px #30294006;padding:24px}
-.case .tag{color:var(--accent);font-size:12px}
-.case h2{margin:12px 0 18px;font-size:18px}
-.switches{display:flex;gap:12px}
-.switches button{flex:1;border:1px solid var(--line);padding:12px;border-radius:11px;justify-content:flex-start;gap:10px;font-weight:560}
-.switches button[aria-pressed=true]{border-color:#b2a1d1;color:var(--accent);background:#f7f5fc}
-.switches .avatar{width:32px;height:32px}
-#walkthrough{padding:16px 2px 0;line-height:1.8;min-height:67px}
-#walkthrough strong{display:block;color:var(--ink);margin-bottom:3px;font-weight:560}
 .intro .small{display:flex;align-items:center;gap:7px;color:var(--sub)}
 #content:has(.intro){display:flex;flex-direction:column}
 .search input{padding-right:45px}
@@ -234,10 +223,8 @@ kbd{position:absolute;right:10px;top:8px;font:11px/19px system-ui,sans-serif;col
 .mainHint{font-size:12px;color:var(--sub);line-height:1.6;max-width:33ch}
 .mainHint strong{display:block;font-weight:550;color:var(--ink)}
 @media(max-width:650px){
- .intro{padding:8px 0}.intro>p{font-size:14px}.case{padding:16px}.switches{gap:6px}
- .switches button{flex-direction:column;gap:5px;font-size:12px;padding:9px 3px}
- .switches .avatar{width:28px;height:28px}.quickTask{margin:15px 0 22px}
- .intro .primary,.intro .btn{font-size:13px;padding:0 12px}
+ .intro{padding:8px 0}.intro>p{font-size:14px}.quickTask{margin:15px 0 22px}
+ .intro .primary{font-size:13px;padding:0 12px}
 }
 @media(pointer:coarse){kbd{display:none}.search input{padding-right:12px}}
 @media(max-width:1100px){.mainHint{display:none}.tabs{justify-content:space-between;gap:5px}}

@@ -152,6 +152,22 @@ class ServiceTest(unittest.TestCase):
         self.request("/api/prompt",dict(base,requestId="b"*32,agent="codex"),status=400)
         self.assertEqual(len(self.cli("list")["tasks"]),2)
 
+    def test_auto_prompt_registers_without_launch_or_preflight(self):
+        # 这个目录没有 Git 基线，登记和等待监督均不应尝试调用客户端。
+        for i,(prompt,mode,state) in enumerate([
+            ("仅登记，修改 sample 文案", "save", "ready"),
+            ("修复重连问题，先别执行，等我确认", "save", "ready"),
+            ("部署到生产环境", "hold", "hold"),
+        ],1):
+            payload = dict(requestId=str(i)*32,rootKey=self.first["root_key"],ref="lead",
+                           agent="codex",mode="auto",prompt=prompt)
+            result = json.load(self.request("/api/prompt",payload))
+            self.assertEqual((result["mode"],result["state"],result["started"]),(mode,state,False))
+            task = json.load(self.request("/api/tasks/"+str(result["id"])))
+            self.assertEqual([e["action"] for e in task["events"]],["create"])
+            self.assertTrue(result["deliverable"].strip())
+            self.assertEqual(task["deliverable"],result["deliverable"])
+
     def prompt_project(self):
         project = self.root/"app"
         project.mkdir()
@@ -179,6 +195,8 @@ def emit(kind,**data):
     print(json.dumps(dict(type=kind,**data)))
 if sys.argv[1]=="headless":
     assert os.environ["DEEPSEEK_API_KEY"]=="private-fixture-value"
+    if "修改 sample 文案" in prompt:
+        assert "建议" in prompt and "只读" in prompt
     emit("session",sessionId=ref)
     emit("final",sessionId=ref,reason={"kind":"completed"},text="DSH 读到 "+path.read_text())
 else:
@@ -210,10 +228,28 @@ else:
         return project, value, git
 
     def test_prompt_runs_selected_client_and_isolated_patch(self):
+        self.check_prompt_runs([
+            ("codex","read","只读分析 sample"+"文字"*450,"read"),
+            ("dsh","read","只读分析 sample"+"文字"*450,"read"),
+            ("codex",None,"修改 sample 文案为 fixed","read"),
+            ("codex","patch","修改 sample 文案为 fixed","patch"),
+        ])
+
+    def test_auto_prompt_runs_selected_client_and_isolated_patch(self):
+        self.check_prompt_runs([
+            ("codex","auto","修改 sample 文案为 fixed","patch"),
+            ("codex","auto","如何修复 sample 中的错别字？","read"),
+            ("codex","auto","只分析 sample 并给出修复思路，不要改动文件","read"),
+            ("dsh","auto","修改 sample 文案为 fixed","read"),
+        ])
+
+    def check_prompt_runs(self, cases):
         project, value, git = self.prompt_project()
-        for i,(agent,mode) in enumerate([("codex","read"),("dsh","read"),("codex","patch")],1):
-            prompt=("只读分析 sample"+"文字"*450 if mode=="read" else "修改 sample 文案为 fixed")+"，尾部标记"
-            payload=dict(agent=agent,prompt=prompt,ref="lead",mode=mode,rootKey=value["root_key"],requestId=str(i)*32)
+        for i,(agent,mode,prompt,expected) in enumerate(cases,1):
+            prompt += "，尾部标记"
+            payload=dict(agent=agent,prompt=prompt,ref="lead",rootKey=value["root_key"],requestId=str(i)*32)
+            if mode:
+                payload["mode"] = mode
             result=json.load(self.request("/api/prompt",payload))
             self.assertTrue(result["started"])
             self.assertEqual(json.load(self.request("/api/prompt",payload)),result)
@@ -225,10 +261,19 @@ else:
                 time.sleep(.015)
             self.assertEqual(task["state"],"accept",task["events"][-1])
             self.assertEqual(task["prompt"],prompt)
+            if mode=="auto":
+                self.assertEqual(result["mode"],expected,prompt)
+                if expected == "read":
+                    self.assertEqual(task["level"],0,prompt)
+                self.assertTrue(result["deliverable"].strip())
+                self.assertEqual(task["deliverable"],result["deliverable"])
+                if agent=="dsh":
+                    self.assertIn("建议",task["deliverable"])
             actions=[e["action"] for e in task["events"]]
             self.assertEqual(actions.count("claim"),1)
-            self.assertEqual(actions.count("approve"),int(mode=="patch"))
-            self.assertTrue(any(e["agent"].lower()==agent for e in task["events"]))
+            self.assertEqual(actions.count("approve"),int(expected=="patch"))
+            clients = {e["agent"].lower() for e in task["events"]} & {"codex","dsh"}
+            self.assertEqual(clients,{agent})
             self.assertEqual(git("status","--porcelain"),b"")
         self.assertEqual((project/"sample").read_text(),"old\n")
 
@@ -264,11 +309,13 @@ else:
         statefile, = (self.root/"state").glob("*.service.json")
         state = json.loads(statefile.read_bytes())
         state.pop("prompt")
-        statefile.write_text(json.dumps(state))
-        with self.assertRaises(subprocess.CalledProcessError) as failure:
-            self.cli("start")
-        self.assertIn("旧客户端",failure.exception.stderr.decode())
-        self.assertTrue(self.cli("status")["running"])
+        for legacy in ({}, {"prompt": True}):
+            state.update(legacy)
+            statefile.write_text(json.dumps(state))
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                self.cli("start")
+            self.assertIn("旧客户端",failure.exception.stderr.decode())
+            self.assertTrue(self.cli("status")["running"])
 
     def test_lifecycle(self):
         self.assertFalse(self.cli("start")["started"])

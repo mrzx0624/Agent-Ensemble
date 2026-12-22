@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cli import database_path
-from workflow import Board, ROUTE_RULES, TOOLS
+from workflow import Board, ROUTE_RULES, TOOLS, prompt_plan
 
 
 class WorkflowTest(unittest.TestCase):
@@ -61,6 +61,35 @@ class WorkflowTest(unittest.TestCase):
         for invalid in ("  ", "a"*4001, "a\u0000b", None):
             with self.assertRaises(ValueError):
                 create(invalid)
+
+    def test_prompt_plan_preserves_limits_and_mixed_intent(self):
+        examples = {
+            "read": ["怎么修复登录超时？", "如何修改 README？", "请给出重构方案",
+                     "How can I fix this bug?", "Tell me how to change the API",
+                     "优化建议有哪些？", "检查现状。验收标准：修复方式有依据",
+                     "分析后提出建议，不写代码", "修复建议出来前不要改文件", "重连后偶尔乱序",
+                     "Review the fix, do not edit files", "请写一份代码审查报告", "修复了没有？",
+                     "需要优化哪些地方？", "排查日志中‘仅记录’标记的原因", "我想知道如何把标题改为 X",
+                     "只做分析，给出建议：修复登录超时，不进行任何改动", "fix typo, no edits",
+                     "update README without changing files", "修复登录超时，不改动其他文件"],
+            "patch": ["请修复重连日志并补充测试", "先分析再修复登录超时", "排查原因，并更新 README",
+                      "为什么会重复？请优化，更新操作指引", "帮我把按钮改成蓝色",
+                      "给登录页添加暗色模式", "Fix typo in README", "Implement an export button",
+                      "修复重连问题。验收标准：仅记录不同编号的内容"],
+            "save": ["仅登记，修复重连日志", "记录这个需求，暂不执行", "修复登录超时，先别执行，等我确认",
+                     "更新 README，暂时不要运行模型"],
+            "hold": ["部署到生产环境", "高影响，修改授权逻辑", "git push origin main", "修复登录重试，部署到正式环境"],
+        }
+        for expected, prompts in examples.items():
+            for text in prompts:
+                with self.subTest(text=text):
+                    self.assertEqual(prompt_plan(text, "codex")[0], expected)
+        self.assertIn("复现", prompt_plan("排查故障原因", "codex")[1])
+        self.assertIn("文档", prompt_plan("请优化，更新 README 中的操作指引", "codex")[1])
+        self.assertIn("DSH", prompt_plan("修改说明文档", "dsh")[1])
+        self.assertEqual(prompt_plan("修改标题", "codex", high=True)[0], "hold")
+        self.assertEqual(prompt_plan("仅登记，删除生产数据", "codex")[0], "hold")
+        self.assertEqual(prompt_plan("修改标题", "")[0], "save")
 
     def test_simple_and_branch(self):
         self.create(level=0)

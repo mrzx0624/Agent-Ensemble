@@ -34,7 +34,7 @@ const agentOptions=`<option value="">请选择 Agent</option><option value="code
 const checks=['review','audit','accept','hold','stopping'];
 const modal=$('modal');
 let tasks=[],current=null,selected=null,project='',filter='all',loaded=false,requestSeq=0,toastTimer;
-let entryPath='',storeDir='',instance='',rootKey='',preferences={calls:''},visibleTasks=40,visibleEvents=30,exampleStep=0;
+let entryPath='',storeDir='',instance='',rootKey='',preferences={calls:''},visibleTasks=40,visibleEvents=30;
 const link=new URLSearchParams(location.hash.slice(1));
 const nativeAgent=value=>['codex','dsh'].includes(value)?value:'';
 let token=link.get('token'),signer='local',tabAgent='',draft=null,pendingPrompt=null,launchNotice=null;
@@ -114,30 +114,15 @@ function index(){
   if(focused.task)list.querySelector('[data-task="'+focused.task+'"]')?.focus({preventScroll:true});
   if(focused.key)$('tabs').querySelector('[data-key="'+focused.key+'"]')?.focus({preventScroll:true});
 }
-const tour=[
-  ['云舟 · 统筹','先约定什么算修好','重连时先收到 #41、#42，再收到 #42、#43。每个编号只显示一次。'],
-  ['行简 · 开发','把样例和改动一起交给评审','按事件编号去重，重放两次均显示 #41、#42、#43。已交付版本 v2。'],
-  ['明澈 · 评审','换一个例子，独立复验同一版','让 #42 和 #43 的内容相同。复验 v2，两个编号都保留下来，再交回云舟验收。']
-];
-function walk(i){
-  exampleStep=i;
-  document.querySelectorAll('[data-do="walk"]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.index)===i)));
-  $('walkthrough').innerHTML='<strong>'+tour[i][1]+'</strong>'+tour[i][2];
-}
 function welcome(){
   $('actions').hidden=true;
-  if($('walkthrough'))return;
+  if($('content').querySelector('.quickTask'))return;
   $('content').innerHTML=`<div class="intro">
     <div class="small">${icon('folder')}<span class="clip">${esc($('projectName').textContent)}</span></div>
-    <h1>想完成什么？</h1><p>直接描述需求，系统会整理任务名称和验收条件。</p>
+    <h1>想完成什么？</h1><p>写下需求，系统会自动规划任务、确定交付内容和验收条件。</p>
     <form class="quickTask">${promptFields()}</form>
-    <section class="case"><div class="between"><span class="tag">交接示例 · 只读预览</span>${button('template','用作模板','link','copy')}</div>
-    <h2>修复重连后的重复日志</h2>
-    <div class="switches" role="group" aria-label="查看各角色的交接示例">${tour.map(([role],i)=>button('walk',roleIcon(role)+role,'','','data-index="'+i+'"')).join('')}</div>
-    <p id="walkthrough" aria-live="polite"></p></section>
   </div>`;
   bindPrompt($('content').querySelector('.quickTask'));
-  walk(exampleStep);
 }
 function progress(t){
   const route=[['ready',t.waiting_for?.length?'等前置':'领取'],['active','执行']];
@@ -446,7 +431,9 @@ function draw(t){
    </div>
    <h1 class="title">${esc(t.title)}</h1>
    ${launchNotice?.id===t.id&&launchNotice.state===t.state?`<p class="warning body">${esc(launchNotice.reason)}</p>`:''}
-   ${t.prompt?`<details class="originalPrompt"><summary>原始需求</summary><p class="body">${esc(t.prompt)}</p></details><h3>验收条件</h3>`:''}
+   ${t.prompt?`<details class="originalPrompt"><summary>原始需求</summary><p class="body">${esc(t.prompt)}</p></details>`:''}
+   ${t.deliverable?`<h3>预期交付</h3><p class="body">${esc(t.deliverable)}</p>`:''}
+   ${t.prompt||t.deliverable?'<h3>验收条件</h3>':''}
    <p class="body">${esc(t.check)}</p>
    ${t.route_reason?`<p class="small">自动分工 · ${esc(t.route_reason)}</p>`:''}
    <div class="facts"><span class="row">${icon('user')}${esc(t.events[0].role)}　${pretty(t.lead)}</span>
@@ -670,8 +657,10 @@ async function diagnose(){
 }
 function help(){
   popup('使用指南',`${loaded?'<p>点项目名称或「项目与接入」检查环境、复制配置命令或调整本页偏好。</p>'+button('setup','项目与接入','link','plug'):'<p>打开本机服务返回的完整私有链接。</p>'}
-    <h3>发起任务</h3><p>写下需求，点「开始执行」或按 ⌘ / Ctrl + Enter。系统自动整理任务名称和验收条件。打开 Codex 或 DSH 工作空间后沿用对应的 Agent。手选目录时首次需选择 Agent。本页只记住当前连接的选择。</p>
-    <p>默认只读分析。Codex 可在隔离副本中生成候选补丁，须经差异检查和独立复核，由你决定是否合入。若只想保存需求，请选「仅登记」。自定义程序和手填验收条件见「高级登记」。</p>
+    <h3>发起任务</h3><p>写下需求，点「开始执行」或按 ⌘ / Ctrl + Enter。系统会自动规划任务，打开详情即可查看预期交付和验收条件。Codex 或 DSH 工作空间会沿用对应的 Agent。手选目录时首次需选择 Agent。</p>
+    <p>排查问题时提供分析结论。明确要求修改时，Codex 可在隔离副本中生成补丁，检查差异并独立复核，由你决定是否合入。DSH 仅支持只读分析。高影响任务需先经独立监督。</p>
+    <p>只想了解原因，可写「只分析，不要修改」。只想保存需求，在开头写「仅登记」，不会调用模型。</p>
+    ${loaded?`<p>需要自定义程序或手填验收条件时，可使用${button('manual','高级登记','link')}。</p>`:''}
     <h3>待办与追溯</h3><p>点铃铛查看异常、复核与验收。点击待办直达对应记录。点「协作脉络」按实际事件查看上下游、时间线和复核证据。已验收的整组任务可以归档，在待办中恢复。</p>
     <h3>快速定位</h3><p>按 ⌘ K 或 Ctrl K 搜索任务。用上下方向键选择，按回车打开。点「待检查」集中查看需要监督、复核或验收的任务。</p>
     <h3>拆分与依赖</h3><p>从执行中的任务点「拆分任务」，勾选需要先验收的同级任务。点击前置任务可查看对应的交付记录。全部前置验收后才能领取。未设置前置的任务可独立推进。</p>
@@ -932,15 +921,10 @@ function promptFields(){
       <select aria-label="执行 Agent" name="agent" autocomplete="off">
         <option value="" disabled>选择 Agent</option><option value="codex">Codex</option><option value="dsh">DSH</option>
       </select>
-      <select aria-label="执行方式" name="mode" autocomplete="off">
-        <option value="read">只读分析</option><option value="patch">候选补丁</option>
-        <option value="save">仅登记</option><option value="hold">高影响 · 待监督</option>
-      </select>
       <button class="primary" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter" disabled>开始执行</button>
     </div>
   </div>
-  <div class="promptMeta"><p class="promptHint" aria-live="polite"></p>
-    ${button('manual','高级登记','link','','title="手写任务名称、验收条件或选择自定义程序"')}</div>
+  <p class="promptHint" aria-live="polite"></p>
   <p class="promptError danger" role="alert"></p>`;
 }
 function promptDialog(){
@@ -949,34 +933,28 @@ function promptDialog(){
   bindPrompt(modal.querySelector('form'));
 }
 function bindPrompt(form){
-  const {prompt,agent,mode}=form.elements, key=rootKey, session=instance;
+  const {prompt,agent}=form.elements, key=rootKey, session=instance;
   const send=form.querySelector('[type=submit]'),error=form.querySelector('.promptError');
-  const hint=form.querySelector('.promptHint'),manual=form.querySelector('[data-do="manual"]');
+  const hint=form.querySelector('.promptHint');
   const shortcut=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl';
   send.setAttribute('data-hotkey',shortcut+' ↵');
   prompt.value=draft?.prompt||'';
   agent.value=draft?.agent??tabAgent;
-  mode.value=draft?.mode||'read';
   function preview(){
     const selected=nativeAgent(agent.value),busy=!!pendingPrompt?.busy;
-    const save=mode.value==='save'||mode.value==='hold';
-    mode.querySelector('[value="patch"]').disabled=selected!=='codex';
-    if(mode.value==='patch'&&selected!=='codex')mode.value='read';
-    agent.disabled=save||busy;
-    mode.disabled=prompt.readOnly=manual.disabled=busy;
-    send.disabled=busy||!prompt.value.trim()||(!save&&!selected);
-    send.textContent=busy?'正在提交…':save?'登记任务':'开始执行';
+    agent.disabled=prompt.readOnly=busy;
+    send.disabled=busy||!prompt.value.trim()||!selected;
+    send.textContent=busy?'正在提交…':'开始执行';
     send.title=shortcut+' + Enter';
-    hint.textContent=mode.value==='hold'?'只登记，须经独立监督后才能开始。':
-      save?'自动整理名称与验收条件，不调用模型。':
-      !selected?'本次连接首次使用，请选择 Agent。':
-      mode.value==='patch'?'仅在副本生成补丁，检查差异并独立复核。不会自动合入，调用可能产生费用。':
-      '只读分析当前目录副本。调用可能产生费用，请勿输入密钥。';
+    const scope=!selected?'请选择执行任务的 Agent。':selected==='dsh'?'DSH 只读分析隔离副本。':
+      '在隔离副本中分析或生成补丁，不会自动合入。';
+    const text=scope+'调用模型可能产生费用，请勿输入密钥。';
+    if(hint.textContent!==text)hint.textContent=text;
   }
   form.oninput=()=>{
     error.textContent='';
     preview();
-    draft={prompt:prompt.value,agent:agent.value,mode:mode.value};
+    draft={prompt:prompt.value,agent:agent.value};
   };
   prompt.onkeydown=e=>{
     if(!e.isComposing&&e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.altKey&&!e.shiftKey){
@@ -990,11 +968,9 @@ function bindPrompt(form){
     if(!loaded||key!==rootKey||session!==instance||!/^[0-9a-f]{24}$/.test(key)){
       error.textContent='目录或连接已变化，请核对项目后重新打开。';return;
     }
-    const save=['save','hold'].includes(mode.value);
-    const data={prompt:prompt.value.trim(),agent:save?'':nativeAgent(agent.value),rootKey:key,ref:signer,
-      mode:mode.value==='patch'?'patch':'read',high:mode.value==='hold'};
-    if(!data.prompt||data.prompt.length>4000||(!save&&!data.agent))return;
-    if(!save&&preferences.calls)data.calls=Number(preferences.calls);
+    const data={prompt:prompt.value.trim(),agent:nativeAgent(agent.value),rootKey:key,ref:signer,mode:'auto'};
+    if(!data.prompt||data.prompt.length>4000||!data.agent)return;
+    if(preferences.calls)data.calls=Number(preferences.calls);
     // 网络中断时无法确认服务是否已收到请求。相同内容沿用原编号，避免重复执行。
     const body=JSON.stringify(data);
     if(pendingPrompt?.body!==body){
@@ -1010,15 +986,15 @@ function bindPrompt(form){
       if(session!==instance)return;
       pendingPrompt.busy=false;
       preview();
-      const suggest=!save&&err.status===400&&!err.message.includes('仅登记');
-      const msg=err.status?err.message+(suggest?' 也可选择「仅登记」保留需求。':''):'尚未确认是否发起成功。请检查连接，保留原内容重试。';
+      const suggest=err.status===400&&!err.message.includes('仅登记');
+      const msg=err.status?err.message+(suggest?' 如需保存需求，可在开头写「仅登记」。':''):'尚未确认是否发起成功。请检查连接，保留原内容重试。';
       error.textContent=msg;
       if(!form.isConnected)toast(msg);
       return;
     }
     if(session!==instance)return;
     pendingPrompt=draft=null;
-    if(data.agent)rememberAgent(data.agent);
+    rememberAgent(data.agent);
     if(modal.contains(form))modal.close();
     launchNotice=result.reason?result:null;
     $('search').value='';filter='all';
@@ -1197,15 +1173,6 @@ document.addEventListener('click',async e=>{
       case 'moreTrace':traceLimit+=30;fillTrace(current);break;
       case 'focusNode':traceSeq=Number(d.seq);traceLimit=30;fillTrace(current);break;
       case 'filter':filter=d.key;visibleTasks=40;index();break;
-      case 'walk':walk(Number(d.index));break;
-      case 'template':{
-        const form=$('content').querySelector('.quickTask'),field=form.elements.prompt;
-        if(!field.value.trim()){
-          field.value='修复重连后的重复日志。重放 #42、#43 后应依次显示 #41、#42、#43，每个编号只出现一次。编号不同、内容相同的日志都应保留。';
-          form.oninput();
-        }else toast('已保留正在填写的需求，清空后可使用模板。');
-        field.focus();break;
-      }
       case 'moreTasks':visibleTasks=Number(d.limit)+40;index();$('taskList').querySelectorAll('.task')[Number(d.limit)]?.focus();break;
       case 'moreEvents':{
         const first=visibleEvents;

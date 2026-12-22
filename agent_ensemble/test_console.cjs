@@ -289,9 +289,9 @@ assert.match(unsafe,/&lt;prev&gt;.*&lt;m&gt; · &lt;e&gt;/);
 assert.match(unsafe,/&lt;r&gt;.*&lt;a&gt; · &lt;f&gt;/);
 run("current.state='ready';delete current.team;draw(current)");
 assert.doesNotMatch(node('content').innerHTML,/当前分工/);
-run("current.prompt='需求<raw>';draw(current)");
-assert.match(node('content').innerHTML,/原始需求[\s\S]*需求&lt;raw&gt;[\s\S]*验收条件/);
-assert.doesNotMatch(node('content').innerHTML,/<raw>/);
+run("current.prompt='需求<raw>';current.deliverable='结论<goal>';draw(current)");
+assert.match(node('content').innerHTML,/原始需求[\s\S]*需求&lt;raw&gt;[\s\S]*预期交付[\s\S]*结论&lt;goal&gt;[\s\S]*验收条件/);
+assert.doesNotMatch(node('content').innerHTML,/<raw>|<goal>/);
 elements.resume.checked=false;
 run("tabAgent='codex';runDialog()");
 assert.equal(elements.agent.value,'codex');
@@ -332,25 +332,41 @@ async function submitFields(){
   assert.match(node('error').textContent,/12/);
 }
 async function quickTasks(){
-  const prompt={},agent={},mode={querySelector:()=>option},option={},error={},notice={};
-  const controls={'[type=submit]':{setAttribute:noop},'.promptHint':{},'.promptError':error,'[data-do="manual"]':{}};
+  const prompt={},agent={},error={},notice={};
+  const controls={'[type=submit]':{setAttribute:noop},'.promptHint':{},'.promptError':error};
   const send=controls['[type=submit]'],requests=[];
   let respond,selected,hotkeys=0;
-  const quick={elements:{prompt,agent,mode},isConnected:true,requestSubmit:()=>hotkeys++,
+  const quick={elements:{prompt,agent},isConnected:true,requestSubmit:()=>hotkeys++,
     querySelector:q=>controls[q]||{focus:noop}};
   node('modal').querySelector=()=>quick;
+  const home=node('content');
+  home.querySelector=q=>q==='.quickTask'&&home.innerHTML.includes('class="quickTask"')?quick:null;
   context.crypto=require('node:crypto').webcrypto;
   context.apiCall=async(name,payload)=>{
     assert.equal(name,'prompt');requests.push(payload);
     if(respond)return respond();
-    return {id:23,state:'ready',started:!!payload.agent};
+    return {id:23,state:'ready',started:true,mode:'read',deliverable:'原因和建议'};
   };
   context.select=id=>selected=id;
   context.notify=message=>notice.last=message;
   run(`api=apiCall;sync=select;toast=notify;loaded=true;rootKey='a'.repeat(24);
-       enterProject('manual');preferences.calls='6';promptDialog()`);
-  assert.match(node('modal').innerHTML,/name="prompt"/);
-  assert.doesNotMatch(node('modal').innerHTML,/name="title"|name="check"|name="verify"/);
+       enterProject('workspace');rememberAgent('codex');preferences.calls='6';welcome()`);
+  function checkPrompt(markup){
+    assert.match(markup,/name="prompt"/);
+    assert.match(markup,/name="agent"/);
+    assert.doesNotMatch(markup,/name="(?:title|check|verify|mode|high)"|高级登记|交接示例|用作模板|walkthrough/);
+  }
+  checkPrompt(home.innerHTML);
+  assert.equal(agent.value,'codex');
+  assert.match(controls['.promptHint'].textContent,/隔离副本.*费用/);
+  prompt.value='修复重复日志';quick.oninput();
+  assert.equal(send.disabled,false);
+  run('welcome()');
+  assert.equal(prompt.value,'修复重复日志');
+  run("help()");
+  assert.match(node('modal').innerHTML,/仅登记[\s\S]*data-do="manual"/);
+  run("enterProject('manual');promptDialog()");
+  checkPrompt(node('modal').innerHTML);
   const submit=()=>quick.onsubmit({preventDefault:noop});
   prompt.value='  排查重连\n保留原始记录  ';quick.oninput();
   assert.equal(send.disabled,true);
@@ -361,16 +377,15 @@ async function quickTasks(){
   for(const keys of [{metaKey:true},{ctrlKey:true},{ctrlKey:true,isComposing:true},{}])
     prompt.onkeydown({key:'Enter',preventDefault:noop,...keys});
   assert.equal(hotkeys,2);
-  mode.value='patch';quick.oninput();
   respond=()=>{throw Object.assign(Error('后台缺少密钥'),{status:400})};
   await submit();
   assert.match(error.textContent,/后台缺少密钥.*仅登记/);
   assert.equal(requests[0].prompt,prompt.value.trim());
   assert.match(requests[0].requestId,/^[a-f0-9]{32}$/);
-  assert.equal(requests[0].mode,'patch');
+  assert.equal(requests[0].mode,'auto');
   assert.equal(requests[0].calls,6);
   assert.equal(requests[0].rootKey,'a'.repeat(24));
-  assert.equal('check' in requests[0]||'title' in requests[0]||'verify' in requests[0],false);
+  assert.equal('check' in requests[0]||'title' in requests[0]||'verify' in requests[0]||'high' in requests[0],false);
   respond=null;
   await Promise.all([submit(),submit()]);
   assert.equal(requests.length,2);
@@ -378,31 +393,31 @@ async function quickTasks(){
   assert.equal(selected,23);
   run('promptDialog()');
   assert.equal(agent.value,'codex');
-  assert.equal(mode.value,'read');
   assert.equal(prompt.value,'');
-  prompt.value='查询日志';agent.value='dsh';mode.value='patch';quick.oninput();
-  assert.equal(option.disabled,true);
+  prompt.value='查询日志';agent.value='dsh';quick.oninput();
+  assert.match(controls['.promptHint'].textContent,/只读/);
   await submit();
   assert.equal(requests[2].agent,'dsh');
-  assert.equal(requests[2].mode,'read');
+  assert.equal(requests[2].mode,'auto');
   assert.notEqual(requests[1].requestId,requests[2].requestId);
   run('promptDialog()');
-  prompt.value='发布';mode.value='hold';quick.oninput();
-  respond=()=>({id:27,state:'hold',started:false,reason:'等待独立监督'});
+  prompt.value='发布到生产环境';quick.oninput();
+  respond=()=>({id:27,state:'hold',mode:'hold',started:false,reason:'等待独立监督'});
   await submit();
-  assert.equal(requests[3].agent,'');
-  assert.equal(requests[3].high,true);
+  assert.equal(requests[3].agent,'dsh');
+  assert.equal(requests[3].mode,'auto');
+  assert.equal('high' in requests[3],false);
   assert.equal(notice.last,'等待独立监督');
   run('promptDialog()');
-  prompt.value='只登记';mode.value='save';quick.oninput();
+  prompt.value='仅登记，整理登录流程';quick.oninput();
   run("rootKey='b'.repeat(24)");
   await submit();
   assert.match(error.textContent,/目录/);
   assert.equal(requests.length,4);
   run("rootKey='a'.repeat(24)");
-  respond=null;await submit();
-  assert.equal(requests[4].agent,'');
-  assert.equal(requests[4].high,false);
-  assert.equal('calls' in requests[4],false);
+  respond=()=>({id:28,state:'ready',mode:'save',started:false});
+  await submit();
+  assert.equal(requests[4].mode,'auto');
+  assert.equal(notice.last,'已登记任务 #28');
 }
 submitFields().then(quickTasks).then(()=>console.log('PASS console · workspace agent, prompt, retry, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));

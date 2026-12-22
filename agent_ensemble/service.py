@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
 
-from workflow import TOOL_PREFIX, display_events, infer_route, prompt_risk, read, require, summary, validate, visible_tasks
+from workflow import TOOL_PREFIX, display_events, infer_route, prompt_plan, prompt_risk, read, require, summary, validate, visible_tasks
 from progress import resume_info
 from projects import root_key
 
@@ -147,11 +147,21 @@ class ConsoleHTTP(ThreadingHTTPServer):
         require(isinstance(request, str) and re.fullmatch("[a-f0-9]{32}", request), "请求编号无效")
         agent, mode, calls = data["agent"], data.get("mode", "read"), data.get("calls", 9)
         require(agent in ("", "codex", "dsh"), "请选择工作空间或执行 Agent")
-        require(mode == "read" or (mode == "patch" and agent == "codex"), "仅 Codex 支持生成候选补丁")
+        require(mode in ("auto", "read") or (mode == "patch" and agent == "codex"), "仅 Codex 支持生成候选补丁")
         require(type(calls) is int and 1 <= calls <= 32, "调用上限须为 1 至 32")
         create = TOOL_PREFIX+"create"
         args = validate(create, dict(agent="Local", ref=data["ref"], prompt=data["prompt"], high=data.get("high", False)))
-        high = args["high"] or prompt_risk(args["prompt"])
+        # 旧调用未声明 auto 时仍遵守原有权限，不从只读升级为补丁。
+        launch = None
+        if mode == "auto":
+            launch = prompt_plan(args["prompt"], agent, args["high"])
+            mode, deliverable = launch
+        elif args["high"] or prompt_risk(args["prompt"]):
+            mode = "hold"
+        elif not agent:
+            mode = "save"
+        args["high"] = mode == "hold"
+        execute = mode in ("read", "patch")
         write = mode == "patch"
         signature = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).digest()
         with self.launch_lock:
@@ -160,26 +170,29 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 require(original == signature, "该请求已提交，请核对原任务")
                 return reply
             require(not self.stopping.is_set(), "服务正在停止")
-            if agent and not high:
+            if execute:
                 require(len(self.jobs) < LIMIT and not (self.jobs and (write or any(j[2] for j in self.jobs.values()))),
                         "当前目录的执行名额已满或有补丁在处理，请稍后重试")
                 level, _ = infer_route(args["prompt"], "")
-                require(not write or level != 0, "提示词要求只读，请切换为只读分析")
+                require(not write or level != 0, "提示词要求只读，无法生成补丁")
                 minimum = 3 if write or level == 3 else 2 if level >= 2 else 1
                 require(calls >= minimum, f"本次任务至少需要 {minimum} 次调用，请调整调用上限")
                 checks = diagnostics(self.project, self.board.path, adapters.doctor(agent))["checks"]
                 for check in checks:
                     if not check["ok"]:
-                        suffix = "。请检查后台启动环境并重启服务，或先仅登记" if check["id"] == agent else "。可先仅登记"
+                        suffix = "。请检查后台启动环境并重启服务" if check["id"] == agent else ""
+                        suffix += "。也可在需求开头写「仅登记」保存任务"
                         raise ValueError(check["message"]+suffix)
             require(not self.stopping.is_set(), "服务正在停止")
             root_key(self.project, self.root_key)
-            task = self.board.invoke(create, args)
+            task = self.board.invoke(create, args, launch=launch)
             ident = task["id"]
             reply = dict(id=ident, state=task["state"], started=False)
+            if launch:
+                reply.update(mode=mode, deliverable=deliverable)
             if task["high"]:
                 reply["reason"] = "高影响任务已登记，等待独立监督，尚未调用模型"
-            elif agent:
+            elif execute:
                 stop = threading.Event()
                 thread = threading.Thread(target=self._execute, args=(ident, agent, calls, write, stop), daemon=False)
                 self.jobs[ident] = thread, stop, write
@@ -423,7 +436,7 @@ def _run(project, board, port, statefile, asset, key):
         with ConsoleHTTP(project, board, port, files) as server:
             if server.root_key != key:
                 raise ValueError("项目目录已变化")
-            state = dict(project=str(project), root_key=key, prompt=True, pid=os.getpid(), port=server.server_port,
+            state = dict(project=str(project), root_key=key, prompt="auto", pid=os.getpid(), port=server.server_port,
                          token=server.token, control=server.control, instance=server.instance)
             with tempfile.NamedTemporaryFile(dir=statefile.parent, delete=False) as f:
                 f.write(_encode(state))
@@ -483,8 +496,8 @@ def service(args, project, board, entry, asset):
     if state:
         if args.cmd == "start" and state.get("root_key") != key:
             raise ValueError("目录已变化或后台版本过旧，请先停止旧服务并重新选择目录")
-        if args.cmd == "start" and not state.get("prompt"):
-            raise ValueError("当前后台尚不支持一句话发起。请在旧客户端停止该目录的服务，再用新版打开。任务记录会保留。")
+        if args.cmd == "start" and state.get("prompt") != "auto":
+            raise ValueError("当前后台尚不支持自动判断交付目标。请在旧客户端停止该目录的服务，再用新版打开。任务记录会保留。")
         if args.cmd == "start" and args.port and args.port != state["port"]:
             raise ValueError("项目已在其他端口运行，请先停止")
         return _public(state)
@@ -500,7 +513,7 @@ def service(args, project, board, entry, asset):
         for _ in range(160):
             state = _active(path)
             if state:
-                if state.get("root_key") != key or not state.get("prompt"):
+                if state.get("root_key") != key or state.get("prompt") != "auto":
                     raise ValueError("项目目录身份不一致或后台过旧，请先停止旧服务后再打开")
                 return _public(state, state["pid"] == child.pid)
             if child.poll() is not None:
