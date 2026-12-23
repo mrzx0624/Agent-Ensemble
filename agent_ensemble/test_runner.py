@@ -317,6 +317,10 @@ class RunTest(unittest.TestCase):
         self.call.side_effect = [ValueError("断连")]
         with self.assertRaisesRegex(ValueError, "断连"):
             self.start("--level", "2", "--retries", "0")
+        # 模拟旧库只有领取记录、没有可用断点的同号重启，仍应排除无法对账的样本。
+        with closing(sqlite3.connect(self.board.path)) as db, db:
+            self.assertEqual(db.execute("DELETE FROM run_progress WHERE task=2").rowcount, 1)
+        self.assertFalse(self.info(2).get("resumable"))
         cost = 10
         self.call.side_effect = worker
         self.start("2")
@@ -753,6 +757,72 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertEqual(self.call.call_count, 1)
         self.assertNotIn("待补充 ·", self.call.call_args[0][2])
 
+    def test_interrupted_planning_preserves_budget_and_blocks_redispatch(self):
+        from service import _snapshot, _run_options
+        self.board.invoke("agent_ensemble_create", dict(ref="local", agent="Local", prompt="修复重连后的重复日志"))
+        self.call.side_effect = [ValueError("规划连接中断")]
+        with self.assertRaisesRegex(ValueError, "规划连接中断"):
+            runner.run_prompt(self.project, self.board, 1, runner.root_key(self.project), "codex",
+                              3, True, threading.Event())
+        task = _snapshot(self.board, 1)
+        self.assertEqual((task["state"], task["resume_mode"]), ("ready", "write"))
+        self.assertEqual((task["calls_used"], task["calls_needed"], task["calls_limit"]), (1, 3, 3))
+        self.assertTrue(task["budget_blocked"])
+        with self.assertRaisesRegex(ValueError, "已调用 1 次"):
+            _run_options(task, 32)
+        for extra in (("--resume",), ()):
+            with self.assertRaisesRegex(ValueError, "上限不足|预算不足"):
+                self.start("1", "--write", "--verify", runner.PROMPT_VERIFY, "--max-calls", "32", *extra)
+        self.assertEqual(self.call.call_count, 1)
+        self.assertEqual(self.info()["rev"], task["rev"])
+
+    def test_replanning_uses_original_cap_and_latest_direction(self):
+        self.board.invoke("agent_ensemble_create", dict(ref="local", agent="Local", prompt="跨模块只读核对 sample"))
+        steering, stop = runner.Steering(), threading.Event()
+        roles = []
+        def client(agent, path, prompt, timeout, role, conversation, **kwargs):
+            roles.append(role)
+            if len(roles) == 1:
+                steering.adjust(conversation.data["id"], "先核对配置分支")
+                stop.set()
+                raise ValueError("规划已取消")
+            if role == "规划":
+                self.assertIn("先核对配置分支", prompt)
+                self.assertIn("最多规划 1 步", prompt)
+                return plan(step("配置"))
+            return review(prompt) if role == "评审" else answer("已定位配置")
+        self.call.side_effect = client
+        with self.assertRaisesRegex(ValueError, "停止"):
+            runner.run_prompt(self.project, self.board, 1, runner.root_key(self.project), "codex",
+                              4, False, stop, steering=steering)
+        task = self.info()
+        self.assertEqual((task["calls_used"], task["calls_needed"], task["calls_limit"]), (1, 3, 4))
+        result = self.start("1", "--resume", "--max-calls", "32", steering=runner.Steering())
+        self.assertEqual((result["calls"], result["state"], result["unknown_calls"]), (4, "accept", 1))
+        self.assertEqual(roles, ["规划", "规划", "分析", "评审"])
+
+    def test_replanning_needs_reservation_for_execution_and_review(self):
+        for ident, cap in ((1,30), (2,40)):
+            self.board.invoke("agent_ensemble_create", dict(ref="local", agent="Local", prompt="跨模块只读核对 sample"))
+            self.call.side_effect = [answer("计划格式错误")]
+            with self.assertRaisesRegex(ValueError, "JSON"):
+                self.start(str(ident), "--max-tokens", str(cap), "--reserve-tokens", "10")
+            task = self.info(ident)
+            self.assertEqual((task["calls_used"], task["calls_needed"]), (1,3))
+            if cap == 30:
+                self.assertTrue(task.get("token_blocked") and task.get("budget_blocked"))
+                self.assertIn("预留", task["run_blocked"])
+                with self.assertRaisesRegex(ValueError, "预留"):
+                    self.start(str(ident), "--resume")
+                self.assertEqual(self.info(ident)["rev"], task["rev"])
+                self.assertEqual(self.call.call_count, 1)
+            else:
+                self.assertNotIn("run_blocked", task)
+                self.call.side_effect = lambda a,p,prompt,*args,role,**kw: (
+                    plan(step("核对")) if role=="规划" else review(prompt) if role=="评审" else answer("分析结论"))
+                result = self.start(str(ident), "--resume")
+                self.assertEqual((result["state"],result["tokens"]), ("accept",40))
+
     def test_oversized_plan_retains_paid_call_and_blocks_repeat_dispatch(self):
         from service import _snapshot, _run_options
         self.board.invoke("agent_ensemble_create", dict(ref="local", agent="Local", prompt="修复重连后的重复日志"))
@@ -846,7 +916,16 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.call.side_effect = repeat
         with self.assertRaisesRegex(ValueError, "重复交付"):
             self.start("1", "--resume")
-        self.assertEqual(self.info()["state"], "ready")
+        task = self.info()
+        self.assertEqual((task["state"],task["calls_used"],task["calls_needed"]), ("ready",4,2))
+        def fix(agent, path, prompt, timeout, role, **kw):
+            if role == "评审":
+                return review(prompt)
+            self.assertIn("独立复验记录", prompt)
+            return answer("已按反例修订")
+        self.call.side_effect = fix
+        result = self.start("1", "--resume")
+        self.assertEqual((result["state"],result["calls"]), ("accept",6))
 
     def test_refuse_mismatched_task_and_meter(self):
         self.call.side_effect = [answer("报告甲"), answer("复核中止"), answer("报告乙"), answer("复核中止")]
@@ -1184,6 +1263,11 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
             self.start("--level", "3", "--jobs", "1", "--retries", "0")
         self.assertIn("独立",self.call.call_args.args[2])
         self.assertEqual(self.call.call_count, 3)
+        task = self.info()
+        with self.assertRaisesRegex(ValueError, "--resume.*原任务用量保留"):
+            self.start("1")
+        self.assertEqual(self.call.call_count, 3)
+        self.assertEqual(self.info()["rev"], task["rev"])
         def resume(agent, path, prompt, timeout, **options):
             if "独立只读复核" in prompt:
                 return review(prompt)
@@ -1205,6 +1289,74 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         with self.assertRaisesRegex(ValueError, "旧断点"):
             self.start("1","--resume")
         self.assertEqual(self.call.call_count, 3)
+
+    def test_manual_retry_only_reworks_the_failed_patch_step(self):
+        log = []
+        def work(agent, path, prompt, timeout, role, **kwargs):
+            if role == "规划":
+                return plan(step("修改", ["sample"]), step("旁支", ["other"]))
+            if role == "评审":
+                self.assertEqual((path/"other").read_text(), "保留")
+                return review(prompt)
+            if "只负责本步：旁支" in prompt:
+                log.append("旁支")
+                (path/"other").write_text("保留")
+            else:
+                log.append("修改")
+                (path/"sample").write_text("fixed" if "验证失败" in prompt else "bad")
+            return answer("已修改")
+        self.call.side_effect = work
+        def verify(argv, path, *args):
+            return (0 if (path/"sample").read_text() == "fixed" else 1), "sample"
+        with patch("runner.verify", side_effect=verify):
+            with self.assertRaisesRegex(ValueError, "验证失败"):
+                self.start(*self.edit, "--retries", "0", "--max-calls", "5", "--jobs", "1")
+            task = self.info()
+            self.assertEqual((task["calls_used"], task["calls_needed"]), (3, 2))
+            # 同号任务漏写 --resume 不可重置预算，显式续作仍须核对写入授权与原验证命令。
+            with self.assertRaisesRegex(ValueError, "--resume.*原任务用量保留"):
+                self.start("1", *self.edit, "--max-calls", "32", "--jobs", "1")
+            with self.assertRaisesRegex(ValueError, "运行方式"):
+                self.start("1", "--resume")
+            with self.assertRaisesRegex(ValueError, "原验证命令"):
+                self.start("1", "--resume", "--write", "--verify", "true")
+            self.assertEqual(self.info()["rev"], task["rev"])
+            self.assertEqual(self.call.call_count, 3)
+            result = self.start("1", "--resume", *self.edit)
+        self.assertEqual((result["state"], result["calls"]), ("accept", 5))
+        self.assertEqual(log, ["修改", "旁支", "修改"])
+        self.git("apply", "--check", result["path"])
+
+    def test_manual_retry_on_rejection_keeps_budget_and_review_requirements(self):
+        from service import _snapshot, _run_options
+        def work(agent, path, prompt, timeout, role, **kwargs):
+            if role == "验收设计":
+                return answer('{"cases":[{"id":1,"method":"核对 sample","expected":"fixed"}]}')
+            return answer("报告") if role == "分析" else review(prompt, "reject")
+        self.call.side_effect = work
+        for ident, extra, limit, used in ((1, [], 2, 2), (2, ["--rigorous"], 4, 3)):
+            with self.subTest(ident=ident):
+                with self.assertRaisesRegex(ValueError, "退回"):
+                    self.start("--level", "2", "--max-calls", str(limit), "--retries", "0", *extra)
+                task = _snapshot(self.board, ident)
+                self.assertEqual((task["state"], task["returns"], task["owner"]), ("ready", 1, None))
+                self.assertEqual((task["calls_used"], task["calls_needed"], task["calls_limit"]), (used, used, limit))
+                self.assertTrue(task["budget_blocked"])
+                with self.assertRaisesRegex(ValueError, "已调用"):
+                    _run_options(task, 32)
+        self.assertEqual(self.call.call_count, 5)
+
+    def test_manual_repair_after_rejection_reuses_failure_evidence(self):
+        def work(agent, path, prompt, timeout, role, **kwargs):
+            if role == "评审":
+                return review(prompt, "pass" if "修订报告" in prompt else "reject")
+            return answer("修订报告" if "独立复验记录" in prompt else "原报告")
+        self.call.side_effect = work
+        with self.assertRaisesRegex(ValueError, "退回"):
+            self.start("--level", "2", "--max-calls", "4", "--retries", "0")
+        result = self.start("1", "--resume")
+        self.assertEqual((result["state"], result["calls"]), ("accept", 4))
+        self.assertEqual(Path(result["path"]).read_text().strip(), "修订报告")
 
     def test_scoped_repair_preserves_unrelated_work(self):
         for failure in ("verify", "review"):
@@ -1247,7 +1399,58 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.call.side_effect=work
         with self.assertRaisesRegex(ValueError, "定位"):
             self.start("--write","--verify","false")
+        self.assertIn("返工", self.info()["run_blocked"])
+        with self.assertRaisesRegex(ValueError, "返工"):
+            self.start("1","--resume","--write","--verify","false")
         self.assertEqual(self.call.call_count, 3)
+
+    def test_unattributed_rejection_does_not_reset_budget(self):
+        from service import _run_options
+        def work(agent, path, prompt, timeout, role, **kwargs):
+            if role == "规划":
+                return plan(step("核心"), step("边界"))
+            if role == "验收设计":
+                return answer('{"cases":[{"id":1,"method":"核对 sample","expected":"fixed"}]}')
+            if role == "分析":
+                return answer("已分析")
+            return review(prompt, "reject")
+
+        self.call.side_effect = work
+        for ident, flags, calls in ((1, [], 4), (2, ["--rigorous"], 5)):
+            earlier = self.call.call_count
+            with self.assertRaisesRegex(ValueError, "定位"):
+                self.start("--level","3","--max-calls","6","--retries","0", *flags)
+            task = self.info(ident)
+            self.assertEqual((task["state"], task["returns"]), ("ready", 1))
+            self.assertEqual((task.get("calls_used"), task.get("calls_limit")), (calls,6))
+            self.assertEqual(task["resume_issue"],"repair")
+            self.assertIn("返工", task["run_blocked"])
+            with self.assertRaisesRegex(ValueError, "返工"):
+                _run_options(task,32)
+            for opts in ((), ("--resume",)):
+                with self.assertRaisesRegex(ValueError, "返工"):
+                    self.start(str(ident), "--max-calls","32", *opts)
+            self.assertEqual(self.info(ident)["rev"],task["rev"])
+            self.assertEqual(self.call.call_count, earlier+calls)
+
+    def test_stop_between_automatic_rejection_and_reclaim_preserves_usage(self):
+        original = runner.Run.step
+        def stop_after_reject(engine, action, *args, **kwargs):
+            rev = original(engine, action, *args, **kwargs)
+            if action == "reject":
+                engine.stop.set()
+            return rev
+        def client(agent, path, prompt, timeout, role, **kwargs):
+            if role == "评审":
+                return review(prompt,"pass" if "修订报告" in prompt else "reject")
+            return answer("修订报告" if "独立复验记录" in prompt else "报告")
+        self.call.side_effect = client
+        with patch.object(runner.Run, "step",stop_after_reject), self.assertRaisesRegex(ValueError,"停止|退回"):
+            self.start("--level","2","--max-calls","4")
+        task = self.info()
+        self.assertEqual((task.get("calls_used"), task.get("calls_limit")), (2,4))
+        result = self.start("1","--resume")
+        self.assertEqual((result["state"],result["calls"],self.call.call_count), ("accept",4,4))
 
     def test_run_child_only_after_accepted_version(self):
         def act(name, **data):
@@ -1360,6 +1563,8 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertEqual(self.call.call_count, 4)
         task = self.info()
         self.assertEqual(task["returns"], 1)
+        self.assertEqual(task["calls_needed"], 3)
+        self.assertTrue(task["budget_blocked"])
         actor = dict(agent="Local", ref="manual", id=1, note="重试")
         self.board.invoke("agent_ensemble_step", dict(actor, action="claim", rev=task["rev"], scope="manual"))
         with self.assertRaisesRegex(ValueError, "没有进展"):

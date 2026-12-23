@@ -80,6 +80,7 @@ function updateAuthViews(){
   });
   document.querySelectorAll('.authNote').forEach(note=>note.textContent=authHint());
   document.querySelectorAll('.promptHint').forEach(hint=>updatePromptHint(hint,hint.closest('form').elements.agent.value));
+  if(directoryHold)freezeDirectoryControls();
 }
 async function detectAuth(){
   if(tabAgent!=='codex'||!instance)return;
@@ -168,6 +169,7 @@ function badge(t){
 const pretty=([agent,ref])=>esc(({__proto__:null,local:'本机',codex:'Codex',dsh:'DSH'})[agent]||agent)+' · '+esc(ref);
 function headers(){return {Authorization:'Bearer '+token}}
 async function api(name,data){
+  if(directoryHold&&name!=='state')throw Error(directoryHint);
   const opts={headers:headers(),cache:'no-store',credentials:'omit'};
   if(data){opts.method='POST';opts.body=JSON.stringify(data);opts.headers['Content-Type']='application/json'}
   // 仅限制本机回执和状态读取的等待时间，不终止后台任务。重试仍沿用原请求编号。
@@ -267,6 +269,7 @@ function interruptionReason(t){
 const resumeReasons={__proto__:null,
   baseline:'项目内容与上次执行时不同，旧断点无法直接使用。',
   verify:'验证方式已变化，不能沿用原来的检查结果。',
+  repair:'检查未通过，无法确定需要返工的步骤。请先查看失败原因，再核对新任务的范围。',
   identity:'项目目录与原断点不匹配，请核对打开的项目。',
   recheck:'项目目录与原断点重新匹配。继续时会再次核对内容和剩余预算。',
   invalid:'断点不完整或无法通过校验。',
@@ -381,16 +384,105 @@ function chatLinks(c){
     c.agent==='codex'?'隔离会话 · 仅在万籁有声查看':'';
   return `${open}${ref}`;
 }
-function readChat(t,id){
+function readChat(t,id,back){
   const c=t?.conversations?.find(item=>item.id===id);
   if(!c||inProgress(c))return;
   const events=c.events.map(e=>chatEvent(e,c)).join('');
-  popup('回看对话',`<div class="between"><small>本机记录 · 只读${c.truncated?' · 仅保留部分内容':''}</small>
+  popup('回看对话',`<div class="between group">${back?button('backToChats','返回列表','link','back','id="backToChats"'):''}
+    <small>本机记录 · 只读${c.truncated?' · 仅保留部分内容':''}</small>
     ${button('copyChat','复制对话','link','copy')}</div>
     <div id="chatTranscript" data-task-id="${esc(t.id)}">${userRequest(t)}
     <h3>${esc(c.role_label||c.role)}${c.step?' · 步骤 '+esc(c.step):''}</h3>
     ${c.goal?'<p class="body">'+esc(maskChat(c.goal))+'</p>':''}
     ${events||'<p>这次会话没有可回看的公开回复。</p>'}</div>`);
+  if(back)$('backToChats').onclick=back;
+}
+// 只索引已经可见的内容。关键词留在窗口内，翻页只发送当前任务和最早一条会话的编号。
+function chatIndex(t,view){
+  if(!t?.conversations?.length)return;
+  const origin=instance,key=rootKey;
+  view??={chats:t.conversations.slice(),more:t.hasEarlier,query:'',scroll:0};
+  popup('查找对话',`<div id="chatIndex" data-task-id="${esc(t.id)}">
+    <input id="chatQuery" type="search" aria-label="搜索已加载的会话" placeholder="搜索角色、步骤或回复" autocomplete="off" autofocus>
+    <p id="chatCount" class="small" role="status"></p><div id="chatMatches"></div>
+    ${button('earlierChats','加载更早的会话','link','','id="earlierChats"')}</div>`);
+  const host=$('chatIndex'),input=$('chatQuery'),list=$('chatMatches'),older=$('earlierChats');
+  const valid=()=>modal.open&&modal.contains(list)&&instance===origin&&rootKey===key&&current?.id===t.id;
+  const index=chats=>chats.map(c=>{
+    const lines=c.events.map(e=>chatLine(e,c)).filter(Boolean);
+    const text=[maskChat(c.goal||''),...lines.map(line=>line.text)].filter(Boolean);
+    const name=c.role_label||c.role;
+    const label=[name,c.agent,c.step?'步骤 '+c.step:'',c.actual_model||c.model].filter(Boolean).join(' · ');
+    return {c,label,text,summary:lines.filter(line=>line.kind==='message').at(-1)?.text||text[0]||''};
+  }).reverse();
+  let entries=[];
+  input.value=view.query;
+  function render(){
+    const needle=input.value.trim().toLowerCase();
+    const hits=[];
+    for(const {c,label,text,summary} of entries){
+      let snippet=summary;
+      if(needle&&!label.toLowerCase().includes(needle)){
+        const found=text.find(line=>line.toLowerCase().includes(needle));
+        if(!found)continue;
+        const start=Math.max(0,found.toLowerCase().indexOf(needle)-22);
+        snippet=(start?'…':'')+found.slice(start);
+      }
+      const state=inProgress(c)?'查看实时会话':c.redirected?'已调整':chatStatus[c.status]||'待确认';
+      hits.push(`<button type="button" class="chatHit" data-chat="${esc(c.id)}">
+        <span class="between"><strong>${esc(label)}</strong><small>${esc(state)}</small></span>
+        <span class="clip">${esc(snippet.slice(0,150))}</span></button>`);
+    }
+    $('chatCount').textContent=`找到 ${hits.length} 个会话 · 已加载 ${entries.length} / ${t.conversationCount||entries.length}`;
+    const html=hits.join('')||`<p>${view.more?'当前记录中未找到，可以加载更早的会话。':'没有匹配的会话，请换个关键词。'}</p>`;
+    if(list.innerHTML!==html){
+      const focused=document.activeElement?.dataset?.chat,scroll=list.scrollTop;
+      list.innerHTML=html;
+      if(focused)[...list.querySelectorAll('[data-chat]')].find(b=>b.dataset.chat===focused)?.focus({preventScroll:true});
+      list.scrollTop=scroll;
+    }
+    older.hidden=!view.more;
+  }
+  input.oninput=()=>{render();list.scrollTop=0};
+  list.onclick=e=>{
+    const id=e.target.closest('[data-chat]')?.dataset.chat;
+    if(!id||!valid())return;
+    const c=current.conversations.find(x=>x.id===id)||view.chats.find(x=>x.id===id);
+    if(!c)return;
+    if(inProgress(c)){modal.close();selectChat(id);return}
+    view.scroll=list.scrollTop;view.query=input.value;
+    readChat({...t,conversations:[c]},id,()=>chatIndex(t,view));
+  };
+  older.onclick=async()=>{
+    if(!valid()||older.disabled||!view.more)return;
+    older.disabled=true;older.textContent='正在读取…';$('error').textContent='';
+    const cursor=view.chats[0].id;
+    try{
+      const page=await api(`tasks/${t.id}/conversations/${cursor}`);
+      if(!valid()||page.id!==t.id||view.chats[0]?.id!==cursor)return;
+      view.chats.unshift(...page.conversations);
+      entries.push(...index(page.conversations));
+      view.more=page.hasEarlier&&page.conversations.length>0;
+      render();
+    }catch(e){
+      if(!valid())return;
+      if(e.status===401)return locked();
+      $('error').textContent=e.status?e.message:'读取失败，请重试。';
+    }finally{older.disabled=false;older.textContent='加载更早的会话'}
+  };
+  host.refreshChats=latest=>{
+    if(!valid()||latest?.id!==t.id||!latest.conversations?.length)return;
+    t=latest;
+    // 后台继续执行时更新在途消息。只保留与新页连续的旧记录，避免跳过断线期间的对话。
+    const offset=view.chats.findIndex(c=>c.id===t.conversations[0].id);
+    if(offset<0||!t.hasEarlier||view.chats.slice(0,offset).some(inProgress)){
+      view.chats=t.conversations.slice();view.more=t.hasEarlier;
+    }else{
+      view.chats.splice(offset,view.chats.length-offset,...t.conversations);
+    }
+    entries=index(view.chats);render();
+  };
+  host.refreshChats(current);list.scrollTop=view.scroll;
 }
 // 只把协作协议中的已知字段译成对话。普通回复和结构不完整的消息保持原文。
 function publicReply(text,role){
@@ -421,7 +513,7 @@ function maskChat(text){
   const secret=/sk-[\w-]{8,}|(?:bearer\s+|\b[\w-]*(?:api[ _-]?key|token|password|secret)\s*["']?\s*[:=：]\s*)(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|“[^”]*”?|‘[^’]*’?|\S+)/;
   return text.replace(new RegExp('('+usage.source+')|'+secret.source,'gi'),(_,count)=>count||'[已遮盖]');
 }
-function chatEvent(e,c,question){
+function chatLine(e,c,question){
   if(!chatKinds[e.kind]||!e.text)return '';
   const followup=e.kind==='handoff'&&/^(?:用户补充|接续用户方向) · /.test(e.text);
   const kind=followup?'user':e.kind;
@@ -433,7 +525,11 @@ function chatEvent(e,c,question){
   }
   const who=kind==='message'&&c?.role_label?c.role_label.split(' · ')[0]:chatKinds[kind];
   const state=kind!=='message'?'':e.interrupted?' · 未完成':e.partial?' · 正在回复':e.commentary?' · 进展':'';
-  return `<div class="chatEvent ${kind}">${chatTime(e.at)}<span>${esc(who+state)}</span><p class="body">${esc(maskChat(text))}</p></div>`;
+  return {kind,byline:who+state,text:maskChat(text)};
+}
+function chatEvent(e,c,question){
+  const line=chatLine(e,c,question);
+  return line?`<div class="chatEvent ${line.kind}">${chatTime(e.at)}<span>${esc(line.byline)}</span><p class="body">${esc(line.text)}</p></div>`:'';
 }
 function userRequest(t){
   const text=t.prompt||t.title||'';
@@ -537,6 +633,7 @@ function collectingForecast(t){
   return t.running&&event?.agent==='Local'&&event.note==='正在查询两组公开预报 · Open-Meteo';
 }
 function renderConversations(t,previous=[],positions=chatPositions(t)){
+  unpinMissingChat(t);
   const hint=$('activity');
   if(hint&&t.running)hint.textContent=activity(t);
   const panel=$('conversations'),chats=t.conversations||[];
@@ -563,9 +660,12 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
     JSON.stringify(old.adjust)===JSON.stringify(c.adjust)&&JSON.stringify(old.prior)===JSON.stringify(c.prior);
   const graphKey=list=>JSON.stringify(list.map(x=>[x.id,x.status,x.redirected,x.role_label,x.prior,x.step]));
   function overview(){
-    const follow=pinned&&active.length&&chats.length>1?button('followChat','跟随进度','link'):'';
+    const follow=pinned&&chats.length>1&&(active.length||pinned!==chats.at(-1))?
+      button('followChat',active.length?'跟随进度':'查看最新回复','link'):'';
     return `<div class="between"><h2>${t.running||active.length?'实时会话':'会话记录'}</h2>
-      <div class="group small">${follow}${active.length?active.length+' 个进行中 · ':''}共 ${chats.length} 个会话</div></div>`+
+      <div class="group small">${follow}${active.length?active.length+' 个进行中 · ':''}共 ${t.conversationCount||chats.length} 个会话
+        ${chats.length>1?button('chatIndex','查找对话','link','search'):''}</div></div>`+
+      (t.hasEarlier?`<small>关系图显示最近 ${chats.length} 个会话，更早的记录可在「查找对话」中加载。</small>`:'')+
       (chats.length>1?roleTopology(t,c.id):'');
   }
   for(const chat of chats)if(!inProgress(chat)){
@@ -796,11 +896,31 @@ function deletable(t){
   return !runBusy(t)&&!t.parent&&!Object.keys(t.children||{}).length&&!tasks.some(x=>x.parent===t.id)&&
     !['pausing','terminating'].includes(t.control)&&(!['active','stopping'].includes(t.state)||t.control==='terminated');
 }
+function detachedRun(t){
+  return t?.state==='active'&&!t.control&&!runBusy(t)&&t.owner?.[0]==='local'&&/^run-[0-9a-f]{16}$/.test(t.owner[1]);
+}
+function canReclaim(t){
+  return detachedRun(t)&&t.automatic_claim===true&&singleTask(t)&&!t.parent&&t.lead?.[0]==='local'&&t.lead[1]===signer.toLowerCase()&&
+    (!t.level||t.scope==='run/'+t.id);
+}
+function confirmReclaim(t){
+  if(!canReclaim(t))return;
+  const origin=instance,key=rootKey,ref=signer;
+  popup('收回已停止的任务？',`<h3>#${t.id}　${esc(t.title)}</h3>
+    <p>仅在确认原执行进程已经停止、写入权限已收回后继续。若任务仍在其他窗口或终端执行，请取消。</p>
+    <p>系统会检查项目和任务的执行锁。收回后保留已保存的断点，不会自动执行或调用模型。</p>`,
+    '确认已停写并收回',()=>{
+      if(instance!==origin||key!==rootKey||ref!==signer||!canReclaim(current)||current.owner[1]!==t.owner[1])
+        throw Error('任务或项目已变化，请核对后重试。');
+      return controlTask('reclaim',t);
+    });
+}
 async function controlTask(action,t){
   const origin=instance;
   if(action!=='restore'&&(current?.id!==t.id||current.rev!==t.rev||current.jobId!==t.jobId||current.control!==t.control))
     throw Error('任务状态已变化，请核对后重试。');
   const data={id:t.id,rev:t.rev,rootKey,action};
+  if(action==='reclaim')Object.assign(data,{confirmedStopped:true,ref:signer,owner:t.owner[1]});
   if(t.running)data.jobId=t.jobId;
   await api('control',data);
   if(origin!==instance)return;
@@ -809,6 +929,7 @@ async function controlTask(action,t){
   await sync(restore?t.id:undefined);
   if(action==='delete')toast('已移至「项目待办 → 回收站」');
   if(restore)toast('已恢复任务 #'+t.id);
+  if(action==='reclaim')toast('已收回任务 #'+t.id+'，请核对当前进度。');
 }
 function confirmControl(action,t){
   const origin=instance,key=rootKey,remove=action==='delete';
@@ -911,7 +1032,12 @@ function timeline(t){
   const rows=orderNewest?t.events.slice(-visibleEvents).reverse():t.events.slice(0,visibleEvents);
   return rows.map(record).join('')+(rows.length<t.events.length?'<div class="more">'+button('moreEvents','显示更多 · 还有 '+(t.events.length-rows.length)+' 条','link')+'</div>':'');
 }
+function unpinMissingChat(t){
+  const selectedId=chatSelection.get(t.id);
+  if(selectedId&&!t.conversations?.some(c=>c.id===selectedId))chatSelection.delete(t.id);
+}
 function draw(t){
+  unpinMissingChat(t);
   const children=tasks.filter(x=>x.parent===t.id);
   const parent=tasks.find(x=>x.id===t.parent);
   const stopped=t.control==='terminated',open=t.state!=='done'&&!stopped;
@@ -938,6 +1064,9 @@ function draw(t){
   let advanced='';
   if(stopped){
     footer.innerHTML='<div class="between"><span class="mainHint">已终止 · 记录只读</span></div>';
+  }else if(canReclaim(t)){
+    footer.innerHTML=`<div class="between"><span class="runScope">当前服务未接管此任务。若其他进程仍在执行，请等待结束。</span>
+      <div class="group">${flag}${button('refresh','刷新状态','link','refresh')}${button('reclaim','收回任务')}</div></div>`;
   }else if(t.control||canRun(t)||canTransfer(t)||(!t.high&&runBusy(t)&&['ready','review','active'].includes(t.state))){
     if(!t.control)advanced=`<details class="advanced"><summary>高级操作</summary><div class="group">
       ${permitted.map(k=>step(k,'link')).join('')}
@@ -1015,6 +1144,38 @@ function draw(t){
   }
 }
 let orderNewest=true,stream=null,retry,connected=false,syncFailed=false;
+const directoryHint='项目目录已变化。可先复制输入，恢复原目录后点「重新连接」，或重新选择项目。';
+let directoryHold=null;
+function holdDirectory(){
+  requestSeq++;syncFailed=true;connected=false;
+  clearTimeout(retry);stream?.abort();stream=null;
+  connection('lost','目录已变化 · 重新连接');
+  if(!directoryHold){
+    directoryHold=new Map();
+    try{globalThis.webkit?.messageHandlers?.projectUnavailable?.postMessage('moved')}catch{}
+  }
+  freezeDirectoryControls();
+  if(!loaded)$('content').innerHTML='<div class="blank"><p>'+directoryHint+'</p>'+button('reconnect','重新连接')+'</div>';
+  if(modal.open&&$('error'))$('error').textContent=directoryHint;
+  toast(directoryHint);
+}
+function freezeDirectoryControls(){
+  // 保留输入和选区。只冻结原本可用的控件，以免恢复时放开原本不允许的操作。
+  for(const field of document.querySelectorAll('button:enabled,select:enabled,input:enabled,textarea:enabled')){
+    if(field.readOnly||/^(?:copy|cancel$|refresh$|reconnect$)/.test(field.dataset.do))continue;
+    const prop='readOnly' in field&&!['checkbox','radio'].includes(field.type)?'readOnly':'disabled';
+    directoryHold.set(field,prop);
+    field[prop]=true;
+  }
+}
+function releaseDirectory(){
+  if(!directoryHold)return;
+  for(const [field,prop] of directoryHold)field[prop]=false;
+  directoryHold=null;
+  if($('error')?.textContent===directoryHint)$('error').textContent='';
+  if($('message').textContent===directoryHint)$('message').hidden=true;
+  try{globalThis.webkit?.messageHandlers?.projectUnavailable?.postMessage('available')}catch{}
+}
 const compact=()=>matchMedia('(max-width:720px)').matches;
 function updateSelection(){
   const fresh=loaded&&!tasks.length;
@@ -1024,21 +1185,26 @@ function updateSelection(){
   if(fresh)return;
   index();
 }
-async function sync(focus,seq){
+async function sync(focus,seq,source){
+  if(directoryHold&&(!source||source!==stream))return;
   if(focus)selected=focus;
   if(current&&current.id!==selected){
     current=null;$('actions').hidden=true;
     $('content').innerHTML='<div class="blank"><p>正在读取任务…</p></div>';
   }
   const req=++requestSeq;
+  let readingState=true;
   try{
     const s=await api('state');
-    if(req!==requestSeq)return;
+    if(req!==requestSeq||source&&source!==stream)return;
+    readingState=false;
     const plain=s.plainDirectory===true;
     const sameList=loaded&&project===s.project&&instance===s.instance&&plainDirectory===plain&&tasks.length===s.tasks.length&&
       s.tasks.every((x,i)=>x.id===tasks[i].id&&x.rev===tasks[i].rev&&x.running===tasks[i].running&&x.control===tasks[i].control);
     const changed=loaded&&(project!==s.project||instance!==s.instance||rootKey!==(s.rootKey||''));
-    const viewed=$('chatTranscript')?.dataset?.taskId;
+    if(directoryHold&&changed)return holdDirectory();
+    releaseDirectory();
+    const viewed=$('chatTranscript')?.dataset?.taskId||$('chatIndex')?.dataset?.taskId;
     if(changed||viewed&&!s.tasks.some(t=>String(t.id)===viewed)){
       if(modal.open)modal.close();
       modal.innerHTML='';
@@ -1076,6 +1242,7 @@ async function sync(focus,seq){
     const stopped=!different&&current.running&&!t.running&&t.interruption==='interrupted'&&
       current.interruption_seq!==t.interruption_seq;
     if(different)visibleEvents=30;
+    const chatsChanged=different||current.conversationCount!==t.conversationCount||JSON.stringify(current.conversations)!==JSON.stringify(t.conversations);
     if(different||!sameList||current.rev!==t.rev||!sameRun(current,t)||JSON.stringify(current.deliveryResult)!==JSON.stringify(t.deliveryResult)){
       const keep=[...document.querySelectorAll('.record details[open]')].map(x=>{
         const row=x.closest('.record');
@@ -1090,10 +1257,13 @@ async function sync(focus,seq){
       const advanced=$('content').querySelector('.advanced');
       if(expanded&&advanced)advanced.open=true;
       if(!different)for(const [id,i] of keep){const node=$(id)?.querySelectorAll('details')[i];if(node)node.open=true}
-    }else if(JSON.stringify(current.conversations)!==JSON.stringify(t.conversations)){
-      renderConversations(t,current.conversations);
+    }else if(chatsChanged){
+      renderConversations(t,current.conversationCount===t.conversationCount?current.conversations:[]);
       current.conversations=t.conversations;
+      current.conversationCount=t.conversationCount;
+      current.hasEarlier=t.hasEarlier;
     }
+    if(chatsChanged&&modal.open)$('chatIndex')?.refreshChats?.(t);
     if(different){
       $('content').scrollTop=0;
       if(compact())$('mobileBack')?.focus({preventScroll:true});
@@ -1105,8 +1275,9 @@ async function sync(focus,seq){
     if(seq)jump(seq);
     syncFailed=false;
   }catch(e){
-    if(req!==requestSeq)return;
+    if(req!==requestSeq||source&&source!==stream)return;
     if(e.status===401)return locked();
+    if(directoryHold||readingState&&e.status===409)return holdDirectory();
     syncFailed=true;
     if(connected){connected=false;connection('lost','同步中断')}
     if(!loaded||(!current&&!$('content').querySelector('.quickTask')))$('content').innerHTML='<div class="blank"><p>读取失败，请确认本机后台仍在运行。</p>'+button('refresh','重新读取')+'</div>';
@@ -1114,6 +1285,8 @@ async function sync(focus,seq){
   }
 }
 function locked(){
+  token=null;
+  directoryHold=null;
   clearChatState();
   clearTimeout(retry);stream?.abort();stream=null;
   connected=false;loaded=false;tasks=[];current=null;selected=null;
@@ -1131,6 +1304,12 @@ function locked(){
   $('taskList').innerHTML='<p class="none">请用 Mac 客户端重新连接，或在项目中运行 status 后打开完整私有链接。</p>';
   $('actions').hidden=true;$('tabs').innerHTML='';
 }
+// Mac 工具栏、窗口恢复与键盘刷新共用当前页面，保留输入和待确认的请求编号。
+function refreshEnsemble(){
+  if(!token)return false;
+  if(connected)sync();else connect();
+  return true;
+}
 async function connect(){
   clearTimeout(retry);stream?.abort();
   if(!token)return locked();
@@ -1146,6 +1325,7 @@ async function connect(){
     const resp=await fetch('/api/events',{signal:controller.signal,headers:headers(),cache:'no-store',credentials:'omit'});
     if(stream!==controller)return;
     if(resp.status===401)return locked();
+    if(resp.status===409)return holdDirectory();
     if(!resp.ok||!resp.body)throw Error('实时连接中断');
     const reader=resp.body.getReader(), decoder=new TextDecoder();
     let pending='',first=true;
@@ -1159,7 +1339,7 @@ async function connect(){
       if(!update&&!blocks.includes(': alive'))continue;
       clearTimeout(timer);
       // 最后一次变更可能恰逢请求失败，借下一次心跳重新取状态。
-      if(first||!loaded||syncFailed||current?.running||update)await sync();
+      if(first||!loaded||syncFailed||current?.running||update)await sync(undefined,undefined,controller);
       if(stream!==controller)return;
       first=false;
       connected=loaded&&!syncFailed;
@@ -1170,6 +1350,7 @@ async function connect(){
   }catch{/* 超时、网络断开和服务退出统一重连。 */}
   finally{clearTimeout(timer)}
   if(stream!==controller)return;
+  if(directoryHold)return holdDirectory();
   controller.abort();
   connected=false;connection('lost','重连中');
   await sync();
@@ -1327,11 +1508,12 @@ function help(){
     ${loaded?`<p>需要自定义程序或手填验收条件时，可使用${button('manual','高级登记','link')}。</p>`:''}
     <h3>实时会话</h3><p>点关系图中的角色查看公开回复、交接和工具进度。实线表示上游交接，虚线表示调整后接续。点「跟随进度」回到正在工作的角色。</p>
     <p>在进行中的角色下直接发送新方向。也可只改模型或推理强度，点「应用调整」。这会丢弃本步临时修改，另用一次调用从本步起点重做。并行角色继续执行。</p>
-    <p>任务发起后就在这里显示原问题、进度和公开回复。点角色切换会话，结束后点「回看对话」查看或复制本机记录。无需再去 Codex 点运行。</p>
+    <p>点「查找对话」按角色、步骤或关键词搜索已加载的会话。需要追溯更早的交接时，点「加载更早的会话」。结束后可回看或复制公开消息，无需再去 Codex 点运行。</p>
     <p>需要你确认的信息会出现在任务底部。输入后按回车即可继续，按 Shift + 回车换行。普通交接记录不会发送给模型。出现「待验收」后，点「查看结果」核对报告或补丁。</p>
     <p>如果目录内容有变化，点「按当前内容继续」可用新副本重做未完成的只读步骤。已有成果和补丁仍需核对原版本。「用原需求新建」会保留原任务，新任务单独计量。</p>
     <p>单次会话连续 10 分钟没有进展或总计达到 30 分钟时停止。可用断点会显示剩余调用次数。预算不足时，核对原需求后可新建任务，单独计费。</p>
     <h3>暂停与终止</h3><p>执行中可点「暂停」，再点「恢复任务」继续。没有断点时，未完成的步骤会重新执行。「终止」保留记录，无法恢复执行。子任务只支持暂停和恢复。</p>
+    <p>若后台意外退出，先确认原进程已停止且已收回写权限，再点「收回任务」。系统会检查执行锁，收回后不会自动调用模型。</p>
     <h3>待办与追溯</h3><p>点铃铛查看待办、已归档任务和回收站。点击待办直达对应记录。点「协作脉络」按实际事件查看上下游、时间线和复核证据。已验收的整组任务可以归档，删除的独立任务可在回收站恢复。</p>
     <h3>快速定位</h3><p>按 ⌘ K 或 Ctrl K 搜索任务。用上下方向键选择，按回车打开。点「待检查」集中查看需要监督、复核或验收的任务。</p>
     <h3>拆分与依赖</h3><p>从执行中的任务点「拆分任务」，勾选需要先验收的同级任务。点击前置任务可查看对应的交付记录。全部前置验收后才能执行。未设置前置的任务可独立推进。</p>
@@ -1425,7 +1607,7 @@ async function insights(){
     view.textContent='暂时无法读取协作成效，请确认本机服务已更新并重新打开。';
   }
 }
-const sameRun=(a,b)=>['resumable','resume_mode','resume_tokens','resume_reserve','resume_rigorous','resume_verify','resume_issue','resume_refreshable','running','run_blocked','launch_issue','jobId','control','question','weather_city_needed','calls_used','calls_limit','interruption','budget_blocked']
+const sameRun=(a,b)=>['resumable','resume_planning','resume_mode','resume_tokens','resume_reserve','resume_rigorous','resume_verify','resume_issue','resume_refreshable','running','run_blocked','launch_issue','jobId','control','question','weather_city_needed','calls_used','calls_limit','interruption','budget_blocked']
   .every(k=>a[k]===b[k])&&JSON.stringify(a.run_modes)===JSON.stringify(b.run_modes);
 const runBusy=t=>!!(t.running||pendingRuns.get(t.id)?.busy);
 const singleTask=t=>!t.high&&!t.waiting_for?.length&&!Object.keys(t.children||{}).length&&!tasks.some(x=>x.parent===t.id);
@@ -1437,9 +1619,9 @@ function canTransfer(t){
     !/^run-/i.test(signer)&&!!t.run_modes&&!t.run_blocked&&singleTask(t)&&!runBusy(t);
 }
 const customVerify=t=>t.resumable&&t.resume_mode==='write'&&!t.resume_verify;
-const resumeLocked=t=>['identity','invalid','verify'].includes(resumeIssue(t));
+const resumeLocked=t=>['identity','invalid','verify','repair'].includes(resumeIssue(t));
 const needsRestore=t=>!t.resume_refreshable&&['baseline','legacy'].includes(resumeIssue(t));
-const canUseTerminal=t=>!t.control&&!t.question&&!t.budget_blocked&&canRun(t)&&(!t.run_blocked||customVerify(t));
+const canUseTerminal=t=>!t.control&&!t.question&&!t.budget_blocked&&resumeIssue(t)!=='repair'&&canRun(t)&&(!t.run_blocked||customVerify(t));
 const canReply=t=>!!t.question&&canRun(t)&&!t.budget_blocked&&!t.run_blocked&&!customVerify(t)&&!resumeLocked(t);
 const canPause=t=>t?.running&&!!t.jobId&&!t.control;
 const canStop=t=>t&&!t.parent&&(canPause(t)||t.control==='paused'&&!runBusy(t));
@@ -1476,7 +1658,7 @@ function runBar(t){
     plainDirectory?'只读分析筛选后的源码和说明。':mode==='read'?'只读分析隔离副本。':'在隔离副本中分析或生成补丁。';
   const budget=(paused&&!t.resumable?'没有可用断点，未完成的步骤会重新执行。':'')+(t.resumable?count||'沿用原预算。':preferences.calls?'最多调用 '+Number(preferences.calls)+' 次。':'');
   const label=restore?(t.question?'恢复原内容后发送':'恢复原内容后重试'):t.question?'发送并继续':t.resume_refreshable?'按当前内容继续':
-    paused?'恢复任务':transfer?'交给 Agent':t.state==='review'?'继续复核':t.resumable?'继续执行':'开始执行';
+    t.resume_planning?'继续规划':paused?'恢复任务':transfer?'交给 Agent':t.state==='review'?'继续复核':t.resumable?'继续执行':'开始执行';
   const failure=runErrors.get(t.id);
   const matching=failure?.rev===t.rev&&failure.agent===agent;
   const editLimit=matching&&failure.minimumCalls&&!t.resumable;
@@ -1620,7 +1802,7 @@ function runCommand(t,path,options){
   if(!clients.includes(agent))throw Error('请先选择本次执行的 Agent。');
   if(options.reviewer&&!clients.includes(options.reviewer))throw Error('请重新选择复核 Agent。');
   if(options.fallback)throw Error('不再自动选择备选客户端，请手动指定 Agent。');
-  const resume=t.state==='review'||!!options.resume;
+  const resume=t.state==='review'||t.resumable||!!options.resume;
   if(resume&&(!t.resumable||!['read','write'].includes(t.resume_mode)))throw Error('没有可用的恢复记录，请刷新任务。');
   if(resume&&t.resume_tokens!=null&&usesDSH(options))throw Error(inheritedBudgetHint);
   if((options.tokens||options.reserve)&&usesDSH(options))throw Error(dshBudgetHint);
@@ -1669,8 +1851,7 @@ function runDialog(chosen=tabAgent){
   if(!canUseTerminal(t))return;
   popup('生成终端命令',`<p>#${t.id} · ${esc(t.title)}</p>
     <p class="body">${esc(path)}</p>
-    ${t.resumable?`<label class="checkbox"><input type="checkbox" name="resume" ${t.state==='review'?'checked disabled':''}>从中断处继续</label>
-    <p>续作沿用原模式和验收要求，已用额度继续累计。${t.resume_tokens!=null?'原 Token 阈值为 '+esc(t.resume_tokens)+'，续作需全程使用支持计量的执行器。':''}${t.resume_verify?'已沿用内置差异检查。':t.resume_mode==='write'?'生成补丁需重新填写原验证命令。':''}</p>`:''}
+    ${t.resumable?`<p>自动从断点继续，沿用原模式和验收要求，已用额度继续累计。${t.resume_tokens!=null?'原 Token 阈值为 '+esc(t.resume_tokens)+'，续作需全程使用支持计量的执行器。':''}${t.resume_verify?'已沿用内置差异检查。':t.resume_mode==='write'?'生成补丁需重新填写原验证命令。':''}</p>`:''}
     <div class="row">
       <label class="grow">执行 Agent<select name="agent" required autocomplete="off" aria-describedby="modelHint">${agentOptions}</select></label>
       <label class="grow">运行方式<select name="mode"><option value="read">只读分析</option>
@@ -1702,21 +1883,13 @@ function runDialog(chosen=tabAgent){
       await copy(runCommand(t,path,data));
     });
   const form=modal.querySelector('form');
-  const {agent,mode,verify,resume,tokens,reserve,rigorous}=form.elements;
+  const {agent,mode,verify,tokens,reserve,rigorous}=form.elements;
   agent.value=clients.includes(chosen)?chosen:'';
-  let original,wasContinuing,callsEdited=false;
+  const continuing=!!t.resumable;
+  form.elements.calls.value=continuing?'':preferences.calls;
+  form.elements.calls.placeholder=continuing?'沿用原上限':'默认 9 次';
   function preview(event){
-    if(event?.target===form.elements.calls)callsEdited=true;
-    const continuing=!!resume?.checked;
-    if(!callsEdited&&wasContinuing!==continuing){
-      form.elements.calls.value=continuing?'':preferences.calls;
-      wasContinuing=continuing;
-    }
-    form.elements.calls.placeholder=continuing?'沿用原上限':'默认 9 次';
-    if(continuing&&!original)original=[mode.value,rigorous.checked];
-    if(!continuing&&original){[mode.value,rigorous.checked]=original;original=null}
-    if(event&&(event.target===resume||event.target===agent)){
-      if(event.target===resume&&!tabAgent)agent.value='';
+    if(event?.target===agent){
       if(form.elements.reviewer)form.elements.reviewer.value='';
       verify.value='';
       if(form.elements.executor)form.elements.executor.value='';
@@ -1809,6 +1982,13 @@ function bindPrompt(form,initial){
   send.setAttribute('data-hotkey',shortcut+' ↵');
   prompt.value=initial??draft?.prompt??'';
   agent.value=tabAgent;
+  // 回执与任务列表可能先后到达。仅重建仍被这次提交锁住的首页，保留其他草稿。
+  function unlockHome(){
+    const home=$('content').querySelector('.quickTask');
+    if(!home?.elements.prompt.readOnly)return;
+    home.innerHTML=(draft?.limit!=null?limitField(draft.limit):'')+promptFields();
+    bindPrompt(home);
+  }
   function preview(){
     const selected=nativeAgent(agent.value),busy=!!pendingPrompt?.busy;
     agent.disabled=prompt.readOnly=busy;
@@ -1836,7 +2016,7 @@ function bindPrompt(form,initial){
   };
   form.onsubmit=async e=>{
     e.preventDefault();
-    if(send.disabled||pendingPrompt?.busy)return;
+    if(send.disabled||pendingPrompt?.busy||directoryHold)return;
     if(!loaded||key!==rootKey||session!==instance||!/^[0-9a-f]{24}$/.test(key)){
       error.textContent='目录或连接已变化，请核对项目后重新打开。';return;
     }
@@ -1866,17 +2046,32 @@ function bindPrompt(form,initial){
         draft={prompt:prompt.value,limit:runLimit.value};
         runLimit.focus();
       }
-      preview();updateAuthViews();
+      preview();unlockHome();updateAuthViews();
       const msg=err.status?err.message:'尚未确认是否发起成功。请检查连接，保留原内容重试。';
       error.textContent=msg;
       if(!form.isConnected)toast(msg);
       return;
     }
     if(session!==instance||key!==rootKey)return;
+    if(directoryHold){
+      pendingPrompt.busy=false;
+      preview();updateAuthViews();
+      error.textContent='原项目已收到请求，请先核对任务列表。';
+      return;
+    }
     pendingPrompt=draft=null;
+    unlockHome();
     updateAuthViews();
     if(data.agent!==tabAgent)rememberAgent(data.agent);
     if(modal.contains(form))modal.close();
+    if(result.state==='trash'||result.state==='archive'){
+      const trash=result.state==='trash',where=trash?'回收站':'已归档';
+      launchNotice=null;
+      if(!modal.open)popup('原任务已移至「'+where+'」',`<p>${esc(result.reason)}</p>
+        <div class="foot">${button(trash?'trash':'archiveList','打开'+where,'primary',trash?'trash':'archive')}</div>`);
+      else toast(result.reason);
+      await sync();return;
+    }
     launchNotice=result.reason?result:null;
     $('search').value='';filter='all';
     await sync(result.id);
@@ -2074,6 +2269,7 @@ document.addEventListener('click',async e=>{
         }
         break;
       case 'delete':case 'terminate':confirmControl(d.do,current);break;
+      case 'reclaim':confirmReclaim(current);break;
       case 'archive':confirmArchive(current);break;
       case 'restore':
         b.disabled=true;
@@ -2120,7 +2316,7 @@ document.addEventListener('click',async e=>{
         break;
       }
       case 'insights':await insights();break;
-      case 'refresh':await sync();break;
+      case 'refresh':if(directoryHold)connect();else await sync();break;
       case 'reconnect':connect();break;
       case 'step':step(d.step);break;
       case 'flag':step('flag');break;
@@ -2128,6 +2324,7 @@ document.addEventListener('click',async e=>{
       case 'jump':jump(Number(d.seq));break;
       case 'sessions':showSessions(current);break;
       case 'readChat':readChat(current,d.id);break;
+      case 'chatIndex':chatIndex(current);break;
       case 'copyChat':if($('chatTranscript'))await copy($('chatTranscript').innerText);break;
       case 'copySession':{
         const chat=current?.conversations?.find(c=>c.id===d.id);
@@ -2158,7 +2355,7 @@ document.addEventListener('click',async e=>{
   }catch(err){toast(err.message)}
 });
 matchMedia('(max-width:720px)').addEventListener('change',()=>{if(loaded)sync()});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&token)connected?sync():connect()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!directoryHold)refreshEnsemble()});
 // 只更新当前任务的时间提示，不增加服务请求，也不触发会话或任务重绘。
 if(typeof setInterval==='function')setInterval(()=>{
   const hint=$('activity');

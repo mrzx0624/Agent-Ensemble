@@ -2,6 +2,7 @@
 """在终端和多个 MCP 客户端之间共享任务、交接和复核记录。"""
 import argparse
 import json
+import os
 from pathlib import Path
 import shlex
 import sqlite3
@@ -180,7 +181,7 @@ def cli():
     project = a.project.expanduser()
     if existing:
         project = canonical(project)
-        root_key(project, getattr(a, "root_key", None))
+        project_key = root_key(project, getattr(a, "root_key", None))
     else:
         project = project_path(project)
     if existing and not project.is_dir():
@@ -243,7 +244,15 @@ def cli():
     if a.cmd == "list":
         return board.invoke(TOOL_PREFIX+"list", {k: v for k, v in vars(a).items() if k in ("id", "after") and v is not None})
     if a.cmd == "recover":
-        return board.invoke(TOOL_PREFIX+"step", json.loads(a.data), recover=True)
+        from contextlib import ExitStack
+        from workflow import _run_directory, validate
+        data = validate(TOOL_PREFIX+"step", json.loads(a.data))
+        # 自主执行仅支持 POSIX。与控制台按同一顺序持锁到停写记录提交。
+        with ExitStack() as locks:
+            if os.name == "posix":
+                locks.enter_context(runner.project_lock(project, project_key, True))
+                locks.enter_context(_run_directory(store, data["id"]))
+            return board.invoke(TOOL_PREFIX+"step", data, recover=True)
     return board.invoke(TOOL_PREFIX+a.cmd, json.loads(sys.stdin.read() if a.data == "-" else a.data))
 
 

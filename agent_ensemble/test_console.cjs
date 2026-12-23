@@ -9,7 +9,6 @@ const elements = {};
 for (const [name, value] of Object.entries({entry:'installed', agent:'', mode:'read', verify:'', calls:'', tokens:'', reserve:'', priority:'normal'}))
   elements[name] = {value};
 elements.rigorous = {value:'on', checked:false};
-elements.resume = {value:'on', checked:false};
 const noop = ()=>{};
 const send={};
 const form = {elements, querySelector:selector=>selector==='[type=submit]'?send:{focus:noop}};
@@ -74,7 +73,7 @@ for(const [title,level] of [['调研图表库',0],['修改提示文案',1],['修
   assert.equal(run(`inferRoute('${title}','').level`),level);
 assert.equal(run("inferRoute('修改展示','',false,2).level"),3);
 run(`project="/workspace/演示";entryPath="/cli app/agent-ensemble.pyz";storeDir="/data/Team's";
-     preferences.calls="5";current={id:1,rev:3,state:"ready",level:2,resumable:true,resume_mode:"read"};runDialog();`);
+     preferences.calls="5";current={id:1,rev:3,state:"ready",level:2,resumable:false,resume_mode:"read"};runDialog();`);
 const preview=()=>node('runPreview').value;
 const input=(key,change)=>{Object.assign(elements[key],change);form.oninput({target:elements[key]})};
 assert.equal(preview(),'');
@@ -112,20 +111,22 @@ input('tokens',{value:''});
 input('priority',{value:'low'});
 assert.match(preview(),/ --priority low /);
 input('priority',{value:'normal'});
-input('resume',{checked:true});
+run("current.resumable=true;runDialog()");
+assert.doesNotMatch(node('modal').innerHTML,/name="resume"/);
+assert.match(run("runCommand(current,project,{agent:'codex',resume:false})"),/ --resume$/);
 assert.equal(preview(),'');
 assert.equal(node('modelHint').hidden,true);
 input('agent',{value:'codex'});
 assert.match(preview(),/ --resume$/);
 assert.equal(elements.rigorous.disabled,true);
 assert.equal(elements.rigorous.checked,false);
-input('resume',{checked:false});
+run("current.resumable=false;runDialog()");
 assert.equal(preview(),'');
 input('agent',{value:'codex'});
+input('rigorous',{checked:true});
 assert.match(preview(),/ --rigorous /);
 input('rigorous',{checked:false});
-run('Object.assign(current,{resume_rigorous:true,resume_tokens:3600,resume_reserve:600})');
-input('resume',{checked:true});
+run('Object.assign(current,{resumable:true,resume_rigorous:true,resume_tokens:3600,resume_reserve:600});runDialog()');
 assert.equal(preview(),'');
 input('agent',{value:'codex'});
 assert.equal(elements.rigorous.checked,true);
@@ -140,14 +141,14 @@ input('tokens',{value:''});
 input('reserve',{value:'3600'});
 assert.match(preview(),/ --resume --reserve-tokens 3600$/);
 input('reserve',{value:''});
-run('Object.assign(current,{resume_rigorous:false,resume_tokens:null,resume_reserve:null})');
+run('Object.assign(current,{resumable:false,resume_rigorous:false,resume_tokens:null,resume_reserve:null});runDialog()');
+input('rigorous',{checked:false});
 input('calls',{value:'2'});
-input('resume',{checked:false});
 assert.equal(preview(),'');
 input('agent',{value:'codex'});
 assert.match(preview(),/ --max-calls 2$/);
+run("current.resumable=true;runDialog()");
 input('calls',{value:'3'});
-input('resume',{checked:true});
 assert.equal(preview(),'');
 input('agent',{value:'codex'});
 assert.match(preview(),/ --resume --max-calls 3$/);
@@ -172,8 +173,6 @@ run("current.resume_verify='git diff --check --no-ext-diff --no-textconv HEAD --
 assert.equal(elements.verify.readOnly,true);
 assert.match(preview(),/--verify 'git diff --check --no-ext-diff --no-textconv HEAD --'/);
 run('delete current.resume_verify');
-const resumeField=elements.resume;
-delete elements.resume;
 run("current.resumable=false;runDialog()");
 assert.equal(send.disabled,true);
 assert.equal(preview(),'');
@@ -183,7 +182,6 @@ run("runDialog('dsh')");
 assert.equal(send.disabled,false);
 assert.match(preview(),/--agent dsh/);
 assert.equal(node('modelHint').hidden,false);
-elements.resume=resumeField;
 assert.throws(()=>run("shellQuote('坏路径\\n')"),/控制字符/);
 run(`tasks=Array.from({length:1000},(_,i)=>({id:i+1,level:2,title:"日志 "+i,role:"行简",updated:"2026-01-02",state:"review"}));index()`);
 assert.equal(node('taskList').innerHTML.match(/data-task=/g).length,40);
@@ -315,7 +313,6 @@ run('draw({...current,rev:2,launch_issue:"已过期"})');
 assert.doesNotMatch(node('content').innerHTML,/临时回执|已过期/);
 run('launchNotice=null;draw({...current,rev:1,launch_issue:"请核对环境"})');
 assert.match(node('content').innerHTML,/请核对环境/);
-elements.resume.checked=false;
 run("tabAgent='codex';runDialog()");
 assert.equal(elements.agent.value,'codex');
 assert.match(preview(),/--agent codex/);
@@ -571,6 +568,50 @@ async function quickTasks(){
   assert.equal(error.textContent,'原任务已永久删除');
   respond=null;await submit();
   assert.notEqual(requests.at(-1).requestId,requests.at(-2).requestId);
+  run("promptDialog()");
+  prompt.value='超时后重试';quick.oninput();
+  respond=()=>({id:45,started:false,state:'trash',reason:'任务 #45 已移入回收站，未重复执行。'});
+  await submit();
+  assert.notEqual(selected,45);
+  assert.match(node('modal').innerHTML,/已移入回收站.*打开回收站/s);
+  // 首页的首次提交可能已收到回执，但列表读取失败，或原任务已被移走。
+  const contains=node('modal').contains;
+  node('modal').contains=()=>false;
+  home.innerHTML='';
+  let offline=true;
+  context.homeSync=syncState;
+  context.homeApi=async(name,data)=>{
+    if(name!=='state')return context.apiCall(name,data);
+    if(offline)throw TypeError('offline');
+    return run('({project,instance,rootKey,tasks:[]})');
+  };
+  run('current=selected=null;tasks=[];api=homeApi;sync=homeSync;welcome()');
+  prompt.value='首页断线';quick.oninput();
+  respond=()=>{throw TypeError('未收到回执')};
+  await submit();
+  assert.equal(prompt.readOnly,false);
+  assert.equal(send.disabled,false);
+  assert.equal(run('draft.prompt'),'首页断线');
+  assert.equal(run('pendingPrompt.id'),requests.at(-1).requestId);
+  respond=null;
+  await submit();
+  assert.equal(requests.at(-1).requestId,requests.at(-2).requestId);
+  assert.equal(run('syncFailed'),true);
+  assert.equal(prompt.readOnly,false);
+  assert.equal(prompt.value,'');
+  assert.equal(agent.disabled,false);
+  assert.equal(send.textContent,'开始执行');
+  offline=false;
+  await syncState();
+  prompt.value='已移走的需求';quick.oninput();
+  respond=()=>({id:46,state:'archive',started:false,reason:'任务 #46 已归档。'});
+  await submit();
+  assert.equal(run('pendingPrompt'),null);
+  assert.equal(prompt.readOnly,false);
+  assert.equal(prompt.value,'');
+  prompt.value='下一条需求';quick.oninput();
+  assert.equal(send.disabled,false);
+  node('modal').contains=contains;
 }
 async function streamHealth(){
   const timers=new Map(),packets=[];
@@ -602,15 +643,94 @@ async function streamHealth(){
   packets.at(-1)('\n');await tick();
   assert.equal(node('status').textContent,'实时同步');
   assert.equal(reads,2);
+  const originalStream=signal;
+  evaluate("draft={prompt:'未发送'};pendingPrompt={id:'same-request'}");
+  assert.equal(evaluate('refreshEnsemble()'),true);
+  assert.strictEqual(signal,originalStream);
+  assert.equal(evaluate('draft.prompt+pendingPrompt.id'),'未发送same-request');
+  assert.equal(reads,3);
   const watch=timers.get(25000);
   packets.at(-1)(': alive\n\n');await tick();
   assert.notEqual(watch,timers.get(25000));
-  assert.equal(reads,2);
-  timers.get(25000)();await connection;
   assert.equal(reads,3);
+  timers.get(25000)();await connection;
+  assert.equal(reads,4);
   assert.equal(evaluate('connected'),false);
   assert.equal(timers.size,1);
   assert.ok(timers.has(2500));
+}
+async function directoryRecovery(){
+  const timers=new Map(),requests=[],handlers={},signals=[];
+  const input={readOnly:false,dataset:{}},send={disabled:false,dataset:{},setAttribute:noop};
+  const agent={disabled:false,dataset:{}};
+  const home={elements:{prompt:input,agent},isConnected:true,querySelector:q=>q==='[type=submit]'?send:{}};
+  const retry={disabled:false,dataset:{do:'reconnect'}};
+  const original={project:'/demo',rootKey:'a'.repeat(24),instance:'old',tasks:[]};
+  let status=409,snapshot=original,failPost;
+  const state=vm.createContext({...context,AbortController,TextDecoder,location:{hash:''},
+    webkit:{messageHandlers:{projectUnavailable:{postMessage:msg=>signals.push(msg)}}},home,
+    document:{...context.document,addEventListener:(name,fn)=>handlers[name]=fn,
+      querySelectorAll:q=>q.includes('button:enabled')?[input,agent,send,retry].filter(field=>!field.disabled):[]},
+    setTimeout(fn,ms){timers.set(ms,fn);return ms},clearTimeout:id=>timers.delete(id),
+    fetch:async(url,opts)=>{
+      requests.push(url);
+      if(url==='/api/prompt')return new Promise((_,reject)=>failPost=reject);
+      if(url==='/api/events'&&status===200){
+        let first=true;
+        return {ok:true,body:{getReader:()=>({read(){
+          if(first){first=false;return Promise.resolve({value:new TextEncoder().encode('data: initial\n\n')})}
+          return new Promise((_,reject)=>opts.signal.addEventListener('abort',()=>reject(Error('closed'))));
+        }})}};
+      }
+      return {ok:status===200,status,json:async()=>status===200?snapshot:{error:'冲突'}};
+    }});
+  const evaluate=script=>vm.runInContext(script,state);
+  evaluate(source.replace(/\nconnect\(\);\s*$/,''));
+  node('modal').open=false;
+  node('content').querySelector=q=>q==='.quickTask'?home:null;
+  evaluate("token='test';loaded=true;project='/demo';rootKey='a'.repeat(24);instance='old';tabAgent='dsh';bindPrompt(home)");
+  input.value='待确认的输入';home.oninput();
+  await assert.rejects(evaluate("api('step',{id:1})"),e=>e.status===409);
+  assert.equal(send.disabled,false);
+  const submit=home.onsubmit({preventDefault:noop});
+  const requestId=evaluate('pendingPrompt.id');
+  await evaluate('connect()');
+  assert.deepEqual(requests,['/api/step','/api/prompt','/api/events']);
+  failPost(TypeError('未收到回执'));await submit;
+  assert.equal(timers.has(2500),false);
+  assert.equal(input.value,'待确认的输入');
+  assert.equal(input.readOnly,true);
+  assert.equal(send.disabled,true);
+  assert.equal(retry.disabled,false);
+  handlers.visibilitychange();
+  await evaluate('sync()');
+  await assert.rejects(evaluate("api('prompt',{requestId:'original'})"),/目录/);
+  assert.equal(requests.length,3);
+  status=200;
+  for(const change of [{project:'/other'},{rootKey:'b'.repeat(24)},{instance:'new'}]){
+    snapshot={...original,...change};
+    await evaluate('connect()');
+    assert.equal(send.disabled,true);
+    assert.equal(evaluate('instance'),'old');
+    assert.equal(evaluate('pendingPrompt.id'),requestId);
+  }
+  assert.deepEqual(signals,['moved']);
+  snapshot=original;
+  const reconnect=evaluate('connect()');
+  await new Promise(setImmediate);
+  assert.equal(send.disabled,false);
+  assert.equal(input.readOnly,false);
+  assert.deepEqual(signals,['moved','available']);
+  assert.equal(evaluate('draft.prompt+pendingPrompt.id'),'待确认的输入'+requestId);
+  status=409;
+  await evaluate('sync()');await reconnect;
+  assert.equal(send.disabled,true);
+  assert.equal(timers.has(2500),false);
+  status=401;
+  await evaluate('connect()');
+  assert.equal(evaluate('token===null&&draft===null&&pendingPrompt===null'),true);
+  assert.equal(evaluate('refreshEnsemble()'),false);
+  assert.equal(requests.filter(url=>url==='/api/prompt').length,1);
 }
 async function existingRuns(){
   // 仅取消等待中的请求。断线重试仍沿用同一编号，不让「正在发起」永久占用按钮。
@@ -784,6 +904,8 @@ async function existingRuns(){
   respond=success;await start();
   assert.equal(requests.at(-1).calls,5);
   assert.equal(run("preferences.calls"),'1');
+  run("openTask({resumable:true,resume_planning:true,calls_used:1,calls_limit:4})");
+  assert.match(actions.innerHTML,/已用 1 次.*剩余 3 次.*继续规划/s);
   await streamHealth();
 }
 async function codexAccess(){
@@ -899,9 +1021,15 @@ async function conversationsAndControl(){
   const ref='019a1234-1234-4567-b890-123456789abc',at='2026-01-02T10:20:30Z';
   const chat={id:'one',agent:'codex',ref,role:'分析',role_label:'知微 · 分析',step:1,model:'mini',effort:'high',
     started:at,updated:at,status:'running',native:false,goal:'对比方法<unsafe>',events:[],prior:[]};
+  const pages=[];
   let task=run("({...weather,running:true,jobId:'job-a',conversations:[]})");
   let trashed=[{id:42,title:'任务<unsafe>',rev:2,at},{id:43,title:'另一项',rev:3,at}];
   context.liveApi=async(name,data)=>{
+    if(name.startsWith('tasks/41/conversations/')){
+      pages.push(name);
+      return {id:41,hasEarlier:false,conversations:[{...chat,status:'completed',id:'early',role_label:'明澈 · 评审',
+        events:[{kind:'message',at,text:'更早的结果<old>'},{kind:'reasoning',at,text:'私有内容'}]}]};
+    }
     if(name==='state')return {project:run('project'),instance:run('instance'),rootKey:run('rootKey'),tasks:[{...task}]};
     if(name==='tasks/41')return {...task};
     if(name==='trash')return trashed.slice();
@@ -1000,6 +1128,64 @@ async function conversationsAndControl(){
   assert.equal(requests.length,0);
   modal.close();
   assert.doesNotMatch(panel.innerHTML,/<unsafe>/);
+  task={...task,conversationCount:3,hasEarlier:true};
+  await syncState();
+  assert.match(panel.innerHTML,/共 3 个会话/);
+  assert.match(panel.innerHTML,/查找对话/);
+  await click('chatIndex');
+  const search=node('chatQuery'),found=node('chatMatches'),older=node('earlierChats');
+  assert.match(found.innerHTML,/知微/);
+  assert.equal(older.hidden,false);
+  search.value='更早的结果';search.oninput();
+  assert.doesNotMatch(found.innerHTML,/知微/);
+  await Promise.all([older.onclick(),older.onclick()]);
+  assert.deepEqual(pages,['tasks/41/conversations/one']);
+  assert.equal(older.hidden,true);
+  assert.match(found.innerHTML,/明澈.*更早的结果.*&lt;old&gt;/s);
+  assert.doesNotMatch(found.innerHTML,/私有内容|<old>|<unsafe>/);
+  const previous=task.conversations;
+  search.value='最新结果';search.oninput();
+  task.conversations=[finished,{...finished,id:'two',events:[{kind:'message',at,text:'最新结果'}]}];
+  await syncState();
+  assert.match(found.innerHTML,/最新结果/);
+  assert.doesNotMatch(found.innerHTML,/查看实时会话/);
+  search.value='更早的结果';search.oninput();
+  assert.match(found.innerHTML,/明澈/);
+  // 旧页已加载，后台新开一条会话后第一页前移一格，交叠的记录只保留一次。
+  task.conversations=[task.conversations[1],{...finished,id:'three',events:[{kind:'message',at,text:'新开会话'}]}];
+  task.conversationCount=4;
+  await syncState();
+  assert.match(node('chatCount').textContent,/已加载 4 \/ 4/);
+  assert.match(found.innerHTML,/明澈/);
+  search.value='';search.oninput();
+  assert.equal((found.innerHTML.match(/data-chat="two"/g)||[]).length,1);
+  assert.match(found.innerHTML,/新开会话/);
+  search.value='更早的结果';search.oninput();
+  found.onclick({target:{closest:()=>({dataset:{chat:'early'}})}});
+  assert.match(modal.innerHTML,/回看对话.*更早的结果&lt;old&gt;/s);
+  assert.doesNotMatch(modal.innerHTML,/私有内容/);
+  node('backToChats').onclick();
+  assert.equal(search.value,'更早的结果');
+  search.value='私有内容';search.oninput();
+  assert.doesNotMatch(found.innerHTML,/明澈/);
+  assert.equal(requests.length,0);
+  // 请求旧页时断线，重连后最新一页已不再和原先重叠。
+  task.conversations=previous;
+  await syncState();
+  await click('chatIndex');
+  const wait=older.onclick();
+  run("current={...current,conversationCount:65,conversations:[{...current.conversations[1],id:'newest'}]};$('chatIndex').refreshChats(current)");
+  await wait;
+  assert.equal(older.hidden,false);
+  assert.doesNotMatch(found.innerHTML,/更早的结果/);
+  assert.match(node('chatCount').textContent,/1 \x2f 65/);
+  run("current={...current,conversationCount:66,conversations:[{...current.conversations[0],id:'last'}]};$('chatIndex').refreshChats(current)");
+  assert.equal((found.innerHTML.match(/查看实时会话/g)||[]).length,1);
+  modal.close();
+  delete task.conversationCount;delete task.hasEarlier;
+  task.conversations=[previous[1]];
+  await syncState();
+  assert.equal(run("chatSelection.has(current.id)"),false);
   const adjust={model:'mini',effort:'high',models:{mini:['low','high'],main:['medium','high']}};
   task.conversations=[finished,{...chat,id:'two',prior:['one'],adjust}];
   run("chatSelection.clear()");
@@ -1052,6 +1238,26 @@ async function conversationsAndControl(){
   task={...task,rev:1};await syncState();
   await click('pause');
   assert.deepEqual(requests.pop(),{name:'control',id:41,rev:1,rootKey:'e'.repeat(24),jobId:'job-b',action:'pause'});
+  const beforeLoss=task;
+  task={...task,rev:3,running:false,jobId:undefined,state:'active',owner:['local','run-0123456789abcdef'],lead:['local','local'],automatic_claim:true};
+  await syncState();
+  assert.match(actions.innerHTML,/其他进程.*收回任务/s);
+  for(const altered of ["running:true","automatic_claim:false","lead:['local','other']","parent:1","high:true","owner:['local','human']"])
+    assert.equal(run(`canReclaim({...current,${altered}})`),false);
+  await click('reclaim');
+  assert.match(modal.innerHTML,/原执行进程.*停止.*写入权限.*不会自动执行/s);
+  assert.equal(requests.length,0);
+  await click('cancel');
+  await click('reclaim');
+  task={...task,rev:4};await syncState();
+  await form.onsubmit({preventDefault:noop});
+  assert.equal(requests.length,0);
+  modal.close();
+  await click('reclaim');
+  await form.onsubmit({preventDefault:noop});
+  assert.deepEqual(requests.pop(),{name:'control',id:41,rev:4,rootKey:'e'.repeat(24),action:'reclaim',confirmedStopped:true,
+    ref:'local',owner:'run-0123456789abcdef'});
+  task=beforeLoss;
   for(const control of ['pausing','terminating']){
     task={...task,control};
     await syncState();
@@ -1163,13 +1369,17 @@ async function conversationsAndControl(){
   assert.equal(requests.pop().name,'run');
   assert.equal(run("sameRun(current,{...current,resume_refreshable:true})"),false);
   assert.equal(run("sameRun(current,{...current,resume_issue:'identity'})"),false);
-  for(const issue of ['verify','identity','invalid']){
+  for(const issue of ['verify','identity','invalid','repair']){
     run(`openTask({...outdated,question:null,control:'paused',next:[],resume_issue:'${issue}'})`);
     assert.match(actions.innerHTML,/刷新状态.*用原需求新建.*终止/s);
     assert.doesNotMatch(actions.innerHTML,/data-do="run"|重试|恢复任务/);
     await click('run',{id:41,rev:2});
     assert.equal(requests.length,0);
   }
+  run("openTask({...outdated,question:null,resume_mode:'write',resume_issue:'repair',run_blocked:'无法定位返工范围'})");
+  assert.match(actions.innerHTML,/无法定位返工范围.*用原需求新建/s);
+  assert.equal(run("canUseTerminal(current)"),false);
+  assert.match(run("interrupted(current)"),/返工的步骤/);
   run("openTask({...outdated,question:null,resume_issue:'recheck'})");
   assert.match(actions.innerHTML,/继续执行/);
   assert.doesNotMatch(actions.innerHTML,/用原需求新建/);
@@ -1262,4 +1472,4 @@ async function conversationsAndControl(){
   assert.equal(modal.open,false);
   assert.equal(modal.innerHTML,'');
 }
-newProject().then(submitFields).then(quickTasks).then(existingRuns).then(codexAccess).then(conversationsAndControl).then(()=>console.log('PASS console · live sessions, task controls, new project, workspace agent, Codex auth, prompt, existing task, handover, retry, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));
+newProject().then(submitFields).then(quickTasks).then(existingRuns).then(codexAccess).then(conversationsAndControl).then(directoryRecovery).then(()=>console.log('PASS console · live sessions, task controls, new project, workspace agent, Codex auth, prompt, existing task, handover, retry, directory recovery, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));

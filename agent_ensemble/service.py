@@ -26,7 +26,7 @@ from progress import PROMPT_VERIFY, resume_info
 from projects import root_key
 from workspace import baseline, plain_directory
 
-PROMPT_CAPABILITY = "local-history-trash"
+PROMPT_CAPABILITY = "durable-chat"
 
 
 def diagnostics(project, store, agents, *, allow_plain=True, auth=None):
@@ -96,6 +96,7 @@ def _run_options(task, calls=None):
     require(task["state"] == "ready" or resume and task["state"] == "review", "当前任务不能启动，请刷新查看进度")
     require(not task["waiting_for"], "请先完成前置任务的验收")
     require(not task["children"], "请先处理已拆分的子任务")
+    require(not task.get("run_blocked"), task.get("run_blocked"))
     if resume and "calls_limit" in task:
         require(not task.get("token_blocked"), "原任务的 Token 用量未知或已达上限，无法继续。请核对用量后新建任务。")
         limit = min(calls or task["calls_limit"], task["calls_limit"])
@@ -183,7 +184,7 @@ def _resume_feedback(task, project, key):
         task["resume_issue"] = "invalid"
 
 
-def _snapshot(board, task_id=None):
+def _snapshot(board, task_id=None, *, before=None):
     """Read summaries or one timeline, never the entire history of every task."""
     if not board.path.exists():
         if task_id is not None:
@@ -196,6 +197,10 @@ def _snapshot(board, task_id=None):
         db.execute("BEGIN")
         if task_id is not None:
             t = read(db, task_id)
+            if before is not None:
+                page = dict(id=task_id,events=list(display_events(t)))
+                chats = conversations.history(db,page,before=before)
+                return dict(id=task_id,conversations=chats,hasEarlier=page["hasEarlier"])
             task = dict(summary(t, db, detail=True), **run_status(t), check=t["check"], lead=t["lead"], events=list(display_events(t)),
                         upstream=t["upstream"], children=dict(db.execute("SELECT id,state FROM tasks WHERE parent=?", (task_id,))))
             if task.get("control") != "terminated":
@@ -341,11 +346,25 @@ class ConsoleHTTP(ThreadingHTTPServer):
     def control_task(self, data):
         action, ident, rev = (data.get(k) for k in ("action", "id", "rev"))
         fields = {"action", "id", "rev", "rootKey"}
+        if action == "reclaim":
+            fields |= {"owner", "ref", "confirmedStopped"}
+            require(set(data) == fields and data["confirmedStopped"] is True, "请先确认原进程已停止且写入权限已收回")
         require(set(data) in (fields, fields|{"jobId"}) and data["rootKey"] == self.root_key,
                 "请在原项目中操作")
         require(type(ident) is int and 0 < ident < 2**63 and type(rev) is int and rev > 0, "请核对任务编号和版本")
         with self.launch_lock:
             job = self.jobs.get(ident)
+            if action == "reclaim":
+                # 不能只凭当前服务的 jobs 判断。独立 CLI 也持有目录锁和任务锁。
+                from runner import project_lock
+                from workflow import _run_directory
+                require(not job and os.name == "posix", "请等待执行会话停止")
+                require(isinstance(data["owner"],str) and re.fullmatch(r"run-[0-9a-f]{16}", data["owner"]),
+                        "请核对原执行会话")
+                with project_lock(self.project,self.root_key,True), _run_directory(self.board.path,ident):
+                    return self.board.invoke(TOOL_PREFIX+"step",dict(id=ident,rev=rev,agent="Local",ref=data["ref"],
+                        action="release",note="统筹确认原执行进程已停止，已核对项目和任务的执行锁。"),
+                        recover=True,reclaim_owner=data["owner"])
             if not job:
                 require("jobId" not in data and action in ("delete", "restore", "terminate"), "任务运行状态已改变，请刷新")
                 if action == "terminate":
@@ -353,7 +372,8 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 return self.board.control(ident, rev, action)
             require(action in ("pause", "terminate") and data.get("jobId") == job.key, "任务运行状态已改变，请刷新")
             live = self.task(ident)
-            require(rev == live["rev"], "任务版本已变，请刷新")
+            # 同一运行可跨过普通进度留言。开工、换版、暂停等状态变动仍使旧请求失效。
+            require(live["control_rev"] <= rev <= live["rev"], "任务版本已变，请刷新")
             require(live["state"] in ("active","ready","review") and not live["high"], "任务阶段已变化，请刷新")
             require(not live["parent"] or action == "pause", "子任务仅可暂停")
             require(not job.action or job.action == action, "正在停止任务，请稍后重试")
@@ -370,9 +390,9 @@ class ConsoleHTTP(ThreadingHTTPServer):
             result = self.board.purge(data["items"], running=self.jobs)
             removed = set(result["removed"])
             # 保留防重放标记，清除可能包含任务内容的回执。
-            for request, (signature, reply) in self.receipts.items():
-                if reply["id"] in removed:
-                    self.receipts[request] = signature, dict(id=reply["id"], purged=True)
+            for request, (_, reply) in self.receipts.items():
+                if reply.get("id") in removed:
+                    self.receipts[request] = None, dict(purged=True)
             with self.snapshot_lock:
                 self.snapshot = None
             self.job_epoch += 1
@@ -410,6 +430,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
         require(data["rootKey"] == self.root_key, "项目目录已变化，请重新选择")
         request = data["requestId"]
         require(isinstance(request, str) and re.fullmatch("[a-f0-9]{32}", request), "请求编号无效")
+        request = hashlib.sha256(request.encode()).digest()
         agent, calls = data["agent"], data.get("calls", 9)
         require(agent in ("codex", "dsh") or not existing and agent == "", "请选择工作空间或执行 Agent")
         require(type(calls) is int and 1 <= calls <= 32, "调用上限须为 1 至 32")
@@ -418,12 +439,17 @@ class ConsoleHTTP(ThreadingHTTPServer):
             require(all(type(n) is int and 0 < n < 2**63 for n in (data["id"], rev)), "任务编号或记录版本无效")
         signature = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).digest()
         with self.launch_lock:
-            if request in self.receipts:
-                original, reply = self.receipts[request]
-                require(original == signature, "该请求已提交，请核对原任务")
-                if reply.get("purged"):
+            cached = self.receipts.get(request)
+            receipt = self.board.prompt_receipt(request, (cached[0], cached[1].get("id"), rev) if cached else None)
+            if receipt:
+                original, ident, state, reusable = receipt
+                if ident is None:
                     raise PurgedRequest("原任务已永久删除。若要新建任务，请再次点「开始执行」。")
-                return reply
+                require(original == signature, "该请求已提交，请核对原任务")
+                if reusable:
+                    return cached[1]
+                location = {"trash":"已移入回收站", "archive":"已归档", "done":"已完成"}.get(state, "已登记，请查看最新状态")
+                return dict(id=ident, state=state, started=False, reason=f"任务 #{ident} {location}。本次重试未重复执行。")
             require(not self.stopping.is_set(), "服务正在停止")
             resume = False
             launch = None
@@ -476,7 +502,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 if launch_issue:
                     raise ValueError(launch_issue)
             else:
-                task = self.board.invoke(create, args, launch=launch, launch_issue=launch_issue)
+                task = self.board.invoke(create, args, launch=launch, launch_issue=launch_issue, receipt=(request, signature))
                 ident = task["id"]
             reply = dict(id=ident, state=task["state"], started=False)
             if launch:
@@ -514,7 +540,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
                         raise ValueError("后台未能启动执行，请稍后重试") from None
                     reply["reason"] = "任务已登记，后台未能启动执行，请检查后重试"
             if len(self.receipts) >= 256:
-                oldest = next((k for k, (_, v) in self.receipts.items() if v["id"] not in self.jobs), next(iter(self.receipts)))
+                oldest = next((k for k, (_, v) in self.receipts.items() if v.get("id") not in self.jobs), next(iter(self.receipts)))
                 self.receipts.pop(oldest)
             self.receipts[request] = signature, reply
             return reply
@@ -653,6 +679,9 @@ class Request(BaseHTTPRequestHandler):
             arg = path[len("/api/tasks/"):]
             if arg.isascii() and arg.isdigit() and len(arg) <= 18:
                 return self._send(srv.task(int(arg)))
+            page = re.fullmatch(r"([1-9][0-9]{0,17})/conversations/([0-9a-f]{24})",arg)
+            if page:
+                return self._send(_snapshot(srv.board,int(page[1]),before=page[2]))
         if get and path.startswith("/api/export/"):
             arg = path[len("/api/export/"):]
             if arg.isascii() and arg.isdigit() and len(arg) <= 18:
@@ -841,7 +870,7 @@ def service(args, project, board, entry, asset):
         if args.cmd == "start" and state.get("root_key") != key:
             raise ValueError("目录已变化或后台版本过旧，请先停止旧服务并重新选择目录")
         if args.cmd == "start" and state.get("prompt") != PROMPT_CAPABILITY:
-            raise ValueError("此项目仍在使用旧后台，暂不支持实时会话和任务控制。请在旧客户端点「停止服务」，再用新应用打开同一目录。任务记录会保留。")
+            raise ValueError("此项目正在使用旧后台。请先确认没有进行中的任务，在旧客户端点「停止服务」，再用新应用打开同一目录。已保存的任务记录会保留。")
         if args.cmd == "start" and args.port and args.port != state["port"]:
             raise ValueError("项目已在其他端口运行，请先停止")
         return _public(state)

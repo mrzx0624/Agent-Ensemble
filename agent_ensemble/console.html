@@ -59,6 +59,15 @@ header{height:72px;padding:0 clamp(20px,3.3vw,64px);background:white;border-bott
 .link.danger{color:var(--red)}
 #chatTranscript{margin-top:12px;overflow-wrap:anywhere}
 #chatTranscript h3{margin:18px 0 6px}
+dialog:has(#chatTranscript,#chatIndex){width:min(640px,94vw)}
+#chatQuery{margin:14px 0 6px}
+#chatCount{margin-bottom:6px}
+#chatMatches{max-height:54vh;overflow:auto;overscroll-behavior:contain}
+.chatHit{display:block;width:100%;text-align:left;white-space:normal;padding:12px 8px;border-top:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
+.chatHit:hover,.chatHit:focus-visible{background:var(--tint)}
+.chatHit small{flex:none}
+.chatHit .clip{display:block;margin-top:4px;color:var(--sub)}
+#earlierChats{margin-top:12px}
 main{flex:1;min-height:0;display:grid;grid-template-columns:clamp(270px,26vw,355px) minmax(0,1fr);width:min(94%,1480px);margin:24px auto 28px;border-radius:16px;background:var(--paper);border:1px solid var(--line);overflow:hidden;box-shadow:0 4px 22px #251a4305}
 aside,article{min-width:0;display:flex;flex-direction:column;min-height:0}
 aside{background:#fcfcfd;border-right:1px solid var(--line)}

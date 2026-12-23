@@ -266,6 +266,39 @@ print('{"type":"turn.completed","usage":{"input_tokens":2,"output_tokens":3}}')
 
 
 class LiveConversationTest(unittest.TestCase):
+    def test_earlier_developer_labels_match_timeline_through_review(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE role_sessions(task INTEGER,id TEXT,data TEXT,pid INTEGER,PRIMARY KEY(task,id))")
+
+        def add(n, step=None):
+            item = dict(id=f"{n:024x}", ref=f"session-{n}", agent="codex", step=step,
+                        role="开发" if step else "评审", status="completed", events=[])
+            db.execute("INSERT INTO role_sessions VALUES(?,?,?,?)",(1,item["id"],json.dumps(item),os.getpid()))
+
+        def page():
+            # 步骤 2 先交付，交接记录的默认顺序和启动顺序相反。
+            task = dict(id=1, events=[dict(agent="Codex",ref="session-2",role="行简 · 开发"),
+                                      dict(agent="Codex",ref="session-1",role="修远 · 开发")])
+            result = conversations.history(db, task)
+            self.assertEqual([e["role"] for e in task["events"]], ["修远 · 开发", "行简 · 开发"])
+            return result
+
+        add(1,1)
+        add(2,2)
+        for i in range(3,33):
+            add(i)
+        expected = ["行简 · 开发", "修远 · 开发"]
+        self.assertEqual([c["role_label"] for c in page()[:2]],expected)
+        add(33)
+        self.assertEqual(page()[0]["role_label"],expected[1])
+        add(34)
+        review = page()
+        earlier = conversations.history(db, dict(id=1,events=[]), before=review[0]["id"])
+        self.assertEqual([c["role_label"] for c in earlier],expected)
+        add(35,1)
+        self.assertEqual(page()[-1]["role_label"],expected[0])
+
     def test_mask_secrets_preserves_usage_and_structured_replies(self):
         usage = "消耗 token: 5000，剩余 Token：42"
         result = usage+'，API_KEY：example-key password = "abc def"'

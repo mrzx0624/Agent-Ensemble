@@ -29,7 +29,7 @@ def remaining_calls(task, remaining, independent, rigorous, cases):
     return remaining + reserve
 
 
-def _budget(task, settings, remaining, cap, raw):
+def _budget(task, settings, remaining, cap, raw, *, planning=False):
     limit = settings.get("calls")
     if not raw or type(limit) is not int:
         return {}
@@ -46,6 +46,14 @@ def _budget(task, settings, remaining, cap, raw):
         fields["budget_blocked"] = True
     elif cap and (meter.get("unknown") or type(meter.get("tokens")) is not int or meter["tokens"] >= cap):
         fields.update(budget_blocked=True, token_blocked=True)
+    elif cap and type(settings.get("reservation")) is int:
+        # 规划必须同时留出第一步。已有计划时，可以先串行执行一步，后续按实际消耗再算。
+        slots = needed if planning else needed - max(0, remaining-1)
+        minimum = slots * settings["reservation"]
+        available = cap - meter["tokens"]
+        if available < minimum:
+            fields.update(budget_blocked=True, token_blocked=True,
+                          run_blocked=f"还剩 {available} Token，继续至少需预留 {minimum} Token。请核对预算后新建任务。")
     return fields
 
 
@@ -72,9 +80,14 @@ def resume_info(db, task, *, include_source=False):
         return {}
     if task["level"] and claim.get("scope") != "run/"+str(task["id"]):
         return {}
-    if phase == "work" and task["state"] == "ready" and later == ["release"]:
+    if phase in ("plan", "work", "blocked") and task["state"] == "ready" and later == ["release"]:
         release = next(e for e in reversed(task["events"]) if e["action"] == "release")
         if not release.get("recovered") and (release["ref"] != runner or release["agent"] != "Local"):
+            return {}
+    elif phase in ("work","blocked") and task["state"] == "ready" and not later:
+        # 独立复核退回时占用已经释放。仅接受绑定到这次自动退回的返工断点。
+        event = task["events"][rev-1]
+        if event["action"] != "reject" or not event.get("inference"):
             return {}
     elif not (phase == "review" and task["state"] == "review" and not later
               and task["events"][rev-1]["action"] == "submit"):
@@ -100,7 +113,15 @@ def resume_info(db, task, *, include_source=False):
             if (mode == "read" and phase == "work" and len(steps) == 1 and not output
                     and isinstance(question, str) and question.strip()):
                 result["question"] = question
-            result.update(_budget(task, settings, len(steps)-len(output), cap, usage))
+            remaining = len(steps)-len(output)
+            if phase == "plan":
+                # 未取得合法计划前，至少预留一次规划和一次执行，复核另计。
+                result["resume_planning"] = True
+                remaining = 2
+            result.update(_budget(task, settings, remaining, cap, usage, planning=phase=="plan"))
+        if phase == "blocked":
+            result.update(resume_issue="repair",
+                          run_blocked="无法确认返工范围，已保留原任务用量。请核对反例，明确范围后新建任务。")
         # 只回填本机内置的固定检查，绝不从断点恢复任意命令文本。
         if mode == "write" and settings.get("verify") == command_id(PROMPT_VERIFY.split()):
             result["resume_verify"] = PROMPT_VERIFY

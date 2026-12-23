@@ -510,10 +510,16 @@ def run_status(task):
     return {}
 
 
+def automatic_claim(t):
+    return next((e.get("automatic", False) for e in reversed(t["events"]) if e["action"] == "claim"), False)
+
+
 def summary(t, db=None, *, detail=False):
     out = {k: t[k] for k in ("id", "title", "parent", "state", "level", "high", "returns", "scope", "owner")}
     if t.get("route_reason"):
         out["route_reason"] = t["route_reason"]
+    if detail and t["state"] == "active" and automatic_claim(t):
+        out["automatic_claim"] = True
     if detail and t["returns"]:
         out["rejected_artifacts"] = list(rejected_artifacts(t))
     if detail:
@@ -642,6 +648,38 @@ class Board:
     def __init__(self, path):
         self.path = path
 
+    def prompt_receipt(self, key, known=None):
+        """在同一快照中核对任务位置，以及原请求之后是否从回收站恢复过。"""
+        if not self.path.is_file():
+            return (None, None, None, False) if known else None
+        with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            if known:
+                signature, ident, rev = known
+            else:
+                if not has_table(db, "prompt_receipts"):
+                    return
+                receipt = db.execute("SELECT signature,task FROM prompt_receipts WHERE key=?", (key,)).fetchone()
+                if not receipt:
+                    return
+                signature, ident = receipt
+                rev = None
+            row = db.execute("SELECT state FROM tasks WHERE id=?", (ident,)).fetchone()
+            if not row:
+                return None, None, None, False
+            state = row[0]
+            if _listed(db, "task_trash", ident):
+                state = "trash"
+            elif _listed(db, "task_archive", ident):
+                state = "archive"
+            # 取消归档不留索引行，但任务仍为已完成。恢复后新发起的执行不受旧事件影响。
+            reusable = rev is not None and state not in ("trash", "archive", "done")
+            if reusable and has_table(db, "task_trash"):
+                data, = db.execute("SELECT data FROM tasks WHERE id=?", (ident,)).fetchone()
+                reusable = not any(e.get("control") == "restore" for e in json.loads(data)["events"][rev:])
+            return signature, ident, state, reusable
+
     def control(self, ident, rev, action):
         """已停写的单任务控制。保留工作状态与断点，用调度记录推进版本。"""
         labels = {"pause":"暂停任务", "resume":"恢复任务", "terminate":"终止任务",
@@ -738,6 +776,9 @@ class Board:
                           DO UPDATE SET last_id=max(last_id,excluded.last_id)""", (max(requested),))
             db.execute("CREATE TEMP TABLE selected(task INTEGER PRIMARY KEY)")
             db.executemany("INSERT INTO selected VALUES(?)", ((i,) for i in requested))
+            if has_table(db, "prompt_receipts"):
+                # 只留随机请求编号的摘要，防止旧窗口在清空后重建任务。
+                db.execute("UPDATE prompt_receipts SET task=NULL,signature=NULL WHERE task IN (SELECT task FROM selected)")
             for table in ("run_progress", "role_sessions", "practice_samples", "task_trash"):
                 if has_table(db, table):
                     db.execute(f"DELETE FROM {table} WHERE task IN (SELECT task FROM selected)")
@@ -781,7 +822,8 @@ class Board:
             return dict(id=task_id, count=len(family), archived=not restore)
 
     def invoke(self, name, args, *, recover=False, contributor=False, independent=False, follow_notes=False,
-               review_detail=None, team=None, cross=None, planned_level=None, inference=None, launch=None, launch_issue=None):
+               review_detail=None, team=None, cross=None, planned_level=None, inference=None, launch=None, launch_issue=None,
+               receipt=None, reclaim_owner=None):
         a = validate(name, args)
         action = name.removeprefix(TOOL_PREFIX)
         require(not recover or a.get("action") == "release", "恢复操作只接受 release")
@@ -846,6 +888,12 @@ class Board:
                     db.execute("INSERT INTO tasks(id) VALUES(?)", (task_id,))
                 else:
                     task_id = db.execute("INSERT INTO tasks DEFAULT VALUES").lastrowid
+                if receipt is not None:
+                    # 与创建任务同一事务。即使进程在启动执行器前退出，重试也只能找回原任务。
+                    db.execute("""CREATE TABLE IF NOT EXISTS prompt_receipts (
+                                  key BLOB PRIMARY KEY, signature BLOB, task INTEGER) WITHOUT ROWID""")
+                    inserted = db.execute("INSERT OR IGNORE INTO prompt_receipts VALUES(?,?,?)", (*receipt, task_id))
+                    require(inserted.rowcount == 1, "该请求已提交，请核对原任务")
                 t = dict(id=task_id, parent=a.get("parent"), root=parent["root"] if "parent" in a else task_id,
                          upstream=len(parent["events"]) if "parent" in a else 0, depends_on=ids,
                          lead=lead, title=a["title"], check=a["check"],
@@ -862,6 +910,14 @@ class Board:
                 event(t, a, "create")
             else:
                 t = read(db, a["id"])
+                if reclaim_owner is not None:
+                    # 新建子任务不会修改父任务版本，必须在释放范围的写事务里检查。
+                    require(a["rev"] == len(t["events"]), "任务版本已变，请刷新")
+                    require(recover and t["state"] == "active" and not t["high"] and not t["parent"]
+                            and t["owner"] == ["local", reclaim_owner] and automatic_claim(t)
+                            and (not t["level"] or t["scope"] == f"run/{t['id']}")
+                            and not db.execute("SELECT 1 FROM tasks WHERE parent=?", (t["id"],)).fetchone(),
+                            "只可收回原项目中异常停止的独立自动任务")
                 if launch:
                     require(follow_notes and a["action"] == "claim" and a["rev"] == len(t["events"]),
                             "版本已变，请刷新后重新执行")
@@ -875,6 +931,8 @@ class Board:
                     if control_rev(t) <= a["rev"] <= len(t["events"]):
                         a["rev"] = len(t["events"])
                 change(t, a, db, recover, contributor=contributor, independent=independent)
+                if follow_notes and a["action"] == "claim":
+                    t["events"][-1]["automatic"] = True
                 if inference is not None:
                     require(follow_notes and a["action"] in ("note", "approve", "reject", "flag"),
                             "仅内部执行会话可以登记模型记录")

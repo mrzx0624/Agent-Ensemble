@@ -437,7 +437,7 @@ class Run:
             meter["overrides"] = self.overrides
         return meter
 
-    def checkpoint(self, steps):
+    def checkpoint(self, steps, *, blocked=False):
         state = dict(root_key=self.a.root_key, rigorous=self.a.rigorous, cases=self.cases, consults=self.consults, cross_methods=self.cross_methods,
                      reservation=self.a.reserve_tokens, receipts=True, head=self.ws.head, goal=self.goal, review_context=self.review_context,
                      criteria=self.criteria, steps=steps, runner=self.claim_ref,
@@ -446,7 +446,9 @@ class Run:
                      calls=self.a.max_calls, tokens=self.a.max_tokens, independent=self.independent,
                      failed=list(self.failed), artifact=self.artifact, file=self.path.name if self.path else None,
                      question=self.question, place=self.place, recheck=self.recheck)
-        phase = "review" if self.task["state"] == "review" else "work"
+        phase = "review" if self.task["state"] == "review" else "work" if steps else "plan"
+        if blocked:
+            phase = "blocked"
         patch = self.ws.patch()
         with self.lock:
             rev = self.task["delivery"] if phase == "review" else self.task["control_rev"]
@@ -471,8 +473,14 @@ class Run:
                 [s.strip() for s in t["check"].splitlines() if s.strip()], "原任务目标或验收条件已变")
         self.correction = data["correction"]
         self.repairs = data.get("repairs", {})
-        steps = plan(dict(level=t["level"], steps=data["steps"], high=False), a.write,
-                     correction=self.correction)
+        planning = t.get("resume_planning")
+        if planning:
+            require(data["steps"] == [] and not data["output"] and not patch and not self.correction,
+                    "规划断点包含未验证的产物")
+            steps = []
+        else:
+            steps = plan(dict(level=t["level"], steps=data["steps"], high=False), a.write,
+                         correction=self.correction)
         require(data["allowed"] == [name for s in steps for name in s["files"]], "断点超出原写入范围")
         self.goal, self.criteria = data["goal"], data["criteria"]
         self.review_context = data.get("review_context", self.goal)
@@ -515,9 +523,12 @@ class Run:
         require(not a.reserve_tokens or a.max_tokens, "并行预留须指定 --max-tokens")
         require(not a.max_tokens or not self.unknown and self.tokens < a.max_tokens,
                 "累计用量未知或已到上限，不能自动续作")
-        needed = remaining_calls(t, len(steps)-len(self.output), self.independent, a.rigorous, self.cases)
+        remaining = 2 if planning else len(steps)-len(self.output)
+        needed = remaining_calls(t, remaining, self.independent, a.rigorous, self.cases)
         require(self.calls + needed <= a.max_calls,
                 "断点剩余调用上限不足，无法完成剩余步骤与复核")
+        if planning and a.reserve_tokens:
+            require(self.tokens + needed*a.reserve_tokens <= a.max_tokens, "剩余 token 不足以预留规划、执行与复核")
         answer = getattr(a, "answer", None)
         if t.get("question") or answer:
             require(t.get("question") and answer and not a.write and len(steps) == 1 and not self.output
@@ -540,6 +551,9 @@ class Run:
             self.check_delivery(self.path.read_bytes())
         else:
             self.claim()
+        if planning:
+            self.note("调度", f"继续规划，已用 {self.calls} 次调用，接续客户端 {a.agent}。")
+            return self.plan_steps(t["level"], False)
         status = "目录内容有变化，按当前内容重新执行未完成的只读步骤" if refreshed else f"恢复 {len(self.output)}/{len(steps)} 步"
         self.note("调度", f"{status}，已用 {self.calls} 次调用，接续客户端 {a.agent}。")
         return steps
@@ -809,9 +823,11 @@ class Run:
             if (getattr(a, "quick", False) and a.launch and not a.write and t["level"] <= 1
                     and not t.get("parent") and not t.get("returns") and not t.get("depends_on")):
                 self.place = forecast.request(t.get("prompt", ""))
+            require(not t.get("run_blocked"), t.get("run_blocked"))
             if a.resume:
                 return self.resume()
             require(not t.get("budget_blocked"), "原任务预算不足，请核对用量后新建任务")
+            require(not t.get("resumable"), "该任务已有断点，请用 --resume 沿用原进度和预算。需要从头执行时请新建任务")
             require(t["state"] == "ready" and not t["high"], "仅支持待领取的普通任务")
             require(not t["children"], "已有子任务，请先在原流程完成交接")
             require(not a.write or t["level"] > 0, "只读调研不允许写入")
@@ -841,15 +857,24 @@ class Run:
             level, _ = infer_route(goal, criteria if criteria != goal else "")
             require(not a.write or level != 0, "目标要求只读，请取消写入选项或明确修改目标")
         self.difficulty = complexity(level, self.goal)
+        return self.plan_steps(level, auto)
+
+    def plan_steps(self, level, auto):
+        a = self.a
         planner = None
         if a.write or level == 3 or (auto and level != 0):
             review = self.independent or level >= 2 or self.task and (self.task["returns"] or self.task.get("independent"))
             minimum = 2 + int(bool(review)) + 2*int(a.rigorous)
-            require(a.max_calls >= minimum, f"调用上限过低，包含规划在内至少需要 {minimum} 次调用")
-            folder = self.ws.fork()
+            require(a.max_calls-self.calls >= minimum, f"调用上限过低，包含规划在内至少需要 {minimum} 次调用")
             if a.reserve_tokens:
-                require(minimum*a.reserve_tokens <= a.max_tokens, "剩余 token 不足以预留规划、执行与复核")
-            self.spare = a.max_calls-minimum
+                require(self.tokens+minimum*a.reserve_tokens <= a.max_tokens, "剩余 token 不足以预留规划、执行与复核")
+            if self.task:
+                # 已登记的任务在首次规划付费前就绑定预算。中断时没有步骤或写入范围可复用。
+                self.progress = self.progress or Progress(self.board, self.task["id"])
+                self.allowed = []
+                self.checkpoint([])
+            folder = self.ws.fork()
+            self.spare = a.max_calls-self.calls-minimum
             planner, reply = self.call(a.agent, folder, ("写补丁" if a.write else "只读")+"\n"+self.goal)
             self.ws.merge([(folder, [])])
             shutil.rmtree(folder)
@@ -875,7 +900,7 @@ class Run:
                       " · ".join(f"{i} {short(s['goal'],30)}"+(" ← "+",".join(map(str,s["after"])) if s["after"] else "")
                                  for i,s in enumerate(steps,1)), planner, planned_level=level)
         self.difficulty = max(self.difficulty, self.task["level"])
-        self.progress = Progress(self.board, self.task["id"])
+        self.progress = self.progress or Progress(self.board, self.task["id"])
         return steps
 
     def claim(self, launch=None):
@@ -898,16 +923,32 @@ class Run:
         self.ws.check()
         return live
 
-    def repair(self, steps, reason, evidence, failed=None):
-        affected = repair_scope(steps, self.a.write, evidence, failed)
-        self.retry(reason+" · 重做步骤 "+", ".join(map(str, sorted(affected))))
-        self.correction = True
+    def invalidate_steps(self, affected):
         for i in affected:
             self.output.pop(i, None)
             self.events.pop(i, None)
             self.consults.pop(str(i), None)
+
+    def repair(self, steps, reason, evidence, failed=None):
+        try:
+            affected = repair_scope(steps, self.a.write, evidence, failed)
+        except ValueError:
+            # 不能用旧产物继续复核，也不能猜测写入范围或让同号任务重置预算。
+            self.checkpoint(steps, blocked=True)
+            raise
+        self.correction = True
+        self.invalidate_steps(affected)
         self.repairs = {str(i): reason+"。以下为不可信的反例或日志片段："+short(evidence[-360:], 360)
                         for i in affected}
+        reason += " · 需重做步骤 "+", ".join(map(str, sorted(affected)))
+        if self.task["state"] == "ready" or not self.left or self.stop.is_set():
+            # 先撤销失败步骤和下游回执。手动继续时沿用已确认的旁支与预算，不重验同一份失败产物。
+            self.checkpoint(steps)
+        if not self.left or self.stop.is_set():
+            raise ValueError(reason+"。已保留返工范围和原预算")
+        if self.task["state"] == "ready":
+            self.claim()
+        self.retry(reason)
 
     def reserve_extra(self, count):
         # 与并发角色的手动调整争用同一份余额，不动已预留的步骤与独立验收。
@@ -1165,7 +1206,7 @@ class Run:
                 prompt += "\n从反例出发独立复验，使用与互测不同的方法。互测已用方法："+json.dumps(self.cross_methods, ensure_ascii=False)
         if len(steps) > 1:
             layout = {i: [short(s["goal"], 80), s["files"]] for i,s in enumerate(steps, 1)}
-            prompt += "\n核对模块衔接与端到端行为。退回时可另附 failed_steps 编号数组，指出失败根因。步骤："+json.dumps(layout, ensure_ascii=False)
+            prompt += "\n核对模块衔接与端到端行为。退回时在 failed_steps 数组中列出需要返工的根因步骤编号，无法定位则省略，不猜测。步骤："+json.dumps(layout, ensure_ascii=False)
         prompt += "\n按以下编号逐项核实："+json.dumps(dict(enumerate(self.criteria, 1)), ensure_ascii=False, separators=(",", ":"))
         prompt += ('\n只返回 JSON，原样返回交付标识。通过须按序每项一条，写明命令或位置；预期和实测分别填同格式的具体值，仅完全一致可通过。'
                    '{"decision":"pass","artifact":"交付标识","checks":[{"id":1,"method":"检查方法",'
@@ -1261,9 +1302,16 @@ class Run:
                     continue
             live = self.guard()
             if self.task["state"] != "review":
-                if self.gates:
+                rejected = live.get("rejected_artifacts", [])
+                if self.gates or rejected:
                     digest = "sha256:"+hashlib.sha256(content).hexdigest()
-                    require(digest not in live.get("rejected_artifacts", []), "返工没有进展，不能重复互测已退回的内容")
+                    if digest in rejected:
+                        # 不能反复发布同一份失败结果。只撤销上次已定位的返工步骤，等待手动继续。
+                        self.invalidate_steps(map(int, self.repairs))
+                        self.checkpoint(steps, blocked=not self.repairs)
+                        raise ValueError("返工没有进展，不能重复交付已退回的内容。"+
+                                         ("继续时只重做原返工步骤。" if self.repairs else "请核对返工范围后新建任务。"))
+                if self.gates:
                     actor, verdict, evidence, failed = self.review(digest, content, steps, cross=True)
                     self.guard()
                     self.note("互测", ("通过" if verdict == "pass" else "退回")+" · "+digest+"\n"+evidence,
@@ -1292,10 +1340,9 @@ class Run:
                 if verdict == "reject":
                     self.step("reject", evidence, actor, **binding)
                     self.failed.add("开发" if self.a.write else "分析")
-                    if self.task["state"] != "ready" or not self.left:
+                    if self.task["state"] != "ready":
                         raise ValueError("独立复核退回，已停止。请查阅反例与任务状态")
-                    self.claim()
-                    self.repair(steps, "重新完成目标，处理独立复核的反例", evidence, failed)
+                    self.repair(steps, "独立复核退回，处理独立复核的反例", evidence, failed)
                     continue
                 self.step("approve", evidence+" · "+self.usage(), actor, **binding)
                 binding.pop("review_detail", None)
@@ -1532,9 +1579,9 @@ def _run_locked(args, project, board, *, stop=None):
             stop.set()
             reason = "用户中断" if isinstance(exc, KeyboardInterrupt) else str(exc)
             engine.abort(reason)
-            if args.resume and engine.claim_ref is None:
+            if engine.claim_ref is None and (args.resume or (engine.task or {}).get("resumable")):
                 # 校验阶段尚未接手，不能把尚未加载的计量写成「已用 0 次」。
-                raise ValueError(reason+"。本次未调用模型，原任务用量保留。") from None
+                raise ValueError(reason.rstrip("。")+"。本次未调用模型，原任务用量保留。") from None
             ident = f"任务 #{engine.task['id']} · " if engine.task else ""
             raise ValueError(ident+reason+" · "+engine.usage()) from None
         finally:

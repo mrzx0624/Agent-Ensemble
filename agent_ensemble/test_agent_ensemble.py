@@ -697,6 +697,40 @@ class WorkflowTest(unittest.TestCase):
         self.step("release", "lead", task, recover=True)
         self.step("claim", task=3-task)
 
+    @unittest.skipUnless(os.name == "posix", "自动执行锁需要 POSIX")
+    def test_cli_recover_waits_for_project_and_task_locks(self):
+        from contextlib import closing
+        from progress import Progress
+        from runner import project_lock
+
+        project = self.root.resolve() / "project"
+        project.mkdir()
+        with patch.dict(os.environ, AGENT_ENSEMBLE_HOME=str(self.root / "state")):
+            self.board = Board(database_path(project))
+            self.create()
+            self.step("claim", "run-"+"a"*16, scope="run/1")
+            initial = self.detail()
+            data = dict(id=1, rev=initial["rev"], action="release", agent="Local", ref="lead",
+                        note="原进程已退出，写入权限已收回")
+            command = [sys.executable, "-B", Path(__file__).with_name("cli.py"), "--project", project,
+                       "recover", "--confirmed-stopped", json.dumps(data)]
+
+            def blocked(reason):
+                result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertEqual(self.detail(), initial)
+
+            with project_lock(project, None, False):
+                blocked("项目目录")
+            with closing(Progress(self.board, 1)):
+                blocked("运行中的会话")
+            result = json.loads(subprocess.check_output(command, timeout=5))
+            self.assertEqual((result["state"], result["rev"]), ("ready", initial["rev"]+1))
+            event = self.detail()["events"][-1]
+            self.assertTrue(event["recovered"])
+            self.assertIn(data["note"], event["note"])
+
     def test_delivery_checks_and_history(self):
         self.create(level=2, high=True)
         self.step("inspect", "watch")

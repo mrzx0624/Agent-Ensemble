@@ -48,13 +48,35 @@ struct Console: Decodable {
         guard let target else { return false }
         return target.absoluteString == origin + "/" || target == url
     }
+
+    // The Agent in the fragment is a window preference. All other connection details
+    // (including the private session token) must still match before keeping a page.
+    func sameService(as other: Console) -> Bool {
+        instance == other.instance && project == other.project && root_key == other.root_key &&
+        url.absoluteString.prefix { $0 != "&" } == other.url.absoluteString.prefix { $0 != "&" }
+    }
 }
 
-// A probe for an old page cannot invalidate its replacement. Allow a single network hiccup
-// without destroying a live draft. A mismatched service identity disconnects immediately.
+// Missing replies cannot establish that the instance changed. Keep drafts in the
+// original page while waiting for the same service. Reject another identity immediately.
 struct ConsoleHealth {
     private var latest: UUID?
     private var missed = false
+    private(set) var interrupted = false
+    private(set) var pageUnavailable = false
+    var projectUnavailable = false
+    var needsReconnect: Bool { interrupted || pageUnavailable }
+    var canOpenBrowser: Bool { !needsReconnect && !projectUnavailable }
+    var warning: String? {
+        if projectUnavailable { return "请重选项目" }
+        return needsReconnect ? "请刷新重连" : nil
+    }
+
+    // Only an explicit "no session" response to a user action warrants an immediate retry.
+    mutating func retryAfterRefresh(_ accepted: Bool?, userInitiated: Bool) -> Bool {
+        pageUnavailable = accepted != true
+        return userInitiated && accepted == false
+    }
 
     mutating func begin() -> UUID {
         let id = UUID()
@@ -65,9 +87,9 @@ struct ConsoleHealth {
     mutating func disconnected(_ id: UUID, expected: String, received: String?, transportError: Bool) -> Bool {
         guard id == latest else { return false }
         latest = nil
-        let previousMiss = missed
+        interrupted = transportError && missed
         missed = transportError
-        return transportError ? previousMiss : received != expected
+        return received != expected && (received != nil || !transportError)
     }
 }
 
@@ -784,6 +806,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private var web: WKWebView?
     private var timer: Timer?
     private var health = ConsoleHealth()
+    private var needsReconnect: Bool { health.needsReconnect }
     private var busy = false
     private var services = AppServices()
     private var quitting = false
@@ -1179,6 +1202,8 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         let agent = source?.0 ?? AgentChoice.workspace(historyAgents[key])
         if project != url || console?.root_key != key || projectAgent != agent {
             connect(url, key: key, agent: agent, item: source?.1)
+        } else if needsReconnect {
+            retryAction()
         } else if source != nil {
             rememberProject(path, key: key, agent: agent)
         }
@@ -1290,14 +1315,31 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
 
     @objc private func openBrowser() {
+        guard !busy, health.canOpenBrowser else { return }
         if let session = try? console?.selecting(selectedAgent) { NSWorkspace.shared.open(session.url) }
     }
     @objc private func retryAction() {
         if let project, let projectKey { connect(project, key: projectKey, agent: projectAgent, remember: false) } else { selectProject() }
     }
     @objc private func reload() {
-        // Preserve the current WebKit session and its signer on a normal refresh.
-        if !busy, let web { web.reload() }
+        guard !busy, !quitting else { return }
+        if needsReconnect { retryAction(); return }
+        refreshPage(userInitiated: true)
+    }
+
+    private func refreshPage(userInitiated: Bool = false) {
+        // A full navigation loses in-memory drafts and unconfirmed dispatch IDs.
+        guard let web, !web.isLoading, console?.allows(web.url) == true else { return }
+        web.evaluateJavaScript("typeof window.refreshEnsemble === 'function' ? window.refreshEnsemble() : null") {
+            [weak self, weak web] result, error in
+            guard let self, let web, self.web === web, !self.busy, !self.quitting else { return }
+            let accepted = error == nil ? result as? Bool : nil
+            if self.health.retryAfterRefresh(accepted, userInitiated: userInitiated) {
+                self.retryAction()
+            } else if self.health.pageUnavailable {
+                self.showAgentStatus()
+            }
+        }
     }
     @objc private func toggleService() { changeService(restart: false) }
     @objc private func restart() { changeService(restart: true) }
@@ -1321,6 +1363,10 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
 
     private func showAgentStatus() {
+        if let warning = health.warning {
+            controls(warning, color: .systemOrange)
+            return
+        }
         controls(selectedAgent?.rawValue ?? "未选择 Agent",
                  color: selectedAgent == nil ? .secondaryLabelColor : .systemGreen)
     }
@@ -1337,8 +1383,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         folder.isEnabled = !busy
         setup.isEnabled = !busy
         recent.isEnabled = !busy
-        browser.isEnabled = !busy && console != nil
+        browser.isEnabled = !busy && console != nil && health.canOpenBrowser
         refresh.isEnabled = !busy && console != nil
+        refresh.toolTip = health.projectUnavailable ? "重新检查项目目录" : (needsReconnect ? "重新连接当前项目" : "刷新控制台")
         power.isEnabled = !busy && project != nil
         configure(power, console == nil ? "启动服务" : "停止服务",
                   console == nil ? "play.circle" : "stop.circle", #selector(toggleService))
@@ -1350,10 +1397,10 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         web?.stopLoading()
         web?.configuration.userContentController.removeScriptMessageHandler(forName: "newProject")
         web?.configuration.userContentController.removeScriptMessageHandler(forName: "selectedAgent")
+        web?.configuration.userContentController.removeScriptMessageHandler(forName: "projectUnavailable")
         web?.removeFromSuperview()
         web = nil
         console = nil
-        selectedAgent = nil
         state.toolTip = nil
     }
 
@@ -1377,6 +1424,8 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         guard !busy else { return }
         recentPopover.close()
         busy = true
+        let reconnecting = !remember && path.path == project?.path && key == projectKey
+        let choice = reconnecting ? selectedAgent : agent
         // Keep the previous page and any unsent draft until the replacement is validated.
         // Explicitly stopping the service invalidates that page even if restart fails.
         if stopping != nil { detachConsole() }
@@ -1395,7 +1444,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                         throw ClientError("项目目录列表已变化，请重新打开项目。")
                     }
                 }
-                return try Backend.start(path, key: key, agent: agent)
+                return try Backend.start(path, key: key, agent: choice)
             }
             DispatchQueue.main.async {
                 self.web?.isHidden = false
@@ -1406,6 +1455,12 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                 guard self.finishOperation() else { return }
                 switch result {
                 case .success(let session?):
+                    if reconnecting, self.console?.sameService(as: session) == true, !self.health.pageUnavailable {
+                        self.health = ConsoleHealth()
+                        self.showAgentStatus()
+                        self.refreshPage()
+                        return
+                    }
                     self.detachConsole()
                     self.project = path
                     self.projectKey = session.root_key
@@ -1415,7 +1470,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                     self.folder.toolTip = path.path
                     self.folder.sizeToFit()
                     if remember { self.rememberProject(path.path, key: session.root_key, agent: agent) }
-                    self.display(session)
+                    self.display(session, initialAgent: choice)
                     if showSetup { self.wizard() }
                 case .success(nil):
                     self.idle("服务已停止。可以重新连接，或选择其他项目。", "已停止")
@@ -1431,9 +1486,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         }
     }
 
-    private func display(_ session: Console) {
+    private func display(_ session: Console, initialAgent: AgentChoice?) {
         console = session
-        selectedAgent = projectAgent
+        selectedAgent = initialAgent
         state.toolTip = services.owned[session.project] == session.instance
             ? "关闭窗口后继续运行，退出应用时停止。"
             : "已连接独立启动的服务，退出应用后该服务仍会运行。"
@@ -1441,6 +1496,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(self, name: "newProject")
         config.userContentController.add(self, name: "selectedAgent")
+        config.userContentController.add(self, name: "projectUnavailable")
         let page = WKWebView(frame: window.contentView!.bounds, configuration: config)
         page.autoresizingMask = [.width, .height]
         page.navigationDelegate = self
@@ -1464,9 +1520,13 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
             let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let instance = json?["instance"] as? String
             DispatchQueue.main.async {
-                if !self.busy && !self.quitting && self.health.disconnected(probe, expected: console.instance,
-                                                                           received: instance, transportError: error != nil) {
+                guard !self.busy, !self.quitting else { return }
+                let interrupted = self.health.interrupted
+                if self.health.disconnected(probe, expected: console.instance, received: instance, transportError: error != nil) {
                     self.idle("服务已停止或连接已更换。请重新连接。", "已断开")
+                } else if self.health.interrupted != interrupted {
+                    self.showAgentStatus()
+                    if !self.needsReconnect { self.refreshPage() }
                 }
             }
         }.resume()
@@ -1479,6 +1539,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
               console?.allows(web.url) == true, let value = message.body as? String else { return }
         switch message.name {
         case "newProject" where value == "choose" && window.isVisible: newProject()
+        case "projectUnavailable" where value == "moved" || value == "available":
+            health.projectUnavailable = value == "moved"
+            if !busy { showAgentStatus() }
         case "selectedAgent":
             let agent = AgentChoice.sources.first { $0.rawValue.lowercased() == value }
             guard value.isEmpty || agent != nil else { return }
@@ -1671,10 +1734,33 @@ if CommandLine.arguments.contains("--self-test") {
         let current = health.begin()
         precondition(!health.disconnected(stale, expected: "a", received: "b", transportError: false))
         precondition(!health.disconnected(current, expected: "a", received: nil, transportError: true))
-        for (reply, disconnected) in [("a", false), (nil, false), (nil, true), ("b", true)] {
+        for (reply, interrupted) in [("a", false), (nil, false), (nil, true), (nil, true), ("a", false)] {
             let probe = health.begin()
-            precondition(health.disconnected(probe, expected: "a", received: reply, transportError: reply == nil) == disconnected)
+            precondition(!health.disconnected(probe, expected: "a", received: reply, transportError: reply == nil))
+            precondition(health.interrupted == interrupted)
         }
+        for reply: String? in ["b", nil] {
+            let probe = health.begin()
+            precondition(health.disconnected(probe, expected: "a", received: reply, transportError: false))
+        }
+        var refresh = ConsoleHealth()
+        precondition(!refresh.retryAfterRefresh(true, userInitiated: true) && refresh.canOpenBrowser)
+        precondition(refresh.retryAfterRefresh(false, userInitiated: true) && refresh.pageUnavailable)
+        precondition(!refresh.retryAfterRefresh(false, userInitiated: false) && refresh.needsReconnect)
+        precondition(!refresh.retryAfterRefresh(nil, userInitiated: true) && refresh.warning == "请刷新重连")
+        refresh = ConsoleHealth()
+        refresh.projectUnavailable = true
+        let alive = refresh.begin()
+        precondition(!refresh.disconnected(alive, expected: "a", received: "a", transportError: false))
+        precondition(refresh.warning == "请重选项目" && !refresh.canOpenBrowser && !refresh.needsReconnect)
+        refresh.projectUnavailable = false
+        precondition(refresh.warning == nil && refresh.canOpenBrowser)
+        precondition(codexView.sameService(as: dshView))
+        let changedToken = try check(url.replacingOccurrences(of: "0123456789abcdef", with: "fedcba9876543210"))
+        let changedPort = try check(url.replacingOccurrences(of: "50100", with: "50101"))
+        let changedInstance = try check(url, instance: "other")
+        precondition(!session.sameService(as: changedToken) && !session.sameService(as: changedPort))
+        precondition(!session.sameService(as: changedInstance))
         precondition(codexView.allows(codexView.url) && !codexView.allows(dshView.url) && !session.allows(codexView.url))
         precondition((try? check(url, agent: .external)) == nil)
         precondition((try? check(url, expected: "changed", agent: .dsh)) == nil)
@@ -1737,7 +1823,7 @@ if CommandLine.arguments.contains("--self-test") {
             }
             precondition(invalid == nil && stopped == started)
         }
-        print("PASS Agent Ensemble · embedded CLI, project creation, workspace Agent defaults, grouped projects, root identity, task summaries, recent projects, owned services and quit")
+        print("PASS Agent Ensemble · embedded CLI, project creation, workspace Agent defaults, grouped projects, root identity, task summaries, recent projects, in-place reconnection, owned services and quit")
     } catch {
         FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
         exit(1)

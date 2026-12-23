@@ -83,6 +83,98 @@ class ServiceTest(unittest.TestCase):
         self.request("/api/create", {}, status=403, Origin="https://example.invalid")
         self.request("/api/stop", {}, status=401)  # 控制台凭据无停服权限
 
+    def test_older_chats_keep_identity_and_use_a_task_scoped_cursor(self):
+        import sqlite3
+        from contextlib import closing
+
+        for title in ("长任务", "其他任务"):
+            self.cli("create",json.dumps(dict(title=title,check="核对对话",agent="Local",ref="lead")))
+        path, = (self.root/"state").glob("*.sqlite3")
+        def insert(db, task, n):
+            key = f"{n:024x}"
+            chat = dict(id=key,agent="codex",ref=key,role="开发",step=1 if n in (1,35) else 2,
+                        goal="目标",status="completed",native=True,events=[dict(kind="message",text="password=hidden")])
+            db.execute("INSERT INTO role_sessions VALUES(?,?,?,?)",(task,key,json.dumps(chat),os.getpid()))
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS role_sessions(
+                task INTEGER, id TEXT, data TEXT, pid INTEGER, PRIMARY KEY(task,id))""")
+            for n in range(1,36):
+                insert(db,1,n)
+            insert(db,2,50)
+        task = json.load(self.request("/api/tasks/1"))
+        self.assertEqual((task["conversationCount"],len(task["conversations"])),(35,32))
+        self.assertEqual(task["conversations"][0]["role_label"],"修远 · 开发")
+        first = task["conversations"][0]["id"]
+        earlier = "/api/tasks/1/conversations/"+first
+        self.request(earlier, status=401, Authorization="")
+        self.request("/api/tasks/2/conversations/"+first,status=400)
+        self.request("/api/tasks/1/conversations/not-an-id",status=404)
+        # 插入一条新回复后，旧页边界不应移动或重复。
+        with closing(sqlite3.connect(path)) as db, db:
+            insert(db,1,36)
+        page = json.load(self.request(earlier))
+        self.assertEqual([int(c["id"],16) for c in page["conversations"]],[1,2,3])
+        self.assertEqual(page["conversations"][0]["role_label"],task["conversations"][-1]["role_label"])
+        self.assertFalse(page["hasEarlier"])
+        self.assertNotIn("hidden",str(page))
+        self.assertFalse(any(c["native"] for c in page["conversations"]))
+        self.request("/api/control",dict(action="delete",id=1,rev=task["rev"],rootKey=self.first["root_key"]))
+        self.request(earlier,status=400)
+
+    @unittest.skipUnless(os.name == "posix", "进程锁依赖 POSIX")
+    def test_reclaim_requires_confirmation_lead_revision_and_idle_locks(self):
+        import fcntl
+        import sqlite3
+        from contextlib import contextmanager
+
+        @contextmanager
+        def occupied(path):
+            fd = os.open(path,os.O_RDONLY)
+            try:
+                fcntl.flock(fd,fcntl.LOCK_SH|fcntl.LOCK_NB)
+                yield
+            finally:
+                os.close(fd)
+
+        self.cli("create",json.dumps(dict(title="修改标题",check="正常展示",agent="Local",ref="lead")))
+        owner = "run-"+"a"*16
+        self.request("/api/step",dict(id=1,rev=1,agent="Local",ref=owner,action="claim",note="执行",scope="run/1"))
+        data = dict(action="reclaim",id=1,rev=2,ref="lead",owner=owner,rootKey=self.first["root_key"],confirmedStopped=True)
+        # 外部手动冒用同格式的署名，不能当作已落盘的调度记录。
+        self.request("/api/control",data,status=400)
+        db, = (self.root/"state").glob("*.sqlite3")
+        def mark_automatic():
+            with sqlite3.connect(db) as conn:
+                value = json.loads(conn.execute("SELECT data FROM tasks WHERE id=1").fetchone()[0])
+                value["events"][-1]["automatic"] = True
+                conn.execute("UPDATE tasks SET data=? WHERE id=1",(json.dumps(value),))
+        mark_automatic()
+        for change in (dict(confirmedStopped=False),dict(confirmedStopped=1),dict(owner="other"),dict(ref="other"),
+                       dict(rootKey="other"),dict(jobId="unrelated")):
+            self.request("/api/control",dict(data,**change),status=400)
+        with occupied(self.root):
+            self.request("/api/control",data,status=400)
+        lock = db.with_suffix(".runs")/"1"/".lock"
+        lock.parent.mkdir(parents=True,exist_ok=True)
+        lock.touch()
+        with occupied(lock):
+            self.request("/api/control",data,status=400)
+        current = json.load(self.request("/api/tasks/1"))
+        self.assertTrue(current["automatic_claim"])
+        self.assertEqual((current["rev"],current["state"]),(2,"active"))
+        self.request("/api/control",data)
+        released = json.load(self.request("/api/tasks/1"))
+        self.assertEqual((released["state"],released["rev"]),("ready",3))
+        self.assertTrue(released["events"][-1]["recovered"])
+        self.assertFalse(released.get("running"))
+        self.request("/api/control",data,status=409)
+        self.request("/api/step",dict(id=1,rev=3,agent="Local",ref=owner,action="claim",note="执行",scope="run/1"))
+        self.request("/api/control",dict(data,rev=4),status=400)
+        mark_automatic()
+        self.request("/api/create",dict(title="检查标题",check="正常展示",agent="Local",ref="lead",parent=1))
+        self.request("/api/control",dict(data,rev=4),status=400)
+        self.assertEqual(json.load(self.request("/api/tasks/1"))["state"],"active")
+
     def test_only_chosen_catalog_then_open_correct_project(self):
         home = self.root/".codex"
         home.mkdir()
@@ -161,6 +253,18 @@ class ServiceTest(unittest.TestCase):
         error = json.load(self.request("/api/prompt", request, status=400))
         self.assertEqual(error["minimumCalls"], 3)
         self.assertFalse(self.cli("list")["tasks"])
+
+    def test_prompt_replay_after_cache_eviction(self):
+        saved = dict(requestId="f"*32,rootKey=self.first["root_key"],agent="",ref="lead",prompt="仅登记，分析启动过程")
+        first = json.load(self.request("/api/prompt", saved))
+        # 模拟高频使用后旧窗口收不到回执、原样重试。同名但不同请求编号仍是不同任务。
+        for i in range(256):
+            self.request("/api/prompt", dict(saved, requestId=f"{i:032x}")).read()
+        again = json.load(self.request("/api/prompt", saved))
+        self.assertEqual(again["id"], first["id"])
+        self.assertFalse(again["started"])
+        self.request("/api/prompt", dict(saved, prompt="同一编号换了需求"), status=400)
+        self.assertEqual(len(json.load(self.request("/api/state"))["tasks"]), 257)
 
     def test_auto_prompt_registers_without_launch_or_preflight(self):
         # 这个目录没有 Git 基线，登记和等待监督均不应尝试调用客户端。
@@ -310,6 +414,8 @@ else:
 
     @unittest.skipUnless(os.name == "posix", "进程隔离依赖 POSIX")
     def test_purge_requires_confirmed_snapshot_and_clears_delivery_and_receipt(self):
+        from contextlib import closing
+        import sqlite3
         project, value, _ = self.prompt_project(plain=True)
         key = value["root_key"]
         prompt = dict(agent="codex", ref="lead", mode="auto", rootKey=key, requestId="c"*32,
@@ -320,8 +426,19 @@ else:
         event = task["events"][task["delivery"]-1]
         delivery = Path(event["note"].splitlines()[1])
         self.assertTrue(delivery.is_file())
+        task = json.load(self.request("/api/step",dict(id=ident,action="finish",rev=task["rev"],agent="Local",
+            ref="lead",artifact=task["artifact"],delivery=task["delivery"],note="核对结果")))
+        self.request("/api/archive",dict(id=ident,restore=False))
+        replay = json.load(self.request("/api/prompt", prompt))
+        self.assertEqual((replay["id"], replay["state"], replay["started"]), (ident,"archive",False))
+        self.request("/api/archive",dict(id=ident,restore=True))
+        replay = json.load(self.request("/api/prompt", prompt))
+        self.assertEqual((replay["id"], replay["state"], replay["started"]), (ident,"done",False))
+        self.assertNotIn("jobId", replay)
         control = dict(rootKey=key, id=ident, rev=task["rev"], action="delete")
         self.request("/api/control", control)
+        replay = json.load(self.request("/api/prompt", prompt))
+        self.assertEqual((replay["id"], replay["state"], replay["started"]), (ident,"trash",False))
         item, = json.load(self.request("/api/trash"))
         selection = dict(id=ident, rev=item["rev"])
         data = dict(rootKey=key, items=[selection])
@@ -335,6 +452,11 @@ else:
         self.assertTrue(delivery.is_file())
         self.assertEqual(json.load(self.request("/api/purge", data)), dict(removed=[ident]))
         self.assertFalse(delivery.exists())
+        db_path, = (self.root/"state").glob("*.sqlite3")
+        with closing(sqlite3.connect(db_path)) as db:
+            key_hash, signature, task_id = db.execute("SELECT key,signature,task FROM prompt_receipts").fetchone()
+            self.assertEqual((signature,task_id), (None,None))
+            self.assertNotEqual(key_hash, prompt["requestId"].encode())
         self.assertEqual((project/"app.py").read_text(), "old\n")
         self.assertFalse(json.load(self.request("/api/trash")))
         self.assertFalse(json.load(self.request("/api/state"))["tasks"])
@@ -342,6 +464,12 @@ else:
         self.request("/api/control", dict(control, rev=item["rev"], action="restore"), status=400)
         self.request("/api/tasks/"+str(ident), status=400)
         self.request("/api/prompt", prompt, status=410)
+        self.cli("stop","--instance",value["instance"],project=project)
+        restarted = self.start(project)
+        self.url = urlsplit(restarted["url"])
+        self.token = parse_qs(self.url.fragment)["token"][0]
+        self.request("/api/prompt", prompt, status=410)
+        self.assertFalse(json.load(self.request("/api/state"))["tasks"])
         fresh = json.load(self.request("/api/prompt", dict(prompt, agent="", requestId="f"*32)))
         self.assertGreater(fresh["id"], ident)
 
@@ -774,8 +902,9 @@ else:
     def test_live_pause_resume_terminate_and_trash(self):
         project, value, git = self.prompt_project()
         key = value["root_key"]
-        reply = json.load(self.request("/api/prompt",dict(agent="codex",ref="lead",mode="auto",
-            prompt="只读分析，等待停止，尾部标记",rootKey=key,requestId="a"*32)))
+        prompt = dict(agent="codex",ref="lead",mode="auto",
+                      prompt="只读分析，等待停止，尾部标记",rootKey=key,requestId="a"*32)
+        reply = json.load(self.request("/api/prompt",prompt))
         ident = reply["id"]
         def wait_for(test):
             limit = time.monotonic()+8
@@ -791,6 +920,9 @@ else:
                 data["jobId"]=t["jobId"]
             return json.load(self.request("/api/control",data,**extra))
         active = wait_for(lambda t: "正在检查输入" in str(t.get("conversations")))
+        self.assertTrue(active["automatic_claim"])
+        self.request("/api/control",dict(id=ident,rev=active["rev"],rootKey=key,action="reclaim",
+                     owner=active["owner"][1],ref="lead",confirmedStopped=True),status=400)
         first = active["conversations"][0]
         self.assertTrue(active["running"] and first["ref"] and not first["native"])
         self.assertEqual(first["status"],"running")
@@ -799,16 +931,30 @@ else:
         self.assertNotIn("private-",str(active))
         self.assertNotIn("conversations",str(json.load(self.request("/api/state"))))
         control(active,"delete",status=400)
+        # 暂停发出前，另一窗口补了普通备注。必须沿用同一次运行，不能越过开工等控制事件。
+        self.request("/api/step",dict(id=ident,rev=active["rev"],agent="Local",ref="peer",
+                                      action="note",note="补充同一任务的进度说明"))
+        control(dict(active,rev=1),"pause",status=409)
+        control(dict(active,rev=active["rev"]+2),"pause",status=409)
         control(active,"pause")
         paused = wait_for(lambda t: not t.get("running"))
         self.assertEqual(paused.get("control"),"paused")
+        self.assertNotIn("automatic_claim",paused)
         self.assertTrue(paused["resumable"])
         self.assertEqual(paused["conversations"][0]["status"],"cancelled")
         self.assertEqual(paused["conversations"][0]["events"][-1]["text"],"本次会话已停止")
         self.assertIn("Token 用量未知",str(paused["events"]))
         self.assertNotIn("deliveryResult",paused)
+        # 即使回收站里没有收到重试，恢复后也不能重放移除前的运行编号。
+        control(control(paused,"delete"),"restore")
+        paused = wait_for(lambda t: t.get("control")=="paused")
+        replay = json.load(self.request("/api/prompt",prompt))
+        self.assertEqual((replay["id"], replay["state"], replay["started"]), (ident,paused["state"],False))
+        self.assertNotIn("jobId", replay)
         again = dict(id=ident,rev=paused["rev"],rootKey=key,agent="codex",requestId="b"*32)
-        self.assertTrue(json.load(self.request("/api/run",again))["resumed"])
+        launch = json.load(self.request("/api/run",again))
+        self.assertTrue(launch["resumed"])
+        self.assertEqual(json.load(self.request("/api/run",again)), launch)
         second = wait_for(lambda t: len(t["conversations"])==2 and t["conversations"][-1]["ref"])
         self.assertNotEqual(active["jobId"],second["jobId"])
         control(dict(second,jobId=active["jobId"]),"terminate",status=400)
@@ -820,10 +966,15 @@ else:
         self.request("/api/run",dict(again,rev=ended["rev"],requestId="c"*32),status=400)
         control(ended,"delete")
         self.assertFalse(json.load(self.request("/api/state"))["tasks"])
+        replay = json.load(self.request("/api/run",again))
+        self.assertEqual((replay["id"], replay["state"], replay["started"]), (ident,"trash",False))
         trash = json.load(self.request("/api/trash"))
         self.assertEqual([item["id"] for item in trash],[ident])
         control(trash[0],"restore")
         restored = wait_for(lambda t: t.get("control")=="terminated")
+        replay = json.load(self.request("/api/run",again))
+        self.assertEqual((replay["id"], replay["state"], replay["started"]), (ident,restored["state"],False))
+        self.assertNotIn("jobId", replay)
         self.assertEqual(len(restored["conversations"]),2)
         self.assertEqual(git("status","--porcelain"),b"")
 
@@ -905,6 +1056,12 @@ else:
         restarted = self.start(project)
         self.url = urlsplit(restarted["url"])
         self.token = parse_qs(self.url.fragment)["token"][0]
+        # 已收费的发起请求在服务重启后重放，只返回原任务，不能当成新发起。
+        replay = json.load(self.request("/api/prompt",payload))
+        self.assertEqual(replay["id"], result["id"])
+        self.assertFalse(replay["started"])
+        self.assertNotIn("jobId", replay)
+        self.request("/api/prompt",dict(payload,prompt="更换任务"),status=400)
         final = self.run_saved(restarted,result["id"],"codex","read",resumed=True)
         self.assertFalse(final.get("resumable"))
         self.assertEqual(len(self.cli("list",project=project)["tasks"]),1)
@@ -912,8 +1069,9 @@ else:
     def test_prompt_does_not_silently_reuse_old_console(self):
         statefile, = (self.root/"state").glob("*.service.json")
         state = json.loads(statefile.read_bytes())
-        self.assertEqual(state.pop("prompt"),"local-history-trash")
-        for legacy in ({}, {"prompt": True}, {"prompt": "auto"}, {"prompt": "plain-read"}, {"prompt": "direct-run"}, {"prompt":"codex-auth"}):
+        self.assertEqual(state.pop("prompt"),"durable-chat")
+        for legacy in ({}, {"prompt": True}, {"prompt": "auto"}, {"prompt": "plain-read"}, {"prompt": "direct-run"},
+                       {"prompt":"codex-auth"}, {"prompt":"local-history-trash"}):
             state.update(legacy)
             statefile.write_text(json.dumps(state))
             with self.assertRaises(subprocess.CalledProcessError) as failure:

@@ -63,12 +63,30 @@ def _visible(text, limit=8192):
     return text if len(text) <= limit else text[:limit]+"…（已截断）"
 
 
-def history(db, task):
+def history(db, task, *, before=None):
+    """项目详情只携带最近一页，翻页按本任务内的会话 ID 定位，不使用可移动的偏移量。"""
+    size = 32
+    ident = task["id"]
+    task["conversationCount"] = 0
+    task["hasEarlier"] = False
     if not has_table(db,"role_sessions"):
+        if before is not None:
+            raise ValueError("会话已失效，请重新打开任务")
         return []
-    rows = db.execute("SELECT data,pid FROM role_sessions WHERE task=? ORDER BY rowid DESC LIMIT 32", (task["id"],))
+    params = [ident]
+    query = "SELECT rowid,data,pid FROM role_sessions WHERE task=?"
+    if before is not None:
+        cursor = db.execute("SELECT rowid FROM role_sessions WHERE task=? AND id=?", (ident,before)).fetchone()
+        if not cursor:
+            raise ValueError("会话已失效，请重新打开任务")
+        query += " AND rowid<?"
+        params.append(cursor[0])
+    rows = db.execute(query+" ORDER BY rowid DESC LIMIT ?", (*params,size+1)).fetchall()
+    task["hasEarlier"] = len(rows)>size
+    task["conversationCount"] = (db.execute("SELECT count(*) FROM role_sessions WHERE task=?", (ident,)).fetchone()[0]
+                                 if task["hasEarlier"] or before is not None else len(rows))
     result = []
-    for data, pid in rows:
+    for _, data, pid in reversed(rows[:size]):
         item = json.loads(data)
         # 旧记录可能指向仅在临时沙箱存在的权限配置。回看只用本地公开记录。
         item["native"] = False
@@ -85,21 +103,33 @@ def history(db, task):
                     if event.get("partial"):
                         event["interrupted"] = True
         result.append(item)
-    result.reverse()
     # 并行步骤可能倒序完成。开发署名按首次启动的步骤分配，接续调用仍由同一角色处理。
     # 只同步本次展示的交接署名，原始客户端、会话 ID 和证据均不改动。
     names = {(e["agent"].casefold(),e["ref"]):e["role"] for e in task["events"]}
     coding = {}
-    def display_ref(row):
-        if row["role"] == "开发" and row.get("step"):
-            return "step-"+str(row["step"])
-        return row["ref"] or row["id"]
-    visible = display_events(dict(events=[dict(row, ref=display_ref(row)) for row in result]))
-    for row, display in zip(result,visible):
-        actor = (row["agent"],row["ref"])
+    def sessions():
+        # 详情页还要校正早期交接的署名，即使最近一页只剩评审。翻页只返回会话。
+        timeline = before is None and any(name.endswith("开发") for name in names.values())
+        if task["hasEarlier"] and (timeline or any(row["role"]=="开发" for row in result)):
+            earlier = db.execute("SELECT data FROM role_sessions WHERE task=? AND rowid<? ORDER BY rowid",
+                                 (ident,rows[size-1][0]))
+            for (data,) in earlier:
+                row = json.loads(data)
+                if row["role"]=="开发":
+                    yield row
+        yield from result
+    def identities():
+        for row in sessions():
+            ref = row["ref"] or row["id"]
+            if row["role"]=="开发" and row.get("step"):
+                ref = "step-"+str(row["step"])
+            yield dict(role=row["role"],agent=row["agent"],ref=ref,source=row)
+    for display in display_events(dict(events=identities())):
+        row = display["source"]
+        actor = (row["agent"].casefold(),row["ref"])
         if row["role"] == "开发" and row.get("step"):
             row["role_label"] = display["role"]
-            if row["ref"]:
+            if row["ref"] and actor in names:
                 coding[actor] = display["role"]
         else:
             row["role_label"] = names.get(actor,display["role"])
@@ -159,6 +189,8 @@ class Conversation:
                     return
                 db.execute("""CREATE TABLE IF NOT EXISTS role_sessions(
                     task INTEGER, id TEXT, data TEXT, pid INTEGER, PRIMARY KEY(task,id))""")
+                # 同一任务按隐式 rowid 排列，翻页时无需将所有会话正文另行排序。
+                db.execute("CREATE INDEX IF NOT EXISTS role_sessions_by_task ON role_sessions(task)")
                 db.execute("""INSERT INTO role_sessions VALUES(?,?,?,?) ON CONFLICT(task,id)
                               DO UPDATE SET data=excluded.data""",
                            (self.task,self.data["id"],json.dumps(self.data,ensure_ascii=False),os.getpid()))
