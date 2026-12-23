@@ -72,6 +72,12 @@ struct ConsoleHealth {
         return needsReconnect ? "请刷新重连" : nil
     }
 
+    // Explicitly choosing the same workspace should keep drafts just like a reconnect.
+    // A different source, service or credential must still open a fresh page.
+    func canKeepPage(_ current: Console?, for session: Console, source: AgentChoice?, requested: AgentChoice?) -> Bool {
+        !pageUnavailable && source == requested && current?.sameService(as: session) == true
+    }
+
     // Only an explicit "no session" response to a user action warrants an immediate retry.
     mutating func retryAfterRefresh(_ accepted: Bool?, userInitiated: Bool) -> Bool {
         pageUnavailable = accepted != true
@@ -1031,7 +1037,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                     guard self.finishOperation() else { return }
                     switch result {
                     case .success(let created):
-                        self.connect(created.url, key: created.root_key, agent: agent)
+                        self.connect(created.url, key: created.root_key, agent: agent, reason: .created)
                     case .failure(let error):
                         self.nameProject(in: parent, agent: agent, draft: name, git: initialize,
                                          error: error.localizedDescription)
@@ -1319,7 +1325,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         if let session = try? console?.selecting(selectedAgent) { NSWorkspace.shared.open(session.url) }
     }
     @objc private func retryAction() {
-        if let project, let projectKey { connect(project, key: projectKey, agent: projectAgent, remember: false) } else { selectProject() }
+        if let project, let projectKey { connect(project, key: projectKey, agent: projectAgent, reason: .retry) } else { selectProject() }
     }
     @objc private func reload() {
         guard !busy, !quitting else { return }
@@ -1357,7 +1363,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         alert.beginSheetModal(for: window) { [weak self] result in
             if let self, result == .alertSecondButtonReturn, self.console?.instance == console.instance {
                 self.connect(project, key: console.root_key, agent: self.projectAgent,
-                             stopping: console.instance, restart: restart, remember: false)
+                             stopping: console.instance, restart: restart, reason: .retry)
             }
         }
     }
@@ -1419,12 +1425,46 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         controls(label)
     }
 
+    private func setProject(_ path: URL, key: String, agent: AgentChoice?) {
+        project = path
+        projectKey = key
+        projectAgent = agent
+        let name = path.lastPathComponent
+        folder.title = name.count > 26 ? String(name.prefix(14)) + "…" + String(name.suffix(10)) : name
+        folder.toolTip = path.path
+        folder.sizeToFit()
+    }
+
+    private enum OpenReason { case selected, created, retry }
+
+    // The directory exists. Keep its verified identity so a retry never repeats creation.
+    private func recoverCreatedProject(_ path: URL, key: String, agent: AgentChoice?, error: Error) {
+        rememberProject(path.path, key: key, agent: agent)
+        let title = "「\(path.lastPathComponent)」已创建，暂时无法连接"
+        guard let web else {
+            setProject(path, key: key, agent: agent)
+            selectedAgent = agent
+            idle("\(title)。点「重新连接」打开已有目录，无需再次创建。\n\(error.localizedDescription)", "连接失败")
+            return
+        }
+        window.makeFirstResponder(web)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = "\(error.localizedDescription)\n\n已保留当前项目。也可以稍后从「最近项目」打开新目录。"
+        alert.addButton(withTitle: "重试打开")
+        alert.addButton(withTitle: "稍后")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self, !self.quitting else { return }
+            self.connect(path, key: key, agent: agent, reason: .created)
+        }
+    }
+
     private func connect(_ path: URL, key: String?, agent: AgentChoice? = nil, item: ProjectCatalog.Item? = nil,
-                         stopping: String? = nil, restart: Bool = false, showSetup: Bool = false, remember: Bool = true) {
+                         stopping: String? = nil, restart: Bool = false, showSetup: Bool = false, reason: OpenReason = .selected) {
         guard !busy else { return }
         recentPopover.close()
         busy = true
-        let reconnecting = !remember && path.path == project?.path && key == projectKey
+        let reconnecting = reason == .retry && path.path == project?.path && key == projectKey
         let choice = reconnecting ? selectedAgent : agent
         // Keep the previous page and any unsent draft until the replacement is validated.
         // Explicitly stopping the service invalidates that page even if restart fails.
@@ -1455,27 +1495,24 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                 guard self.finishOperation() else { return }
                 switch result {
                 case .success(let session?):
-                    if reconnecting, self.console?.sameService(as: session) == true, !self.health.pageUnavailable {
+                    if reason != .retry { self.rememberProject(path.path, key: session.root_key, agent: agent) }
+                    if self.health.canKeepPage(self.console, for: session, source: self.projectAgent, requested: agent) {
                         self.health = ConsoleHealth()
                         self.showAgentStatus()
                         self.refreshPage()
+                        if showSetup { self.wizard() }
                         return
                     }
                     self.detachConsole()
-                    self.project = path
-                    self.projectKey = session.root_key
-                    self.projectAgent = agent
-                    let name = path.lastPathComponent
-                    self.folder.title = name.count > 26 ? String(name.prefix(14)) + "…" + String(name.suffix(10)) : name
-                    self.folder.toolTip = path.path
-                    self.folder.sizeToFit()
-                    if remember { self.rememberProject(path.path, key: session.root_key, agent: agent) }
+                    self.setProject(path, key: session.root_key, agent: agent)
                     self.display(session, initialAgent: choice)
                     if showSetup { self.wizard() }
                 case .success(nil):
                     self.idle("服务已停止。可以重新连接，或选择其他项目。", "已停止")
                 case .failure(let error):
-                    if let web = self.web {
+                    if reason == .created, let key {
+                        self.recoverCreatedProject(path, key: key, agent: agent, error: error)
+                    } else if let web = self.web {
                         self.window.makeFirstResponder(web)
                         self.notice("未能打开「\(path.lastPathComponent)」，已保留当前项目", error.localizedDescription)
                     } else {
@@ -1761,6 +1798,15 @@ if CommandLine.arguments.contains("--self-test") {
         let changedInstance = try check(url, instance: "other")
         precondition(!session.sameService(as: changedToken) && !session.sameService(as: changedPort))
         precondition(!session.sameService(as: changedInstance))
+        precondition(health.canKeepPage(session, for: session, source: nil, requested: nil))
+        precondition(health.canKeepPage(dshView, for: codexView, source: .codex, requested: .codex))
+        precondition(!health.canKeepPage(codexView, for: session, source: .codex, requested: nil))
+        precondition(!health.canKeepPage(codexView, for: dshView, source: .codex, requested: .dsh))
+        for replacement in [changedToken, changedPort, changedInstance] {
+            precondition(!health.canKeepPage(session, for: replacement, source: nil, requested: nil))
+        }
+        _ = health.retryAfterRefresh(false, userInitiated: false)
+        precondition(!health.canKeepPage(session, for: session, source: nil, requested: nil))
         precondition(codexView.allows(codexView.url) && !codexView.allows(dshView.url) && !session.allows(codexView.url))
         precondition((try? check(url, agent: .external)) == nil)
         precondition((try? check(url, expected: "changed", agent: .dsh)) == nil)

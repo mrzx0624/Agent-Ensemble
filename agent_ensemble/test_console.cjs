@@ -188,6 +188,13 @@ assert.equal(node('taskList').innerHTML.match(/data-task=/g).length,40);
 node('search').value='#1000';
 run('index()');
 assert.match(node('taskList').innerHTML,/data-task="1000"/);
+node('search').value='#1';
+run("index()");
+assert.equal((node('taskList').innerHTML.match(/data-task=/g)||[]).length,1);
+node('search').value='知微';
+run("tasks[550].roles=['知微 · 分析','行简 · 开发'];index()");
+assert.match(node('taskList').innerHTML,/data-task="551"/);
+node('search').value='';
 run(`current.events=Array.from({length:200},(_,i)=>({seq:i+1,agent:"Local",ref:"test",role:"行简",note:"<work>",action:"note",at:"2026-01-02"}))`);
 const entries=run("timeline(current)");
 assert.equal(entries.match(/id="record-/g).length,30);
@@ -449,6 +456,7 @@ async function quickTasks(){
        enterProject('workspace');rememberAgent('codex');preferences.calls='6';welcome()`);
   function checkPrompt(markup){
     assert.match(markup,/name="prompt"/);
+    assert.doesNotMatch(markup,/<textarea name="prompt"[^>]*maxlength/);
     assert.match(markup,/name="agent"/);
     assert.doesNotMatch(markup,/name="(?:title|check|verify|mode|high)"|高级登记|交接示例|用作模板|walkthrough/);
   }
@@ -530,6 +538,9 @@ async function quickTasks(){
   assert.equal(notice.last,'等待独立监督');
   run('promptDialog()');
   prompt.value='仅登记，整理登录流程';quick.oninput();
+  assert.equal(send.textContent,'保存任务');
+  assert.match(hint.textContent,/不调用模型/);
+  assert.doesNotMatch(hint.textContent,/费用|上限|选择.*Agent/);
   run("rootKey='b'.repeat(24)");
   await submit();
   assert.match(error.textContent,/目录/);
@@ -538,6 +549,8 @@ async function quickTasks(){
   respond=()=>({id:28,state:'ready',mode:'save',started:false});
   await submit();
   assert.equal(requests[4].mode,'auto');
+  assert.equal(requests[4].agent,'');
+  assert.equal(run('tabAgent'),'dsh');
   assert.equal(notice.last,'已登记任务 #28');
   run('promptDialog()');
   prompt.value='修改配置';quick.oninput();
@@ -626,6 +639,49 @@ async function quickTasks(){
   assert.equal(run('pendingPrompt'),null);
   assert.equal(prompt.readOnly,false);
   assert.equal(prompt.value,'');
+  // 保留粘贴内容的尾部限制。超长提示和禁用状态必须在重新打开后依旧有效。
+  const lengthy='需'.repeat(3999)+'🔒不要执行';
+  prompt.value=lengthy;quick.oninput();
+  assert.equal(send.disabled,true);
+  assert.match(error.textContent,/4000.*5/);
+  run('promptDialog()');
+  assert.equal(prompt.value,lengthy);
+  assert.equal(send.disabled,true);
+  const count=requests.length;
+  await submit();
+  assert.equal(requests.length,count);
+  prompt.value='需'.repeat(3998)+'🔒';quick.oninput();
+  assert.equal(error.textContent,'');
+  assert.equal(send.disabled,false);
+  // 首次使用时只想登记，无需先选 Agent，也不发送模型、认证或调用额度。
+  run("enterProject('register-only');promptDialog()");
+  prompt.value='仅登记，检查安装包';quick.oninput();
+  assert.equal(send.disabled,false);
+  assert.equal(send.textContent,'保存任务');
+  respond=()=>({id:47,state:'ready',started:false,mode:'save'});
+  await submit();
+  assert.equal(requests.length,count+1);
+  assert.equal(requests.at(-1).agent,'');
+  assert.ok(!('calls' in requests.at(-1)||'codexAuth' in requests.at(-1)));
+  assert.equal(run("tabAgent"),'');
+  run("promptDialog()");
+  prompt.value='修复安装包';quick.oninput();
+  assert.equal(send.textContent,'开始执行');
+  assert.equal(send.disabled,true);
+  let focused=false;
+  agent.focus=()=>focused=true;
+  prompt.onkeydown({key:'Enter',metaKey:true,preventDefault:noop});
+  assert.equal(focused,true);
+  agent.value='codex';quick.oninput({target:agent});
+  // 直接沿用原需求时没有 input 事件。若回执丢失，重新打开后仍能原样重试。
+  prompt.value='';quick.oninput();
+  run("promptDialog({id:17,prompt:'沿用原需求'})");
+  respond=()=>{throw TypeError('未收到回执')};
+  await submit();
+  run('promptDialog()');
+  assert.equal(prompt.value,'沿用原需求');
+  respond=null;await submit();
+  assert.equal(requests.at(-1).requestId,requests.at(-2).requestId);
   prompt.value='下一条需求';quick.oninput();
   assert.equal(send.disabled,false);
   node('modal').contains=contains;
@@ -1059,6 +1115,7 @@ async function conversationsAndControl(){
     started:at,updated:at,status:'running',native:false,goal:'对比方法<unsafe>',events:[],prior:[]};
   const pages=[];
   let task=run("({...weather,running:true,jobId:'job-a',conversations:[]})");
+  const otherTasks=[];
   let trashed=[{id:42,title:'任务<unsafe>',rev:2,at},{id:43,title:'另一项',rev:3,at}];
   context.liveApi=async(name,data)=>{
     if(name.startsWith('tasks/41/conversations/')){
@@ -1066,7 +1123,7 @@ async function conversationsAndControl(){
       return {id:41,hasEarlier:false,conversations:[{...chat,status:'completed',id:'early',role_label:'明澈 · 评审',
         events:[{kind:'message',at,text:'更早的结果<old>'},{kind:'reasoning',at,text:'私有内容'}]}]};
     }
-    if(name==='state')return {project:run('project'),instance:run('instance'),rootKey:run('rootKey'),tasks:[{...task}]};
+    if(name==='state')return {project:run('project'),instance:run('instance'),rootKey:run('rootKey'),tasks:[{...task},...otherTasks]};
     if(name==='tasks/41')return {...task};
     if(name==='trash')return trashed.slice();
     requests.push({name,...data});
@@ -1134,6 +1191,20 @@ async function conversationsAndControl(){
   assert.equal(chart.scrollLeft,24);
   assert.equal(chart.scrollTop,65);
   panel.querySelector=query;
+  task.conversations=[chat,{...chat,id:'peer',role_label:'明澈 · 评审'}];
+  await syncState();
+  assert.match(panel.innerHTML,/定位.*2 个进行中/);
+  const located=[];
+  const nodes=['old','one','peer'].map(id=>({dataset:{id},scrollIntoView:noop,focus:()=>located.push(id)}));
+  chart.dataset={};chart.querySelectorAll=()=>nodes;
+  panel.querySelector=s=>s==='.orgChart'?chart:query(s);
+  for(let i=0;i<3;i++)await click('locateWork');
+  assert.deepEqual(located,['one','peer','one']);
+  expectOverview();
+  panel.querySelector=query;
+  node('search').value='明澈';run("index()");
+  assert.match(node('taskList').innerHTML,/data-task="41".*知微.*明澈/s);
+  node('search').value='';
   task.conversations=[chat];
   await syncState();
   await click('selectChat',{id:'one',taskId:'41'});
@@ -1157,6 +1228,14 @@ async function conversationsAndControl(){
   assert.match(panel.innerHTML,/details[^>]+open.*知微 · 分析.*mini.*对比方法&lt;unsafe&gt;/s);
   assert.match(panel.innerHTML,/等待回复.*你.*预测一下明天的天气/s);
   assert.match(panel.innerHTML,/隔离会话/);
+  const reading=run('current');
+  otherTasks.push({...task,id:42,conversations:[],title:'其他独立任务'});
+  await syncState();
+  assert.strictEqual(run('current'),reading);
+  assert.match(node('taskList').innerHTML,/其他独立任务/);
+  otherTasks.length=0;
+  await syncState();
+  assert.strictEqual(run('current'),reading);
   assert.equal(node('roleShelf').hidden,false);
   assert.match(node('roleList').innerHTML,/roleChoice.*data-id="one" aria-pressed="true".*知微 · 分析/s);
   assert.match(panel.innerHTML,/分工架构.*topoNode.*data-id="one" aria-pressed="true"/s);
@@ -1167,21 +1246,33 @@ async function conversationsAndControl(){
   await click('copySession',{id:'one'});
   assert.equal(copied,ref);
   // 既有会话增量追加，阅读旧消息时不抢滚动，保持在末尾时才跟随。
-  const log={innerHTML:'',clientHeight:80,scrollHeight:240,scrollTop:25,
+  const latest={hidden:true};
+  const log={innerHTML:'',clientHeight:80,scrollHeight:240,scrollTop:25,focus:noop,
     insertAdjacentHTML(pos,html){this.innerHTML+=html;this.scrollHeight+=50}};
-  const card={dataset:{call:'one'},open:true,querySelector:name=>name==='.chatLog'?log:{},querySelectorAll:()=>[]};
+  const card={dataset:{call:'one'},open:true,querySelector:name=>name==='.chatLog'?log:name==='.chatLatest'?latest:{},querySelectorAll:()=>[]};
   Object.assign(panel,{dataset:{taskId:'41'},firstElementChild:{},querySelectorAll:()=>[card]});
   let events=[{at,kind:'tool',text:'准备材料'}];
   task.conversations=[{...chat,events}];
   await syncState();
   assert.equal(log.scrollTop,25);
   assert.match(log.innerHTML,/准备材料/);
-  log.scrollTop=log.scrollHeight-log.clientHeight;
+  assert.equal(latest.hidden,false);
+  task.conversations=[{...chat,events:events.concat({at,kind:'message',text:'更新',partial:true})}];
+  await syncState();
+  assert.equal(log.scrollTop,25);
+  assert.match(latest.textContent,/有新消息/);
+  latest.onclick();
+  assert.equal(latest.hidden,true);
+  assert.equal(log.scrollTop,log.scrollHeight);
   events=events.concat({at,kind:'message',text:'更新内容'},{at,kind:'reasoning',text:'私有内容'});
   task.conversations=[{...chat,events}];
   await syncState();
   assert.equal(log.scrollTop,log.scrollHeight);
   assert.equal((log.innerHTML.match(/准备材料/g)||[]).length,1);
+  assert.equal(latest.hidden,true);
+  log.scrollTop=0;log.onscroll();
+  assert.match(latest.textContent,/回到最新/);
+  latest.onclick();
   assert.match(log.innerHTML,/更新内容/);
   assert.doesNotMatch(log.innerHTML,/私有内容/);
   // 同一条消息会多次更新文本和状态，中途断线的片段不能误报成完整回复。
@@ -1589,12 +1680,29 @@ async function conversationsAndControl(){
   await click('copyResult');
   assert.equal(copied,'结论<unsafe>');
   assert.match(actions.innerHTML,/查看结果/);
+  // 窄窗口隐藏辅助说明时，查看结果仍须是独立操作。长标题下直接定位预览。
+  assert.doesNotMatch(actions.innerHTML,/class="mainHint"/);
+  const contentQuery=content.querySelector;
+  const report={open:false,querySelector:()=>({focus:noop}),scrollIntoView(){this.visible=true}};
+  content.querySelector=s=>s==='.resultPreview'?report:contentQuery(s);
+  await click('viewResult');
+  assert.ok(report.open&&report.visible);
+  content.querySelector=contentQuery;
   run(`openTask({state:'accept',next:['finish'],artifact:'sha256:'+'a'.repeat(64),delivery:2,events:[weather.events[0],
       {...weather.events[0],action:'submit',seq:2,ref:'run-1234567890abcdef',note:'提交'}]})`);
   assert.match(content.innerHTML,/交付文件/);
+  assert.match(actions.innerHTML,/重新检查交付文件/);
   assert.doesNotMatch(actions.innerHTML,/完成验收/);
+  run(`openTask({...current,deliveryResult:{kind:'patch',text:'修改<unsafe>',truncated:true}});step('finish')`);
+  assert.match(modal.innerHTML,/候选补丁.*修改&lt;unsafe&gt;.*预览已截断.*不会自动合入/s);
+  assert.doesNotMatch(modal.innerHTML,/<unsafe>/);
+  run("current={...current,artifact:'sha256:'+'b'.repeat(64)}");
+  await form.onsubmit({preventDefault:noop});
+  assert.match(node('error').textContent,/交付已变化/);
+  assert.equal(requests.length,0);
+  run("current.artifact='sha256:'+'a'.repeat(64)");
   run(`openTask({...current,deliveryResult:{kind:'report',text:'真实交付'}});step('finish')`);
-  assert.match(modal.innerHTML,/已核对，完成验收/);
+  assert.match(modal.innerHTML,/交付 #2 · 报告.*真实交付.*已核对，完成验收/s);
   assert.doesNotMatch(modal.innerHTML,/textarea/);
   await form.onsubmit({preventDefault:noop});
   const accepted=requests.pop();

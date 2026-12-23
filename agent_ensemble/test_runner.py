@@ -1256,6 +1256,25 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
             with self.assertRaises(ValueError):
                 runner.step_result(raw, False)
 
+    def test_rate_limit_saves_progress_and_resumes_at_unfinished_step_or_review(self):
+        from conversations import client_error
+        self.call.side_effect = [plan(step("先完成"), step("受限"), step("稍后处理")),
+                                 answer("保留最早结果"), client_error({"error":{"status":429}})]
+        with self.assertRaisesRegex(ValueError, "速率限制"):
+            self.start("--level", "3", "--jobs", "1", "--max-calls", "7")
+        self.assertEqual(self.call.call_count, 3)
+        self.assertEqual(self.info()["calls_needed"], 3)
+        self.call.side_effect = [answer("恢复后完成"), answer("末步完成"),
+                                 client_error({"error":{"code":"rate_limit_exceeded"}})]
+        with self.assertRaisesRegex(ValueError, "速率限制"):
+            self.start("1", "--resume", "--jobs", "1")
+        before = self.info()
+        self.assertEqual((before["state"],before["calls_used"],before["calls_needed"]), ("review",6,1))
+        self.call.side_effect = lambda a,p,prompt,*args,**kw: review(prompt)
+        final = self.start("1", "--resume")
+        self.assertEqual((final["state"],final["calls"],final["delivery"]), ("accept",7,before["delivery"]))
+        self.assertIn("保留最早结果", Path(final["path"]).read_text())
+
     def test_transport_error_keeps_independent_results(self):
         self.call.side_effect=[plan(step("失败"), step("等待", after=[1]), step("独立")),
                                ValueError("离线"),answer("旁支成果")]
@@ -1674,6 +1693,48 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         with self.assertRaisesRegex(ValueError, "预留"):
             self.start("--level", "3", "--max-tokens", "29", "--reserve-tokens", "10")
         self.assertLessEqual(self.call.call_count, 1)
+
+    def test_client_block_prevents_consult_and_consult_failure_keeps_parallel_output(self):
+        # 限流先到时，已在途的提问不得触发新会话。协商先失败时，另一条在途结果仍应落盘。
+        for ident, failure in enumerate((None, runner.ClientBlocked("限流"), ValueError("离线")), 1):
+            started, release = threading.Event(), threading.Event()
+            original = runner.Run.note
+            def note(engine, role, text, *args, **kw):
+                seq = original(engine, role, text, *args, **kw)
+                if "受阻" in text:
+                    release.set()
+                return seq
+            def client(agent, path, prompt, timeout, role, conversation, **kw):
+                if role == "规划":
+                    return plan(step("接口"), step("消费", after=[1]), step("旁支", after=[1]))
+                if role == "验收设计":
+                    return answer('{"cases":[{"id":1,"method":"核对接口","expected":"fixed"}]}')
+                if role == "协商":
+                    self.assertIsNotNone(failure, "已限流，不能再执行协商")
+                    release.set()
+                    raise failure
+                index = conversation.data["step"]
+                if index == 1:
+                    return done("接口说明")
+                if index == 2:
+                    self.assertTrue(started.wait(5))
+                    if not failure:
+                        raise runner.ClientBlocked("限流")
+                if index == 3:
+                    started.set()
+                    self.assertTrue(release.wait(5))
+                    if failure:
+                        return answer("已验证旁支")
+                return answer('{"status":"consult","peer":1,"question":"具体字段？"}')
+            self.call.side_effect = client
+            with patch.object(runner.Run, "note", note), self.assertRaisesRegex(ValueError, str(failure or "限流")):
+                self.start("--level","3","--rigorous","--jobs","2","--max-calls","10")
+            task = self.info(ident)
+            self.assertEqual(task["calls_used"], 6 if failure else 5)
+            self.assertEqual(task["calls_needed"], 3 if failure else 4)
+            if failure:
+                self.assertTrue(any("协商" in ev["note"] and str(failure) in ev["note"] for ev in task["events"]))
+                self.assertTrue(any("已验证旁支" in ev["note"] for ev in task["events"]))
 
     def test_readonly_consultation_cannot_modify_or_release_downstream(self):
         def client(agent, path, prompt, timeout, role, **kw):

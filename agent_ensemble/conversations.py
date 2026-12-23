@@ -346,22 +346,62 @@ def reconnect(event):
                         str(event.get("message","")),re.I)
 
 
+class ClientBlocked(ValueError):
+    """同一客户端立即重发无法解决的认证、额度或模型问题。"""
+
+
 def diagnostic(event, stopped=False):
+    return str(client_error(event, stopped))
+
+
+def client_error(event, stopped=False):
     """只输出可操作的分类，不把客户端的原始报错带出执行环境。"""
-    detail = event.get("error") or event
-    msg = str(detail.get("message","") if isinstance(detail,dict) else detail).lower()
+    error = event.get("error")
+    detail = error if isinstance(error, dict) else {}
+    msg = str(detail.get("message") or (error if isinstance(error, str) else event.get("message",""))).strip().lower()
+    # 账户级阻塞会暂停整个客户端的派发。先看明确的状态码，避免把服务故障当成账号问题。
+    codes = {str(obj.get(key, "")).strip().lower() for obj in (event,detail)
+             for key in ("code","status","status_code","statusCode","type")}
+    auth = "认证失败，请重新登录或检查所选认证方式"
+    limit = "客户端报告额度或速率限制，请稍后继续"
+    model = "当前账号不支持所选模型，请检查客户端可用模型"
+    unavailable = "客户端服务暂时不可用，请稍后继续"
+    if "401" in codes:
+        return ClientBlocked(auth)
+    if "429" in codes:
+        return ClientBlocked(limit)
+    if any(re.fullmatch(r"408|5\d\d", code) for code in codes) or codes & {
+            "server_error","internal_server_error","service_unavailable","timeout"}:
+        return ValueError(unavailable)
+    if codes & {"invalid_api_key","unauthorized","authentication_error","authentication_failed"}:
+        return ClientBlocked(auth)
+    if codes & {"insufficient_quota","quota_exceeded","rate_limit","rate_limit_error","rate_limit_exceeded",
+                "usage_limit_reached","usage_limit_exceeded"}:
+        return ClientBlocked(limit)
+    if codes & {"model_not_found","unsupported_model","model_not_supported"}:
+        return ClientBlocked(model)
+    # 旧客户端有时只有文本。裸数字可能是耗时或行号，服务名本身也不代表拒绝访问。
+    match = re.search(r"\b(?:http(?:/\d(?:\.\d)?)?|status(?: code)?)[ :]+(401|429|408|5\d\d)\b", msg)
+    status = match[1] if match else msg
+    if status in ("401","429"):
+        return ClientBlocked(auth if status=="401" else limit)
+    if match:
+        return ValueError(unavailable)
     if "reconnect" in msg:
         match = reconnect(event)
         if stopped or not match:
-            return "连接中断，重连未完成"
+            return ValueError("连接中断，重连未完成")
         count = f"（{match[1]}/{match[2]}）" if match[1] else ""
-        return "连接中断，Codex 正在重连"+count
-    if any(term in msg for term in ("unauthorized","401","invalid_api_key","authentication")):
-        return "认证失败，请重新登录或检查所选认证方式"
-    if any(term in msg for term in ("rate limit","429","quota","usage limit")):
-        return "客户端报告额度或速率限制，请稍后继续"
-    if "model" in msg and any(term in msg for term in ("not found","unsupported","not supported","not available")):
-        return "当前账号不支持所选模型，请检查 Codex 可用模型"
+        return ValueError("连接中断，Codex 正在重连"+count)
+    msg = msg.replace("_"," ")
+    if re.search(r"\b(?:unauthorized|invalid api key|authentication (?:failed|failure|required|error))\b", msg):
+        return ClientBlocked(auth)
+    if re.search(r"\b(?:too many requests|insufficient quota|exceeded (?:your )?(?:current )?quota|"
+                 r"(?:rate limit|quota|usage limit)(?: (?:reached|exceeded|exhausted)|$)|hit your usage limit)\b", msg):
+        return ClientBlocked(limit)
+    if re.search(r"\b(?:unsupported model|model(?: ['`\"][\w.-]+['`\"])?(?: is)? "
+                 r"(?:not found|not supported|does not exist|not available for (?:your|this) account))\b", msg):
+        return ClientBlocked(model)
     if any(term in msg for term in ("stream","timeout","connect","network","dns")):
-        return "模型连接或响应流中断，请检查网络后继续"
-    return "客户端报告错误，尚未确认完整答复"
+        return ValueError("模型连接或响应流中断，请检查网络后继续")
+    return ValueError("客户端报告错误，尚未确认完整答复")

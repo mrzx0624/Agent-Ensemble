@@ -364,6 +364,13 @@ else:
     else:
         text="Codex 读到 "+path.read_text()
     emit("thread.started",thread_id=ref)
+    if "模拟认证失效" in prompt:
+        emit("error",message="401 unauthorized private-diagnostic")
+        emit("turn.failed",error={"message":"stream failed"})
+        sys.exit(1)
+    if "模拟模型不可用" in prompt:
+        emit("turn.failed",error={"message":"model not supported for this account"})
+        sys.exit(1)
     if "分段回应" in prompt:
         import time
         emit("turn.started")
@@ -656,6 +663,22 @@ else:
         self.assertIn("按当前内容重新执行",str(final["events"]))
         self.assertIn("3 次调用",final["events"][-1]["note"])
         self.assertEqual((project/"app.py").read_text(),"新内容\n")
+
+    def test_account_block_stops_retries_and_keeps_actionable_reason(self):
+        _, value, _ = self.prompt_project()
+        for reason, calls, expected in (("模拟认证失效", 3, "重新登录"), ("模拟模型不可用", 1, "可用模型")):
+            payload = dict(agent="codex", ref="lead", mode="auto", rootKey=value["root_key"], calls=calls,
+                           prompt=f"只读分析 sample，{reason}，尾部标记", requestId=os.urandom(16).hex())
+            ident = json.load(self.request("/api/prompt", payload))["id"]
+            task = self.await_stopped(ident)
+            self.assertEqual((task["state"], task["calls_used"], len(task["conversations"])), ("ready", 1, 1))
+            self.assertNotIn("private-diagnostic", str(task))
+            self.assertIn(expected, task["events"][-1]["note"])
+            if calls > 1:
+                # 修正客户端后只重做一次失败调用，不重置原任务预算。
+                final = self.run_saved(value, ident, "dsh", "read", resumed=True)
+                self.assertIn("DSH 读到", final["deliveryResult"]["text"])
+                self.assertEqual(len(final["conversations"]), 2)
 
     def test_resume_git_change_keeps_old_checkpoint(self):
         project, value, git = self.prompt_project()
@@ -1127,6 +1150,14 @@ else:
         self.assertFalse(Path(cli["store"]).exists())
 
     def test_attention_archive_and_evidence(self):
+        from service import _list_roles
+        history = [dict(agent="Local", ref="lead", role="调度", team=[
+            dict(agent="codex", step=2, role="开发"), dict(agent="dsh", step=1, role="分析")])]
+        history.extend(dict(agent="Codex", ref=ref, role="开发", contributor=True,
+                            note="步骤 2 · 开发") for ref in ("first", "retry"))
+        last, roles = _list_roles(dict(events=history))
+        self.assertEqual(last["role"], "行简 · 开发")
+        self.assertEqual(set(roles), {"系统 · 调度", "行简 · 开发", "知微 · 分析"})
         who = dict(agent="Local", ref="lead")
         self.cli("create", json.dumps(dict(who, title="验证归档", check="保留记录", level=1)))
         def listing():
@@ -1136,7 +1167,12 @@ else:
         for rev, action in enumerate(("claim", "submit", "finish"), 1):
             extra = {"scope":"demo"} if action=="claim" else {}
             self.request("/api/step", dict(who, id=1, rev=rev, action=action, note="模拟", **extra))
-        self.assertNotIn("attention", listing()[0])
+        done, = listing()
+        self.assertNotIn("attention", done)
+        self.assertIn("行简 · 开发", done["roles"])
+        self.assertIn(done["role"], done["roles"])
+        self.assertEqual(len(done["roles"]), len(set(done["roles"])))
+        self.assertNotIn("模拟", str(done))
         self.request("/api/archive", {"id":1, "restore":False})
         self.assertEqual(listing(), [])
         self.assertEqual(json.load(self.request("/api/archive"))[0]["id"], 1)

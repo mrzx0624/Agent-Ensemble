@@ -409,6 +409,41 @@ class LiveConversationTest(unittest.TestCase):
             _, last = [e for e in final["events"] if e["kind"]=="message"]
             self.assertEqual(last,dict(kind="message",text=full["text"],at=draft["at"]))
 
+    def test_account_errors_prefer_structured_status_over_reconnect_and_generic_message(self):
+        for event, expected in (
+            (dict(status=401, error="could not reconnect"), "认证"),
+            (dict(error=dict(status_code=429, message="failed to reconnect")), "速率"),
+            (dict(error=dict(code="invalid_api_key", message="network failure")), "认证"),
+            (dict(error=dict(type="insufficient_quota")), "额度"),
+            (dict(error=dict(code="model_not_found")), "模型"),
+            (dict(message="401 unauthorized private"), "认证"),
+            (dict(message="Rate limit reached for model private"), "速率"),
+            (dict(message="failed to reconnect: HTTP 429"), "速率"),
+            (dict(message="The model 'private' does not exist"), "模型"),
+            (dict(message="model not supported for this account"), "模型"),
+        ):
+            with self.subTest(event=event):
+                problem = conversations.client_error(event, stopped=True)
+                self.assertIsInstance(problem, conversations.ClientBlocked)
+                self.assertIn(expected, str(problem))
+                self.assertNotIn("private", str(problem))
+
+    def test_service_outages_and_incidental_numbers_do_not_stop_other_steps(self):
+        for event in (
+            dict(error=dict(status=503, message="authentication service timed out")),
+            dict(status=502, error=dict(message="model not available")),
+            dict(error=dict(code="server_error", message="quota service failed")),
+            dict(message="model temporarily not available"),
+            dict(message="authentication endpoint connection timeout"),
+            dict(message="rate limit service unavailable"),
+            dict(message="stream failed after 401 ms"),
+            dict(message="network timeout at line 429"),
+        ):
+            with self.subTest(event=event):
+                monitor = adapters._Progress(None, 0)
+                monitor.feed(json.dumps(dict(type="turn.failed", **event)).encode()+b"\n")
+                self.assertIs(type(monitor.problem), ValueError)
+
     def test_reconnect_ends_incomplete_draft_and_only_exposes_count(self):
         call = conversations.Conversation(None,None,"分析","codex","",1,[],{})
         call.feed(dict(type="thread.started",thread_id="one"))

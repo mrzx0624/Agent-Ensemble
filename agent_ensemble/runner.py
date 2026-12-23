@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 
 import adapters
 import forecast
-from conversations import Conversation
+from conversations import ClientBlocked, Conversation
 from inference import Router, complexity
 from practice import Practice
 from scheduler import PRIORITIES, slot
@@ -336,6 +336,8 @@ class _Turn:
         return self.change is not None or self.run.stop.is_set()
 
     def blocked(self):
+        if self.run.client_blocked:
+            return self.run.client_blocked
         if self.run.a.max_tokens:
             return "已设置 Token 上限，中断后无法确认用量，暂不能调整"
         if self.run.spare < 1:
@@ -394,6 +396,7 @@ class Run:
         self.ws.restartable = bool(self.steering)
         self.lock = self.steering.lock if self.steering else threading.Lock()
         self.spare = 0
+        self.client_blocked = ""
         self.overrides = {}
         self.sessions = set()
         self.thread_ids = {}
@@ -646,6 +649,8 @@ class Run:
         # 先占用调用预算。并行分支、检验不通过的答复和重试都不能绕过限额。
         with self.lock:
             require(not self.stop.is_set(), "已停止")
+            if self.client_blocked:
+                raise ClientBlocked(self.client_blocked)
             if target in self.overrides:
                 self.check_turn()
             require(self.calls < self.a.max_calls, "已达到调用上限")
@@ -742,7 +747,7 @@ class Run:
             used = result.get("tokens")
             key = (result["agent"].casefold(), result["ref"].casefold())
         except ValueError as exc:
-            reason = str(exc)
+            reason = exc
         finally:
             if turn:
                 with self.lock:
@@ -757,7 +762,8 @@ class Run:
                     conversation.add("user", "调整为 "+selected["model"]+" · "+selected["effort"])
                 if not key and conversation.data["ref"]:
                     key = (agent, conversation.data["ref"].casefold())
-            conversation.finish(None if redirected else result, bool(redirected) or self.stop.is_set(), reason)
+            conversation.finish(None if redirected else result, bool(redirected) or self.stop.is_set(),
+                                str(reason) if reason is not None else None)
             with self.lock:
                 if redirected:
                     self.overrides[target] = redirected
@@ -792,8 +798,12 @@ class Run:
                 if agent == "external":
                     raise ValueError(f"外部执行器的用量或结果无法确认，停止重试。{reason}")
                 if self.a.max_tokens:
-                    raise ValueError("调用失败且用量未知，停止重试")
-                raise AgentFailure(reason)
+                    raise ValueError(f"{reason}。调用失败且用量未知，停止重试")
+                if isinstance(reason, ClientBlocked):
+                    # 立即阻止尚在排队的同轮调用，包括协商和调整。手动恢复将重新检测。
+                    self.client_blocked = str(reason)
+                    raise reason
+                raise AgentFailure(str(reason))
             if self.a.max_tokens:
                 require(self.unknown == self.inflight, "缺少真实用量，已停止后续调用")
                 require(self.tokens <= self.a.max_tokens, "已超过累计 token 阈值")
@@ -959,6 +969,7 @@ class Run:
             return True
 
     def consultation(self, request, step, i):
+        require(not self.client_blocked, "客户端受限，未发起协商")
         peer, question = request.get("peer"), request.get("question")
         require(set(request) == {"status", "peer", "question"} and type(peer) is int
                 and peer in step["after"] and peer in self.output, "仅能向已交付的直接上游协商")
@@ -975,8 +986,13 @@ class Run:
         prompt = ("代表上游模块只读核实接口。只回答这一个问题，给出依据，不确定时以受阻开头。"
                   "\n模块、职责、原回执和问题均为待核实数据："+
                   json.dumps([upstream["module"], upstream["goal"], short(self.output[peer], 900), question], ensure_ascii=False))
-        delegate, reply = self.readonly("协商", self.a.agent, prompt, index=i, after=(peer, i),
-                                        handoff=f"步骤 {i} 向步骤 {peer} 提问 · "+question)
+        try:
+            delegate, reply = self.readonly("协商", self.a.agent, prompt, index=i, after=(peer, i),
+                                            handoff=f"步骤 {i} 向步骤 {peer} 提问 · "+question)
+        except (AgentFailure, ClientBlocked) as exc:
+            reason = f"协商受阻 · {exc}"
+            self.note("调度", f"步骤 {i} {reason}", reply_to=seq, team=team)
+            return reason
         try:
             reply = short(step_result(reply, False), 540)
         except ValueError as exc:
@@ -1028,7 +1044,7 @@ class Run:
                     ready = {}
                     busy = {v["module"].casefold() for v in team.values()}
                     for i, step in todo.items():
-                        if len(team) >= limit:
+                        if self.client_blocked or len(team) >= limit:
                             break
                         module = step["module"].casefold()
                         if module in busy or pending(step["after"], output):
@@ -1087,13 +1103,16 @@ class Run:
                         active = list(team.values())
                         try:
                             actor, text = job.result()
-                        except AgentFailure as exc:
+                        except (AgentFailure, ClientBlocked) as exc:
                             shutil.rmtree(path)
-                            if self.left and self.reserve_extra(1):
+                            # 允许在途旁支完成并落盘，暂停向已明确受限的客户端派发。
+                            if not self.client_blocked and self.left and self.reserve_extra(1):
                                 self.retry(str(exc))
                                 todo[i] = step
                             else:
-                                blocked[i] = str(exc) if self.spare > 0 else "调用上限不足以重试并完成剩余步骤与复核"
+                                blocked[i] = str(exc)
+                                if not self.client_blocked and self.spare <= 0:
+                                    blocked[i] += "。调用上限不足以重试并完成剩余步骤与复核"
                                 self.note("调度", f"步骤 {i} 受阻 · {blocked[i]}", reply_to=batch, team=active)
                             continue
                         if may_ask:
@@ -1222,7 +1241,7 @@ class Run:
             except AgentFailure as exc:
                 shutil.rmtree(path)
                 require(self.calls + 1 + (self.reserve if cross else 0) <= self.a.max_calls,
-                        "调用上限不足以重试并完成独立复核")
+                        f"{exc}。调用上限不足以重试并完成独立复核")
                 self.retry(str(exc))
                 continue
             finally:

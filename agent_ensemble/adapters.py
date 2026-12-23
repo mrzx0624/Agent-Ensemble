@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 import codex_auth
-from conversations import CODEX_TOOLS, diagnostic, incomplete, reconnect
+from conversations import CODEX_TOOLS, ClientBlocked, client_error, incomplete, reconnect
 from inference import DSH, EFFORTS, MODEL_ID
 from process_scope import client_command, scoped_command
 
@@ -351,8 +351,10 @@ class _Progress:
                 if self.conversation:
                     self.conversation.feed(event)
                 if event.get("type") in ("error","turn.failed"):
-                    self.problem = diagnostic(event, stopped=True)
-                    self.reconnecting = bool(reconnect(event))
+                    # 部分客户端在明确错误后还会发一条笼统的 turn.failed。
+                    if not isinstance(self.problem, ClientBlocked):
+                        self.problem = client_error(event, stopped=True)
+                        self.reconnecting = bool(reconnect(event))
                 elif self.reconnecting and event.get("type") in ("turn.started","item.started","item.updated","item.completed"):
                     self.reconnecting, self.problem = False, None
                 if event.get("type") in ("session","thread.started","turn.started","turn.completed","item.started",
@@ -464,7 +466,7 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
         raise ValueError(f"{agent} 会话进程异常") from exc
     if proc.returncode:
         if monitor and monitor.problem:
-            raise ValueError(monitor.problem)
+            raise monitor.problem
         hint = {
             "codex": "请检查当前认证方式、可用额度与项目隔离支持，必要时重新登录 Codex",
             "dsh": "项目隔离不读取桌面登录，请检查 DEEPSEEK_API_KEY 与客户端支持",
@@ -475,5 +477,5 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
         return engine.decode(output)
     except (ValueError, KeyError, TypeError, RecursionError):
         if monitor and monitor.problem:
-            raise ValueError(monitor.problem) from None
+            raise monitor.problem from None
         raise ValueError(f"{agent} 未返回有效的完整答复") from None

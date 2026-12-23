@@ -202,7 +202,10 @@ aside:has(#roleShelf:not([hidden])) .task strong{-webkit-line-clamp:1}
 .chatLinks a:hover{text-decoration:underline}
 .chatGoal{background:var(--bg);border-radius:7px;padding:7px 11px;font-size:13px;color:var(--ink);max-height:5em;overflow:auto}
 .conversation .group+.chatGoal{margin-top:3px}
-.chatLog{max-height:42vh;overflow:auto;scrollbar-width:thin;font-variant-numeric:tabular-nums}
+.chatViewport{position:relative}
+.chatLatest{position:absolute;right:10px;bottom:6px;padding:4px 11px;border-radius:16px;background:white;color:var(--accent);border:1px solid var(--lav);box-shadow:0 2px 8px #35234412;font-size:12px}
+.chatLatest:hover{background:var(--tint)}
+.chatLog{max-height:42vh;overflow:auto;scrollbar-width:thin;font-variant-numeric:tabular-nums;scroll-padding-bottom:35px}
 .conversation:has(.steerBox) .chatLog{max-height:clamp(132px,26vh,345px)}
 .chatLog:empty{display:none}
 .chatEvent{display:grid;grid-template-columns:55px auto minmax(0,1fr);gap:10px;align-items:baseline;margin-top:10px;color:var(--sub);font-size:12px}
@@ -503,7 +506,8 @@ dialog:has(#traceBody){width:min(665px,94vw)}
 .orgCanvas.independent{min-width:0}
 .orgCanvas.independent .orgLevel{flex-wrap:wrap;row-gap:14px}
 .orgCanvas.independent .orgNode{flex:1 1 180px;max-width:240px}
-.orgNode:hover,.orgNode:focus-visible,.orgNode:has(.activeState){border-color:#b19fda;box-shadow:0 0 0 3px var(--tint)}
+.orgNode:hover,.orgNode:focus,.orgNode:has(.activeState){border-color:#b19fda;box-shadow:0 0 0 3px var(--tint)}
+.orgNode:focus{outline:2px solid var(--accent);outline-offset:1px}
 .orgInfo{display:grid;flex:1;min-width:0;grid-template-columns:minmax(0,1fr) auto;gap:4px}
 .orgInfo strong{font-size:13px;font-weight:600}
 .orgInfo .state{font-size:11px;gap:4px}

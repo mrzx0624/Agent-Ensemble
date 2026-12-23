@@ -184,6 +184,28 @@ def _resume_feedback(task, project, key):
         task["resume_issue"] = "invalid"
 
 
+def _list_roles(task):
+    """列表只用分工和交接，不为每个任务加载会话正文。"""
+    # 一步返工可生成多个会话。用分工顺序和步骤号署名，与会话页相同。
+    team = {}
+    for event in task["events"]:
+        for item in event.get("team") or ():
+            if not (item.get("agent") and item.get("step") and item.get("role")):
+                continue
+            key = item["agent"].casefold(), item["step"], item["role"]
+            team.setdefault(key, dict(agent=item["agent"], ref="step-"+str(item["step"]), role=item["role"]))
+    assigned = {key: row["role"] for key, row in zip(team, display_events(dict(events=team.values())))}
+    roles = dict.fromkeys(assigned.values())
+    for last in display_events(task):
+        if last.get("contributor") and last["role"].endswith("开发"):
+            step = re.match(r"步骤 ([0-9]{1,9}) ", last["note"])
+            if step:
+                key = last["agent"].casefold(), int(step[1]), "开发"
+                last["role"] = assigned.get(key, last["role"])
+        roles[last["role"]] = None
+    return last, list(roles)
+
+
 def _snapshot(board, task_id=None, *, before=None):
     """Read summaries or one timeline, never the entire history of every task."""
     if not board.path.exists():
@@ -210,10 +232,11 @@ def _snapshot(board, task_id=None, *, before=None):
         result = []
         for (data,) in visible_tasks(db, newest=True):
             task = json.loads(data)
-            last = next(display_events(task, len(task["events"])-1))
+            last, roles = _list_roles(task)
             row = dict(summary(task, db), **run_status(task))
             result.append(dict(row, lead=task["lead"], updated=last["at"],
-                               actor=last["agent"], role=last["role"], **_attention(task, db, row.get("waiting_for"))))
+                               actor=last["agent"], role=last["role"], roles=roles,
+                               **_attention(task, db, row.get("waiting_for"))))
         return result
 
 
