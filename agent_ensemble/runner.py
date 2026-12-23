@@ -23,7 +23,7 @@ from conversations import Conversation
 from inference import Router, complexity
 from practice import Practice
 from scheduler import PRIORITIES, slot
-from progress import PROMPT_VERIFY, Progress, command_id, remaining_calls
+from progress import PROMPT_VERIFY, SINGLE_GOAL, Progress, command_id, refreshable_read, remaining_calls
 from workflow import TOOL_PREFIX, execution_goal, infer_route, pending, require
 from workspace import Workspace
 from projects import canonical, root_key
@@ -377,6 +377,7 @@ class Run:
         self.calls = self.tokens = self.unknown = 0
         self.left = args.retries
         self.task = self.path = self.artifact = self.reviewing = None
+        self.claim_ref = None
         self.question = None
         self.started = time.monotonic()
         self.alerts = queue.SimpleQueue()
@@ -432,8 +433,14 @@ class Run:
         self.guard()
         data, patch, used = self.progress.load()
         require(data.get("root_key") == a.root_key, "项目目录身份已变化或旧断点缺少目录标识，请核对后重新发起任务")
-        require(data["head"] == self.ws.head and data["verify"] == command_id(a.argv),
-                "基线或验证命令已变化，不能复用断点")
+        require(str(data["head"]).startswith("plain:") == self.ws.plain, "目录类型已变化，请核对原项目后重新发起")
+        require(data["verify"] == command_id(a.argv), "验证命令与断点不一致，请使用原验证命令")
+        refreshed = data["head"] != self.ws.head
+        if refreshed:
+            # 只在已通过目录身份和断点完整性检查的控制台提问中，重做唯一的未完成步骤。
+            require(getattr(a, "quick", False) and self.ws.plain and not a.write and not patch
+                    and t.get("resume_refreshable") and refreshable_read(t, data),
+                    "项目基线已变化，原断点不能用于当前内容")
         require(t["title"] == data["title"] and data["criteria"] ==
                 [s.strip() for s in t["check"].splitlines() if s.strip()], "原任务目标或验收条件已变")
         self.correction = data["correction"]
@@ -500,7 +507,8 @@ class Run:
             self.check_delivery(self.path.read_bytes())
         else:
             self.claim()
-        self.note("调度", f"恢复 {len(self.output)}/{len(steps)} 步，已用 {self.calls} 次调用，接续客户端 {a.agent}。")
+        status = "目录内容有变化，按当前内容重新执行未完成的只读步骤" if refreshed else f"恢复 {len(self.output)}/{len(steps)} 步"
+        self.note("调度", f"{status}，已用 {self.calls} 次调用，接续客户端 {a.agent}。")
         return steps
 
     def check_delivery(self, content):
@@ -644,7 +652,7 @@ class Run:
         key = None
         result = reason = None
         goal = context.get("goal")
-        if not goal or goal == "完成目标并给出依据":
+        if not goal or goal == SINGLE_GOAL:
             goal = self.task.get("prompt") or self.task["title"] if self.task else self.a.goal
         conversation = Conversation(self.board.path, self.task and self.task["id"], role, agent,
                                     goal, index, prior, inference, defer=True)
@@ -810,7 +818,7 @@ class Run:
             if auto or self.task and self.task.get("route_reason"):
                 level = max(level, decision["level"], 3 if len(steps) > 1 else 0)
         else:
-            steps = [{"goal": "完成目标并给出依据", "module": "目标", "files": [], "after": []}]
+            steps = [{"goal": SINGLE_GOAL, "module": "目标", "files": [], "after": []}]
         if self.task is None:
             self.task = self.request("create", title=short(a.goal, 56), check=a.check or a.goal,
                                      agent="Local", ref="local", level=level, high=not steps)
@@ -1447,6 +1455,9 @@ def _run_locked(args, project, board, *, stop=None):
             stop.set()
             reason = "用户中断" if isinstance(exc, KeyboardInterrupt) else str(exc)
             engine.abort(reason)
+            if args.resume and engine.claim_ref is None:
+                # 校验阶段尚未接手，不能把尚未加载的计量写成「已用 0 次」。
+                raise ValueError(reason+"。本次未调用模型，原任务用量保留。") from None
             ident = f"任务 #{engine.task['id']} · " if engine.task else ""
             raise ValueError(ident+reason+" · "+engine.usage()) from None
         finally:

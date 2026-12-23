@@ -211,6 +211,8 @@ elif "等待停止" in prompt:
     print(json.dumps(dict(type="item.completed",item=dict(type="reasoning",text="private-analysis"))),flush=True)
     time.sleep(30)
 path=Path("app.py" if plain else "sample")
+if "模拟中断" in prompt and path.read_text().strip()=="old":
+    sys.exit(1)
 ref=str(uuid.uuid4())
 def emit(kind,**data):
     print(json.dumps(dict(type=kind,**data)))
@@ -223,7 +225,11 @@ if sys.argv[1]=="headless":
 else:
     assert os.environ["CODEX_API_KEY"]=="fixture"
     if weather:
-        assert "验收条件" in prompt and "缺少" in prompt and not list(Path(".").iterdir())
+        assert "验收条件" in prompt and "缺少" in prompt
+        if "已补充说明" in prompt:
+            assert Path("readme.md").read_text()=="演示"
+        else:
+            assert not list(Path(".").iterdir())
         if "杭州，模拟气温 16、18、20℃" in prompt:
             assert "用户补充资料" in prompt
             text="杭州，基于提供的模拟气温，持续性模型为 20℃，三日均值为 18℃。仅演示方法，无法反映真实天气。"
@@ -359,13 +365,17 @@ else:
         elif not plain:
             self.assertEqual((project/"sample").read_text(),"old\n")
 
-    def await_accept(self, ident):
+    def await_stopped(self, ident):
         deadline = time.monotonic()+12
         while time.monotonic() < deadline:
             task = json.load(self.request("/api/tasks/"+str(ident)))
-            if not task.get("running") and (task["state"]=="accept" or task["events"][-1]["note"].startswith("运行停止")):
-                break
+            if not task.get("running"):
+                return task
             time.sleep(.03)
+        self.fail(str(task["events"][-1]))
+
+    def await_accept(self, ident):
+        task = self.await_stopped(ident)
         self.assertEqual(task["state"],"accept",task["events"][-1])
         self.assertFalse(task.get("running"))
         return task
@@ -379,6 +389,7 @@ else:
         if answer is not None:
             data["answer"] = answer
         reply = json.load(self.request("/api/run",data))
+        self.assertRegex(reply["jobId"], "^[0-9a-f]{24}$")
         self.assertNotIn("fixture",json.dumps(reply))
         # 模拟项目只有环境密钥。回执必须说明实际使用的方式，包括选择自动的情况。
         if agent == "codex":
@@ -438,6 +449,93 @@ else:
         responses = json.dumps([status,saved,pending,final],ensure_ascii=False)
         self.assertNotIn("fixture",responses)
         self.assertNotIn(self.token,responses)
+
+    def test_resume_plain_read_after_legacy_failure(self):
+        project, value, _ = self.prompt_project(plain=True)
+        initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],calls=3,
+                       prompt="如何继续优化当前使用的客户端？只读分析，模拟中断",requestId=os.urandom(16).hex())
+        ident = json.load(self.request("/api/prompt",initial))["id"]
+        failed = self.await_stopped(ident)
+        self.assertEqual((failed["calls_used"],failed["calls_limit"]), (2,3))
+        (project/"app.py").write_text("新内容\n")
+        # 老客户端在领取前反复写入同一失败原因，不应污染已有计量。
+        self.request("/api/step",dict(id=ident,rev=failed["rev"],action="note",role="调度",agent="Local",
+            ref="run-0123456789abcdef",note="运行停止 · codex · 任务 #1 · 基线或验证命令已变化，不能复用断点 · 0 次调用，已知 0 tokens，0.0 秒"))
+        stale = json.load(self.request("/api/tasks/"+str(ident)))
+        self.assertEqual(stale["resume_issue"],"baseline")
+        self.assertTrue(stale["resume_refreshable"])
+        self.assertEqual(stale["calls_used"],2)
+        final = self.run_saved(value,ident,"codex","read",resumed=True)
+        self.assertIn("Codex 读到 新内容",final["deliveryResult"]["text"])
+        self.assertEqual(len(final["conversations"]),3)
+        self.assertNotIn("resume_issue",final)
+        self.assertIn("按当前内容重新执行",str(final["events"]))
+        self.assertIn("3 次调用",final["events"][-1]["note"])
+        self.assertEqual((project/"app.py").read_text(),"新内容\n")
+
+    def test_resume_git_change_keeps_old_checkpoint(self):
+        project, value, git = self.prompt_project()
+        initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],
+                       prompt="只读分析 sample，模拟中断，尾部标记",requestId=os.urandom(16).hex())
+        ident = json.load(self.request("/api/prompt",initial))["id"]
+        failed = self.await_stopped(ident)
+        self.assertEqual(failed["calls_used"],2)
+        git("commit","--allow-empty","-qm","changed")
+        data = dict(id=ident,rev=failed["rev"],agent="codex",rootKey=value["root_key"],requestId=os.urandom(16).hex())
+        launch = json.load(self.request("/api/run",data))
+        self.assertTrue(launch["started"] and launch["jobId"])
+        stale = self.await_stopped(ident)
+        self.assertEqual(stale["resume_issue"],"baseline")
+        self.assertNotIn("resume_refreshable",stale)
+        self.assertEqual((stale["calls_used"],len(stale["conversations"])),(2,2))
+        self.assertIn("本次未调用模型",stale["events"][-1]["note"])
+        self.assertNotIn("0 次调用",stale["events"][-1]["note"])
+        self.assertEqual(stale["rev"],failed["rev"]+1)
+        self.assertEqual(json.load(self.request("/api/run",data)),launch)
+        self.assertEqual(self.await_stopped(ident)["rev"],stale["rev"])
+
+    def test_resume_weather_after_directory_change(self):
+        project, value, _ = self.prompt_project(plain=True,empty=True)
+        initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],calls=2,
+                       prompt="预测一下明天的天气怎么样，请使用多种算法",requestId=os.urandom(16).hex())
+        ident = json.load(self.request("/api/prompt",initial))["id"]
+        pending = self.await_stopped(ident)
+        self.assertIn("请提供城市",pending["question"])
+        self.assertEqual((pending["calls_used"],pending["calls_limit"]), (1,2))
+        (project/"readme.md").write_text("演示")
+        answer = "杭州，模拟气温 16、18、20℃，已补充说明"
+        final = self.run_saved(value,ident,"codex","read",resumed=True,answer=answer)
+        self.assertIn("三日均值为 18℃",final["deliveryResult"]["text"])
+        question, reply = final["conversations"]
+        self.assertEqual(reply["prior"],[question["id"]])
+        self.assertIn("2 次调用",final["events"][-1]["note"])
+        self.assertNotIn("question",final)
+
+    def test_resume_refuses_changed_directory_type(self):
+        project, value, git = self.prompt_project(plain=True,empty=True)
+        initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],
+                       prompt="预测一下明天的天气怎么样，请使用多种算法",requestId=os.urandom(16).hex())
+        ident = json.load(self.request("/api/prompt",initial))["id"]
+        pending = self.await_stopped(ident)
+        git("init","-q","--template=")
+        git("commit","-qm","baseline","--allow-empty")
+        blocked = json.load(self.request("/api/tasks/"+str(ident)))
+        self.assertEqual(blocked["resume_issue"],"identity")
+        self.assertNotIn("resume_source",blocked)
+        # 已打开的旧界面即使继续派发，也必须由执行器再次拦截。
+        self.request("/api/run",dict(id=ident,rev=pending["rev"],rootKey=value["root_key"],
+                     agent="codex",answer="杭州",requestId=os.urandom(16).hex()))
+        stale = self.await_stopped(ident)
+        self.assertEqual(stale["resume_issue"],"identity")
+        self.assertNotIn("resume_refreshable",stale)
+        self.assertEqual(stale["calls_used"],1)
+        self.assertEqual(stale["question"],pending["question"])
+        self.assertEqual(len(stale["conversations"]),1)
+        (project/".git").rename(self.root/"test-git")
+        restored = json.load(self.request("/api/tasks/"+str(ident)))
+        self.assertEqual(restored["resume_issue"],"recheck")
+        final = self.run_saved(value,ident,"codex","read",resumed=True,answer="杭州，模拟气温 16、18、20℃")
+        self.assertIn("三日均值为 18℃",final["deliveryResult"]["text"])
 
     def test_run_saved_weather_in_empty_directory(self):
         project, value, _ = self.prompt_project(plain=True,empty=True)
@@ -709,7 +807,7 @@ else:
     def test_prompt_does_not_silently_reuse_old_console(self):
         statefile, = (self.root/"state").glob("*.service.json")
         state = json.loads(statefile.read_bytes())
-        self.assertEqual(state.pop("prompt"),"role-dialogue")
+        self.assertEqual(state.pop("prompt"),"resume-feedback")
         for legacy in ({}, {"prompt": True}, {"prompt": "auto"}, {"prompt": "plain-read"}, {"prompt": "direct-run"}, {"prompt":"codex-auth"}):
             state.update(legacy)
             statefile.write_text(json.dumps(state))

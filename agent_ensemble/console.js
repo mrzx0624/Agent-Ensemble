@@ -170,10 +170,20 @@ function headers(){return {Authorization:'Bearer '+token}}
 async function api(name,data){
   const opts={headers:headers(),cache:'no-store',credentials:'omit'};
   if(data){opts.method='POST';opts.body=JSON.stringify(data);opts.headers['Content-Type']='application/json'}
-  const resp=await fetch('/api/'+name,opts);
-  const body=await resp.json();
-  if(!resp.ok)throw Object.assign(new Error(body.error||'无法读取任务'),{status:resp.status});
-  return body;
+  // 仅限制本机回执和状态读取的等待时间，不终止后台任务。重试仍沿用原请求编号。
+  const timed=['prompt','run','state'].includes(name)||name.startsWith('tasks/')||name==='step'&&data?.action==='release';
+  const controller=timed?new AbortController():null;
+  if(controller)opts.signal=controller.signal;
+  const timer=controller&&setTimeout(()=>controller.abort(),15000);
+  try{
+    const resp=await fetch('/api/'+name,opts);
+    const body=await resp.json();
+    if(!resp.ok)throw Object.assign(new Error(body.error||'无法读取任务'),{status:resp.status});
+    return body;
+  }catch(err){
+    if(controller?.signal.aborted)throw Error(data?'等待后台回执超时，请刷新状态后再试。':'读取任务超时，请刷新状态。');
+    throw err;
+  }finally{if(timer)clearTimeout(timer)}
 }
 function index(){
   const focused=document.activeElement?.dataset||{};
@@ -236,17 +246,40 @@ function deliveryPreview(t){
     <div class="between"><small>${patch?'候选补丁不会自动合入':'本次提交的报告'}</small>${button('copyResult',copyLabel,'link','copy')}</div>
     <div class="body${patch?' diff':''}" tabindex="0">${esc(result.text)}</div></details>`;
 }
-function interrupted(t){
-  if(runBusy(t)||t.control||!['ready','review'].includes(t.state))return '';
-  if(t.question&&t.interruption!=='interrupted')return `<p class="interrupted body" role="status"><strong>待补充</strong>　${esc(t.question)}</p>`;
-  const last=t.events[t.interruption_seq-1]||t.events.at(-1),note=last.note||'';
+function interruptionReason(t){
+  const last=t.events?.[t.interruption_seq-1]||t.events?.at(-1),note=last?.note||'';
   if(!/^(运行停止|步骤\s*\d*\s*受阻)/.test(note)||last.agent.toLowerCase()==='local'&&refLabel(last)!=='调度 ID')return '';
-  const reason=note.replace(/^运行停止\s*·\s*(?:(?:\d+ 次调用[^·]*|codex|dsh)\s*·\s*)?/i,'').trim();
+  return note.replace(/^运行停止\s*·\s*(?:(?:\d+ 次调用[^·]*|codex|dsh)\s*·\s*)?(?:任务 #\d+\s*·\s*)?/i,'')
+    .replace(/\s*·\s*0 次调用，已知 0 tokens，.*$/,'').trim();
+}
+const resumeReasons={__proto__:null,
+  baseline:'项目内容与上次执行时不同，旧断点无法直接使用。',
+  verify:'验证方式已变化，不能沿用原来的检查结果。',
+  identity:'项目目录与原断点不匹配，请核对打开的项目。',
+  recheck:'项目目录与原断点重新匹配。继续时会再次核对内容和剩余预算。',
+  invalid:'断点不完整或无法通过校验。',
+  legacy:'项目内容或验证方式已变化，旧断点无法直接使用。'};
+function resumeIssue(t){
+  if(!t.resumable)return '';
+  if(t.resume_issue!==undefined)return resumeReasons[t.resume_issue]?t.resume_issue:'';
+  // 旧任务只记录了一条合并报错，不能根据文字猜测是否可安全地重做。
+  return /基线或验证命令已变化|不能复用断点/.test(interruptionReason(t))?'legacy':'';
+}
+function interrupted(t){
+  if(runBusy(t)||t.control&&t.control!=='paused'||!['ready','review'].includes(t.state))return '';
+  const issue=resumeIssue(t);
+  if(issue){
+    const message=t.resume_refreshable?'目录内容已变化。继续时会读取当前内容，重做未完成的步骤，沿用剩余预算。':resumeReasons[issue];
+    const question=t.question?`<br><strong>待补充</strong>　${esc(t.question)}`:'';
+    return `<p class="interrupted body" role="status">${message}${question}</p>`;
+  }
+  if(t.control)return '';
+  if(t.question&&t.interruption!=='interrupted')return `<p class="interrupted body" role="status"><strong>待补充</strong>　${esc(t.question)}</p>`;
+  const reason=interruptionReason(t);
+  if(!reason)return '';
   const summary=Array.from(reason.replace(/^步骤受阻，未放行下游。1\s+(?!.* · \d+\s)/,'')).slice(0,160).join('');
   const title=t.state==='review'?'复核中断':'执行中断';
-  const retry=t.resumable&&t.prompt&&!t.parent&&!t.depends_on?.length&&/基线|旧断点|目录类型已变化/.test(reason)?
-    `<div class="group">恢复原项目状态后可重试，或按当前内容${reuseButton(t)}</div>`:'';
-  return `<p class="interrupted body" role="status"><strong>${title}${t.state==='ready'&&!t.deliveryResult?' · 尚未交付':''}</strong>　${esc(summary||'请检查交接记录')}</p>${retry}`;
+  return `<p class="interrupted body" role="status"><strong>${title}${t.state==='ready'&&!t.deliveryResult?' · 尚未交付':''}</strong>　${esc(summary)}</p>`;
 }
 function roleIcon(role){
   const name=role.split(' · ')[0];
@@ -442,8 +475,9 @@ function chatPositions(t){
   return positions;
 }
 function activity(t,now=Date.now()){
+  if(t.running&&!t.jobId)return '已发起，正在同步运行状态…';
   const live=(t.conversations||[]).filter(inProgress);
-  if(!live.length)return t.state==='review'?'正在复核…':t.state==='ready'?'正在准备…':'正在执行…';
+  if(!live.length)return t.state==='ready'&&t.resumable?'正在核对断点和项目内容…':t.state==='review'?'正在复核…':t.state==='ready'?'正在准备…':'正在执行…';
   const agent=live.length>1?live.length+' 个会话':live[0].agent==='codex'?'Codex':'DSH';
   const last=Math.max(...live.map(c=>Date.parse(c.updated||c.started)));
   const seconds=Math.floor((now-last)/1000);
@@ -574,7 +608,7 @@ const reasons={
   stop:['确认停写','请当前会话停止写入，再交接范围。失联时须先核实进程已停止。'],
   stall:['检查进度','会话出现静默或重复操作。先核实当前进展，避免重复启动。'],
   inspect:['开工核验','由独立监督核对范围、权限和停止条件。'],
-  resume:['可从断点继续','先确认原会话已停止，核对剩余预算和基线。'],
+  resume:['执行中断','打开任务查看中断原因和剩余预算。'],
   handoff:['等待接手','查看停写原因和最近交付，再决定由谁接手。'],
   redo:['按反例修正','按退回意见修正，换版后重新复核。'],
   paused:['已暂停','打开任务后点「恢复任务」继续。'],
@@ -769,6 +803,9 @@ function dependencyLinks(t){
 function nextHint(t,children){
   if(t.state==='ready'&&t.waiting_for?.length)return '前置任务全部验收后才能执行';
   if(t.state==='active'&&children.some(x=>x.state!=='done'))return '等待所有子任务验收后交付';
+  if(t.budget_blocked)return '原任务剩余预算不足';
+  if(t.resume_refreshable)return '可按当前内容继续，已用额度累计';
+  if(resumeIssue(t)&&resumeIssue(t)!=='recheck')return '原断点暂不可用，已用额度保留';
   if(t.resumable)return '可从断点继续，已用额度累计';
   return {ready:'由当前会话接手，或复制交接给同伴',hold:'请独立监督核对范围与授权',active:'交付时附版本和验证结果',stopping:'先确认停写，再交接范围',
     review:'请未参与实现的会话复验',audit:'请独立监督核对本版证据',accept:'由原统筹会话验收'}[t.state]||'';
@@ -880,7 +917,7 @@ function draw(t){
     }
   }
 }
-let orderNewest=true,stream=null,retry,connected=false;
+let orderNewest=true,stream=null,retry,connected=false,syncFailed=false;
 const compact=()=>matchMedia('(max-width:720px)').matches;
 function updateSelection(){
   const fresh=loaded&&!tasks.length;
@@ -924,11 +961,13 @@ async function sync(focus,seq){
     if(!tasks.some(t=>t.id===selected))selected=null;
     if(!selected&&!compact()&&tasks.length)selected=tasks[0].id;
     if(!sameList||selected!==current?.id||focus)updateSelection();
-    if(!selected){current=null;welcome();fillTrace(null);fillSessions(null);return}
+    if(!selected){current=null;welcome();fillTrace(null);fillSessions(null);syncFailed=false;return}
     const t=await api('tasks/'+selected);
     if(req!==requestSeq)return;
     if(t.id!==selected)return;
     const different=current?.id!==t.id;
+    const stopped=!different&&current.running&&!t.running&&t.interruption==='interrupted'&&
+      current.interruption_seq!==t.interruption_seq;
     if(different)visibleEvents=30;
     if(different||!sameList||current.rev!==t.rev||!sameRun(current,t)||JSON.stringify(current.deliveryResult)!==JSON.stringify(t.deliveryResult)){
       const keep=[...document.querySelectorAll('.record details[open]')].map(x=>{
@@ -952,10 +991,16 @@ async function sync(focus,seq){
       $('content').scrollTop=0;
       if(compact())$('mobileBack')?.focus({preventScroll:true});
     }
+    if(stopped){
+      if(!modal.open&&!$('content').querySelector('.historyPanel[open]'))$('content').scrollTop=0;
+      toast(t.resume_refreshable?'目录有变化，可以按当前内容继续。':resumeIssue(t)?'无法沿用旧断点，请查看任务提示。':'本次运行已中断，请查看原因。');
+    }
     if(seq)jump(seq);
+    syncFailed=false;
   }catch(e){
     if(req!==requestSeq)return;
     if(e.status===401)return locked();
+    syncFailed=true;
     if(!loaded||(!current&&!$('content').querySelector('.quickTask')))$('content').innerHTML='<div class="blank"><p>读取失败，请确认本机后台仍在运行。</p>'+button('refresh','重新读取')+'</div>';
     toast(e.status?e.message:'暂时无法连接，请检查本机服务');
   }
@@ -996,7 +1041,8 @@ async function connect(){
       if(part.done)break;
       pending+=decoder.decode(part.value,{stream:true});
       const blocks=pending.split('\n\n');pending=blocks.pop();
-      if(blocks.some(x=>x.startsWith('data:'))||(!loaded&&blocks.length))await sync();
+      // 最后一次变更可能恰逢请求失败，借下一次心跳重新取状态。
+      if(blocks.length&&(!loaded||syncFailed||current?.running||blocks.some(x=>x.startsWith('data:'))))await sync();
     }
   }catch(e){if(controller.signal.aborted)return;await sync()}
   if(!controller.signal.aborted){
@@ -1157,6 +1203,7 @@ function help(){
     <p>在进行中的角色下直接发送新方向。也可只改模型或推理强度，点「应用调整」。这会丢弃本步临时修改，另用一次调用从本步起点重做。并行角色继续执行。</p>
     <p>在 Mac 上使用官方 Codex 的已保存登录时，任务和工具记录会保留在 Codex 本机历史中。点「在 Codex 打开」查看对应会话。隔离会话仅在万籁有声中展示。</p>
     <p>单步只读任务需要背景资料时，点「补充并继续」回答。普通交接记录不会发送给模型。出现「待验收」后，点「查看结果」核对报告或补丁。</p>
+    <p>如果目录内容有变化，点「按当前内容继续」可用新副本重做未完成的只读步骤。已有成果和补丁仍需核对原版本。「用原需求新建」会保留原任务，新任务单独计量。</p>
     <p>单次会话连续 10 分钟没有进展或总计达到 30 分钟时停止。可用断点会显示剩余调用次数。预算不足时，核对原需求后可新建任务，单独计费。</p>
     <h3>暂停与终止</h3><p>执行中可点「暂停」，再点「恢复任务」继续。没有断点时，未完成的步骤会重新执行。「终止」保留记录，无法恢复执行。子任务只支持暂停和恢复。</p>
     <h3>待办与追溯</h3><p>点铃铛查看待办、已归档任务和回收站。点击待办直达对应记录。点「协作脉络」按实际事件查看上下游、时间线和复核证据。已验收的整组任务可以归档，删除的独立任务可在回收站恢复。</p>
@@ -1251,7 +1298,7 @@ async function insights(){
     view.textContent='暂时无法读取协作成效，请确认本机服务已更新并重新打开。';
   }
 }
-const sameRun=(a,b)=>['resumable','resume_mode','resume_tokens','resume_reserve','resume_rigorous','resume_verify','running','run_blocked','launch_issue','jobId','control','question','calls_used','calls_limit','interruption','budget_blocked']
+const sameRun=(a,b)=>['resumable','resume_mode','resume_tokens','resume_reserve','resume_rigorous','resume_verify','resume_issue','resume_refreshable','running','run_blocked','launch_issue','jobId','control','question','calls_used','calls_limit','interruption','budget_blocked']
   .every(k=>a[k]===b[k])&&JSON.stringify(a.run_modes)===JSON.stringify(b.run_modes);
 const runBusy=t=>!!(t.running||pendingRuns.get(t.id)?.busy);
 const singleTask=t=>!t.high&&!t.waiting_for?.length&&!Object.keys(t.children||{}).length&&!tasks.some(x=>x.parent===t.id);
@@ -1263,29 +1310,34 @@ function canTransfer(t){
     !/^run-/i.test(signer)&&!!t.run_modes&&!t.run_blocked&&singleTask(t)&&!runBusy(t);
 }
 const customVerify=t=>t.resumable&&t.resume_mode==='write'&&!t.resume_verify;
+const resumeLocked=t=>['identity','invalid','verify'].includes(resumeIssue(t));
+const needsRestore=t=>!t.resume_refreshable&&['baseline','legacy'].includes(resumeIssue(t));
 const canUseTerminal=t=>!t.control&&!t.question&&!t.budget_blocked&&canRun(t)&&(!t.run_blocked||customVerify(t));
 const canPause=t=>t?.running&&!!t.jobId&&!t.control;
 const canStop=t=>t&&!t.parent&&(canPause(t)||t.control==='paused'&&!runBusy(t));
 function allowsAgent(t,agent){
-  if(!nativeAgent(agent)||t.run_blocked||customVerify(t))return false;
+  if(!nativeAgent(agent)||t.run_blocked||customVerify(t)||resumeLocked(t))return false;
   if(t.run_modes)return ['read','patch'].includes(t.run_modes[agent]);
   return agent==='codex'||!(t.resumable&&(t.resume_mode==='write'||t.resume_tokens));
 }
 function clearRunError(){
   if(current&&runErrors.delete(current.id)&&(canRun(current)||canTransfer(current)))runBar(current);
 }
-const reuseButton=t=>button('reusePrompt','用原需求新建','btn','plus',`data-id="${t.id}" data-rev="${t.rev}"`);
+const reuseButton=t=>t.prompt&&!t.parent&&!t.depends_on?.length&&singleTask(t)?
+  button('reusePrompt','用原需求新建','primary','plus',`data-id="${t.id}" data-rev="${t.rev}"`):'';
 function runBar(t){
   const footer=$('actions'),busy=runBusy(t),paused=t.control==='paused';
   const count=Number.isInteger(t.calls_used)&&Number.isInteger(t.calls_limit)?
     `已用 ${t.calls_used} 次，剩余 ${Math.max(0,t.calls_limit-t.calls_used)} 次。`:'';
   const stop=canStop(t)?button('terminate','终止','btn danger','stop'):'';
-  const status=t.control&&!paused?stageName(t):busy?(t.running?activity(t):'正在发起…'):t.run_blocked||
-    (customVerify(t)?'请在高级操作中核对原验证命令。':'');
+  const restore=needsRestore(t),locked=resumeLocked(t);
+  const restart=!busy&&(t.budget_blocked||restore||locked)?reuseButton(t):'';
+  const status=t.control&&!paused?stageName(t):busy?(t.running?activity(t):t.resumable?'正在检查断点…':'正在发起…'):t.run_blocked||
+    (customVerify(t)?'请在高级操作中核对原验证命令。':locked?'当前断点不可用。'+(restart?'新建会保留原任务并单独计量。':'请核对原任务和项目。'):'');
   if(status){
     const pause=canPause(t)?button('pause','暂停','btn','pause'):'';
-    const restart=!busy&&t.budget_blocked&&t.prompt&&!t.parent&&!t.depends_on?.length?reuseButton(t):'';
-    footer.innerHTML=`<div class="between"><span class="runScope" ${canPause(t)?'id="activity"':'role="status"'}>${esc(status)}</span><div class="group">${pause}${restart}${stop}</div></div>`;
+    const refresh=(t.running&&!t.jobId||!busy&&locked)?button('refresh','刷新状态','link','refresh'):'';
+    footer.innerHTML=`<div class="between"><span class="runScope" ${canPause(t)?'id="activity"':'role="status"'}>${esc(status)}</span><div class="group">${refresh}${pause}${restart}${stop}</div></div>`;
     return;
   }
   const transfer=canTransfer(t),agent=allowsAgent(t,tabAgent)?tabAgent:'';
@@ -1294,7 +1346,8 @@ function runBar(t){
     mode==='patch'?(plainDirectory?'生成补丁需有提交且干净的 Git 仓库。':'在隔离副本中生成补丁，不会自动合入。'):
     plainDirectory?'只读分析筛选后的源码和说明。':mode==='read'?'只读分析隔离副本。':'在隔离副本中分析或生成补丁。';
   const budget=(paused&&!t.resumable?'没有可用断点，未完成的步骤会重新执行。':'')+(t.resumable?count||'沿用原预算。':preferences.calls?'最多调用 '+Number(preferences.calls)+' 次。':'');
-  const label=t.question?'补充并继续':paused?'恢复任务':transfer?'交给 Agent':t.state==='review'?'继续复核':t.resumable?'继续执行':'开始执行';
+  const label=restore?(t.question?'恢复原内容后补充':'恢复原内容后重试'):t.question?'补充并继续':t.resume_refreshable?'按当前内容继续':
+    paused?'恢复任务':transfer?'交给 Agent':t.state==='review'?'继续复核':t.resumable?'继续执行':'开始执行';
   const failure=runErrors.get(t.id);
   const banner=failure?.rev===t.rev&&failure.agent===agent?`<p class="runError danger" role="alert">${esc(failure.message)}</p>`:'';
   const options=['codex','dsh'].map(a=>`<option value="${a}"${a===agent?' selected':''}${allowsAgent(t,a)?'':' disabled'}>${a==='codex'?'Codex':'DSH · 只读'}</option>`).join('');
@@ -1303,8 +1356,8 @@ function runBar(t){
     <div class="group"><select id="taskAgent" aria-label="执行 Agent" autocomplete="off">
       <option value="" disabled${agent?'':' selected'}>请选择 Agent</option>${options}</select>
       ${agent==='codex'?authControls():''}
-      ${button(t.question?'answer':transfer?'transfer':'run',label,'primary','play',`data-id="${t.id}" data-rev="${t.rev}" aria-describedby="runScope" ${agent?'':'disabled'}`)}
-      ${stop}
+      ${button(t.question?'answer':transfer?'transfer':restore?'retryRestored':'run',label,restore?'link':'primary',restore?'':'play',`data-id="${t.id}" data-rev="${t.rev}" aria-describedby="runScope" ${agent?'':'disabled'}`)}
+      ${restart}${stop}
     </div></div>`;
   $('taskAgent').onchange=e=>{
     if(current!==t||!allowsAgent(t,e.target.value))return;
@@ -1329,28 +1382,30 @@ function confirmTransfer(id,rev){
 function answerTask(id,rev){
   const t=current,session=instance,agent=tabAgent;
   const valid=()=>session===instance&&current?.id===id&&current.rev===rev&&selected===id&&
-    t.question&&current.question===t.question&&canRun(current)&&agent===tabAgent&&allowsAgent(current,agent);
+    t.question&&current.question===t.question&&canRun(current)&&agent===tabAgent&&allowsAgent(current,agent)&&
+    resumeIssue(current)===resumeIssue(t)&&current.resume_refreshable===t.resume_refreshable;
   if(!valid())return toast('任务状态已更新，请重新核对。');
   popup('补充信息',`<h3>#${id}　${esc(t.title)}</h3><p class="body">${esc(t.question)}</p>
     <label>你的回答<textarea name="answer" required autofocus rows="3" maxlength="600" placeholder="只填写本次缺少的信息"></textarea></label>
-    <p>回答会发给 ${agent==='codex'?'Codex':'DSH'} 并记入本任务。沿用只读权限和剩余预算，请勿输入密钥。</p>`,'补充并继续',async data=>{
+    <p>${t.resume_refreshable?'按目录当前内容重新检查。':needsRestore(t)?'请先确认已恢复原项目内容。':''}回答会发给 ${agent==='codex'?'Codex':'DSH'} 并记入本任务。沿用只读权限和剩余预算，请勿输入密钥。</p>`,'补充并继续',async data=>{
       const answer=data.answer.trim();
       if(!answer)throw Error('请填写需要补充的信息。');
       if(!valid())throw Error('任务状态已更新，请核对后重试。');
-      await startRun(id,rev,false,answer);
+      await startRun(id,rev,false,answer,needsRestore(t));
     });
 }
-async function startRun(id,rev,transfer=false,answer=''){
+async function startRun(id,rev,transfer=false,answer='',restored=false){
   const t=current,session=instance,key=rootKey,agent=tabAgent;
-  if(t?.id!==id||selected!==id||t.rev!==rev||!!t.question!==!!answer||!(transfer?canTransfer(t):canRun(t))||!allowsAgent(t,agent))return;
+  if(t?.id!==id||selected!==id||t.rev!==rev||needsRestore(t)!==restored)return toast('任务状态已更新，请核对后再试。');
+  if(!!t.question!==!!answer||!(transfer?canTransfer(t):canRun(t))||!allowsAgent(t,agent))return;
   if(!loaded||!/^[0-9a-f]{24}$/.test(key))return toast('目录或连接已变化，请核对项目后重新打开。');
   const previous=pendingRuns.get(id),attempt={busy:true},calls=preferences.calls,auth=authFor(agent);
   runErrors.delete(id);
   pendingRuns.set(id,attempt);
-  draw(t);
   const valid=()=>session===instance&&key===rootKey&&pendingRuns.get(id)===attempt;
   let error='';
   try{
+    draw(t);
     if(transfer){
       const released=await api('step',{id,rev,agent:'Local',ref:signer,action:'release',note:'已停止手动操作，交给 Agent 继续处理。'});
       if(!valid())return;
@@ -1367,8 +1422,15 @@ async function startRun(id,rev,transfer=false,answer=''){
     const result=await api('run',{...data,requestId:attempt.id});
     if(!valid())return;
     if(result.id!==id||result.started!==true)throw Error(result.reason||'尚未确认是否启动，请查看最新记录。');
-    if(result.codexAuth)toast('已发起任务 #'+result.id+authReceipt(result));
-    if(current?.id===id&&current.rev<=rev)current.running=true;
+    if(current?.id===id&&(current.rev<=rev||result.jobId&&current.jobId===result.jobId)){
+      chatSelection.delete(id);
+      if(!current.running){
+        current.running=true;
+        current.jobId=result.jobId;
+        if(current.control==='paused')delete current.control;
+      }
+      if(result.codexAuth)toast('已发起任务 #'+result.id+authReceipt(result));
+    }
     if(launchNotice?.id===id)launchNotice=null;
   }catch(err){
     if(!valid())return;
@@ -1864,6 +1926,7 @@ document.addEventListener('click',async e=>{
       case 'manual':create();break;
       case 'existing':modal.close();$('search').value='';filter='all';await sync(Number(d.id));break;
       case 'run':await startRun(Number(d.id),Number(d.rev));break;
+      case 'retryRestored':await startRun(Number(d.id),Number(d.rev),false,'',true);break;
       case 'answer':answerTask(Number(d.id),Number(d.rev));break;
       case 'transfer':confirmTransfer(Number(d.id),Number(d.rev));break;
       case 'terminal':runDialog();break;

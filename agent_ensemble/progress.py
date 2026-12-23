@@ -5,6 +5,21 @@ import json
 import sqlite3
 
 PROMPT_VERIFY = "git diff --check --no-ext-diff --no-textconv HEAD --"
+SINGLE_GOAL = "完成目标并给出依据"
+
+
+def refreshable_read(task, settings):
+    """普通目录内尚未产出的单步提问。只沿用目标与计量，不迁移已有工作。"""
+    steps = settings.get("steps")
+    return (task["state"] == "ready" and task["level"] == 0 and not task.get("high")
+            and not any(task.get(k) for k in ("returns", "independent", "parent", "depends_on", "delivery"))
+            and str(settings.get("head", "")).startswith("plain:") and settings.get("verify") == command_id([])
+            and not any(settings.get(k) for k in ("correction", "repairs", "independent", "rigorous", "cases",
+                                                  "consults", "cross_methods", "artifact", "file"))
+            and settings.get("allowed") == [] and settings.get("output") == {} and settings.get("events") == {}
+            and isinstance(steps, list) and len(steps) == 1 and isinstance(steps[0], dict)
+            and steps[0].get("goal") == SINGLE_GOAL
+            and steps[0].get("files") == [] and steps[0].get("after") == [])
 
 
 def remaining_calls(task, remaining, independent, rigorous, cases):
@@ -34,7 +49,7 @@ def _budget(task, settings, remaining, cap, raw):
     return fields
 
 
-def resume_info(db, task):
+def resume_info(db, task, *, include_source=False):
     if task["high"] or task["state"] not in ("ready", "review"):
         return {}
     # 早期断点没有独立计量列。列表不读补丁正文，执行前仍校验完整断点。
@@ -42,11 +57,12 @@ def resume_info(db, task):
     if not columns:
         return {}
     meter = "meter" if "meter" in columns else "NULL"
-    row = db.execute(f"SELECT rev, mode, phase, token_cap, runner, data, {meter} FROM run_progress WHERE task=?",
+    size = "length(patch)" if "patch" in columns else "NULL"
+    row = db.execute(f"SELECT rev, mode, phase, token_cap, runner, data, {meter}, {size} FROM run_progress WHERE task=?",
                      (task["id"],)).fetchone()
     if not row or db.execute("SELECT 1 FROM tasks WHERE parent=?", (task["id"],)).fetchone():
         return {}
-    rev, mode, phase, cap, runner, raw, usage = row
+    rev, mode, phase, cap, runner, raw, usage, patch_size = row
     if not 1 <= rev <= len(task["events"]):
         return {}
     later = [e["action"] for e in task["events"][rev:] if e["action"] != "note" or e.get("contributor")]
@@ -72,6 +88,12 @@ def resume_info(db, task):
             return {}
         result = dict(resumable=True, resume_mode=mode, resume_tokens=cap, resume_rigorous=bool(settings.get("rigorous")),
                       resume_reserve=settings.get("reservation"))
+        if include_source:
+            if not {"patch", "meter", "digest"} <= columns or patch_size is None or not usage:
+                result["resume_issue"] = "invalid"
+            result["resume_source"] = (settings.get("root_key"), str(settings.get("head", "")).startswith("plain:"))
+        if mode == "read" and phase == "work" and patch_size == 0 and refreshable_read(task, settings):
+            result["resume_refreshable"] = True
         steps, output = settings.get("steps"), settings.get("output")
         if isinstance(steps, list) and isinstance(output, dict):
             question = settings.get("question")
@@ -132,7 +154,8 @@ class Progress:
         with closing(sqlite3.connect(self.path)) as db:
             row = db.execute("SELECT task,rev,mode,phase,token_cap,runner,data,patch,meter,digest FROM run_progress WHERE task=?",
                              (self.task_id,)).fetchone()
-        if not row or command_id([_checksum(row[:6], row[6], row[7]), row[8]]) != row[9]:
+        if (not row or not isinstance(row[7], bytes) or not row[8]
+                or command_id([_checksum(row[:6], row[6], row[7]), row[8]]) != row[9]):
             raise ValueError("断点缺失或内容已变")
         return json.loads(row[6]), row[7], json.loads(row[8])
 

@@ -25,7 +25,7 @@ from progress import PROMPT_VERIFY, resume_info
 from projects import root_key
 from workspace import baseline, plain_directory
 
-PROMPT_CAPABILITY = "role-dialogue"
+PROMPT_CAPABILITY = "resume-feedback"
 
 
 def diagnostics(project, store, agents, *, allow_plain=True, auth=None):
@@ -139,6 +139,36 @@ def _answer(task, data):
     return answer.strip()
 
 
+def _resume_feedback(task, project, key):
+    # 沿用旧版任务的停止记录，仅用于展示。执行器仍在实际隔离副本上校验断点。
+    eligible = task.pop("resume_refreshable", False)
+    source = task.pop("resume_source", None)
+    if not source or task.get("resume_issue"):
+        return
+    # 类型可在两次读取之间恢复。这里仅检查目录身份和类型，不在每次刷新时扫描项目。
+    if source != (key, plain_directory(project)):
+        task["resume_issue"] = "identity"
+        return
+    if not task.get("interruption_seq"):
+        return
+    event = task["events"][task["interruption_seq"]-1]
+    if event["action"] != "note":
+        return
+    reason = event["note"]
+    if "项目目录身份已变化" in reason or "目录类型已变化" in reason:
+        task["resume_issue"] = "recheck"
+    elif "验证命令与断点不一致" in reason:
+        task["resume_issue"] = "verify"
+    elif "项目基线已变化" in reason or "基线或验证命令已变化" in reason:
+        # 旧版把两种失败合在一起。只有验证方式固定时才能推断是基线变化。
+        task["resume_issue"] = "baseline" if eligible or task.get("resume_verify") or "项目基线已变化" in reason else "legacy"
+        if eligible and not task.get("budget_blocked"):
+            task["resume_refreshable"] = True
+    elif any(word in reason for word in ("断点缺失或内容已变", "旧断点缺少", "断点超出原写入范围",
+                                        "断点重放与原补丁不一致", "原任务目标或验收条件已变")):
+        task["resume_issue"] = "invalid"
+
+
 def _snapshot(board, task_id=None):
     """Read summaries or one timeline, never the entire history of every task."""
     if not board.path.exists():
@@ -155,7 +185,7 @@ def _snapshot(board, task_id=None):
             task = dict(summary(t, db, detail=True), **run_status(t), check=t["check"], lead=t["lead"], events=list(display_events(t)),
                         upstream=t["upstream"], children=dict(db.execute("SELECT id,state FROM tasks WHERE parent=?", (task_id,))))
             if task.get("control") != "terminated":
-                task.update(resume_info(db,t))
+                task.update(resume_info(db,t,include_source=True))
             task["conversations"] = conversations.history(db, task)
             return task
         result = []
@@ -235,6 +265,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
         # 读取期间可能刚好结束。旧快照仍显示“终止中”，避免提前开放删除和重启。
         before = self.jobs.get(ident)
         task = _snapshot(self.board, ident)
+        _resume_feedback(task, self.project, self.root_key)
         job = self.jobs.get(ident, before)
         if job:
             task.update(job.view())
@@ -431,7 +462,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 self.job_epoch += 1
                 try:
                     thread.start()
-                    reply["started"] = True
+                    reply.update(started=True, jobId=self.jobs[ident].key)
                     if auth:
                         reply["codexAuth"] = auth.selected
                 except RuntimeError:

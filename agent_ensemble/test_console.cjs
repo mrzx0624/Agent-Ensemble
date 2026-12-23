@@ -34,6 +34,7 @@ const source=['topology.js','console.js'].map(file=>fs.readFileSync(path.join(__
 assert.doesNotMatch(rehearsal+source,/name="level"|levelPicker|默认协作方式/);
 run(source.replace('// automatic-routing',routes));
 const syncState=run('sync');
+const request=run('api');
 const authStatus=(login=true,key=true)=>({login,key,selected:login?'login':key?'key':null,message:'当前未登录，请重新检测。'});
 const chooseAuth=value=>listeners.change({target:{value,matches:selector=>selector==='select[data-auth]'}});
 // 同一服务的新链接必须重新判断来源，只有原标签页刷新沿用选择。
@@ -540,6 +541,16 @@ async function quickTasks(){
   delete quick.elements.runLimit;
 }
 async function existingRuns(){
+  // 仅取消等待中的请求。断线重试仍沿用同一编号，不让「正在发起」永久占用按钮。
+  let abort;
+  context.AbortController=AbortController;
+  context.setTimeout=fn=>{abort=fn};
+  context.fetch=(_,opts)=>new Promise((resolve,reject)=>opts.signal.addEventListener('abort',()=>reject(Error('timeout'))));
+  const pending=request('run',{id:41});
+  abort();
+  await assert.rejects(pending,/回执超时/);
+  delete context.setTimeout;
+  delete context.fetch;
   const actions=node('actions'),content=node('content'),modal=node('modal'),picker=node('taskAgent');
   const sent=[],requests=[],notices=[];
   let respond,refreshes=0;
@@ -582,12 +593,17 @@ async function existingRuns(){
   assert.deepEqual(payload,{name:'run',id:41,rev:1,agent:'codex',rootKey:'c'.repeat(24),calls:7});
   assert.equal(refreshes,1);
   assert.doesNotMatch(actions.innerHTML,/data-do="run"/);
+  assert.match(actions.innerHTML,/正在同步运行状态.*刷新状态/s);
   assert.doesNotMatch(content.innerHTML,/手动领取|生成终端命令/);
   await start();
   assert.equal(requests.length,1);
   // 即使任务版本未变，调度开始和结束也必须刷新。
+  run("api=async()=>{throw Error('请求中断')}");
+  await syncState();
+  assert.equal(run("syncFailed"),true);
   run(`api=async name=>name==='state'?{project,instance,rootKey,tasks} : {...weather}`);
   await syncState();
+  assert.equal(run("syncFailed"),false);
   assert.match(actions.innerHTML,/开始执行/);
   run(`api=async name=>name==='state'?{project,instance,rootKey,tasks} : {...weather,running:true}`);
   await syncState();
@@ -603,9 +619,11 @@ async function existingRuns(){
   picker.onchange({target:{value:'codex'}});
   assert.match(actions.innerHTML,/生成补丁.*不会自动合入/);
   chooseAuth('login');
+  respond=(_,data)=>({...success(_,data),jobId:'run-active'});
   await start();
   assert.equal(requests.length,2);
   assert.equal(requests[1].codexAuth,'login');
+  assert.match(actions.innerHTML,/正在核对断点.*暂停.*终止/s);
   assert.deepEqual(Object.keys(requests[1]).sort(),['agent','codexAuth','id','name','requestId','rev','rootKey']);
   run(`openTask({state:'review',resumable:true,next:['approve','reject']})`);
   assert.match(actions.innerHTML,/继续复核/);
@@ -960,8 +978,38 @@ async function conversationsAndControl(){
   assert.match(node('taskList').innerHTML,/待补充/);
   assert.equal(run("pendingItems[0].attention"),'needs_input');
   assert.match(actions.innerHTML,/补充并继续/);
-  run("openTask({...missingTask,interruption:'interrupted',interruption_seq:2,prompt:'原始需求',events:[weather.events[0],{...stoppedTask.events[1],note:'运行停止 · codex · 基线或验证命令已变化'}]})");
-  assert.match(content.innerHTML,/基线或验证命令已变化.*用原需求新建/s);
+  run(`const outdated={...missingTask,interruption:'interrupted',interruption_seq:2,prompt:'原始需求',
+    events:[weather.events[0],{...stoppedTask.events[1],note:'运行停止 · codex · 任务 #41 · 基线或验证命令已变化，不能复用断点 · 0 次调用，已知 0 tokens，0.1 秒'}]};
+    openTask(outdated)`);
+  assert.match(content.innerHTML,/项目内容或验证方式已变化.*哪个城市？&lt;unsafe&gt;/s);
+  assert.match(actions.innerHTML,/恢复原内容后补充.*用原需求新建/s);
+  assert.doesNotMatch(actions.innerHTML,/继续执行/);
+  run("openTask({...outdated,question:null,resume_issue:'baseline'})");
+  assert.match(actions.innerHTML,/恢复原内容后重试.*用原需求新建/s);
+  await click('run',{id:41,rev:2});
+  assert.equal(requests.length,0);
+  await click('retryRestored',{id:41,rev:2});
+  assert.equal(requests.pop().name,'run');
+  assert.equal(run("sameRun(current,{...current,resume_refreshable:true})"),false);
+  assert.equal(run("sameRun(current,{...current,resume_issue:'identity'})"),false);
+  for(const issue of ['verify','identity','invalid']){
+    run(`openTask({...outdated,question:null,control:'paused',next:[],resume_issue:'${issue}'})`);
+    assert.match(actions.innerHTML,/刷新状态.*用原需求新建.*终止/s);
+    assert.doesNotMatch(actions.innerHTML,/data-do="run"|重试|恢复任务/);
+    await click('run',{id:41,rev:2});
+    assert.equal(requests.length,0);
+  }
+  run("openTask({...outdated,question:null,resume_issue:'recheck'})");
+  assert.match(actions.innerHTML,/继续执行/);
+  assert.doesNotMatch(actions.innerHTML,/用原需求新建/);
+  run("openTask({...outdated,question:null,resume_issue:'baseline',resume_refreshable:true})");
+  assert.match(content.innerHTML,/目录内容已变化.*沿用剩余预算/);
+  assert.match(actions.innerHTML,/剩余 1 次.*按当前内容继续/s);
+  assert.doesNotMatch(actions.innerHTML,/用原需求新建/);
+  await click('run',{id:41,rev:2});
+  assert.equal(requests.length,1);
+  const {requestId:runId,...readAgain}=requests.pop();
+  assert.deepEqual(readAgain,{name:'run',agent:'codex',id:41,rev:2,rootKey:'e'.repeat(24)});
   run("openTask(missingTask)");
   assert.match(content.innerHTML,/哪个城市？&lt;unsafe&gt;/);
   assert.doesNotMatch(content.innerHTML,/交付报告|执行中断/);
@@ -974,7 +1022,8 @@ async function conversationsAndControl(){
   run('openTask({...missingTask,rev:3})');
   await form.onsubmit({preventDefault:noop});
   assert.equal(requests.length,0);
-  run('openTask(missingTask)');
+  run("openTask({...outdated,resume_issue:'baseline',resume_refreshable:true})");
+  assert.match(actions.innerHTML,/补充并继续/);
   await click('answer',{id:41,rev:2});
   await form.onsubmit({preventDefault:noop});
   const {requestId,...sent}=requests.pop();
