@@ -1030,6 +1030,15 @@ const tracks=parallel.edges.filter(e=>e.to-e.from===2).map(e=>e.d.match(/Q(\d+)/
 assert.equal(new Set(tracks).size,3);
 assert.match(run("roleTopology({conversations:[{id:'a',role:'上游',redirected:true},{id:'b',role:'<script>',prior:['a']}]},'b')"),
   /stroke-dasharray=.*已调整.*&lt;script&gt;/s);
+const org=run(`organizationChart({id:41,title:'原题',conversations:[
+  {id:'a',role:'上游',goal:'原题',redirected:true},
+  {id:'b',role:'分析',prior:['a']},{id:'c',role:'<script>',prior:['a']},
+  {id:'d',role:'评审',prior:['b','c','gone']}]})`);
+assert.equal((org.match(/class="orgLevel"/g)||[]).length,3);
+assert.equal((org.match(/class="orgNode"/g)||[]).length,4);
+assert.match(org,/stroke-dasharray=.*调整后接续 上游.*&lt;script&gt;.*承接 分析.*上游未在当前记录中/s);
+assert.doesNotMatch(org,/NaN|<script>|原题/);
+assert.match(run("organizationChart({id:41,conversations:[{id:'a',role:'分析'}]})"),/orgCanvas independent/);
 assert.match(run("publicReply(JSON.stringify({steps:[{module:'视图',goal:'复现',after:[]}]}),'规划')"),/1. 视图 · 复现/);
 assert.equal(run("publicReply('{invalid','规划')"),'{invalid');
 assert.match(run("chatEvent({kind:'user',text:'改为<点击>'})"),/你.*改为&lt;点击&gt;/);
@@ -1077,7 +1086,8 @@ async function conversationsAndControl(){
   run("loaded=true;api=liveApi;sync=refresh;tabAgent='codex';authChoice='auto';rootKey='e'.repeat(24);openTask()");
   await syncState();
   assert.match(actions.innerHTML,/暂停.*终止/s);
-  assert.match(panel.innerHTML,/你.*预测一下明天的天气.*等待.*客户端/s);
+  assert.match(panel.innerHTML,/等待.*客户端/s);
+  assert.doesNotMatch(panel.innerHTML,/预测一下明天的天气|chatLog/);
   assert.match(run(`activity({...current,events:[{agent:'Local',note:'正在查询两组公开预报 · Open-Meteo'}]})`),/两组公开预报/);
   // 模型事件和任务版本独立到达。不能重绘整页、关闭手头的弹窗或改变原任务对象。
   modal.open=true;
@@ -1089,6 +1099,61 @@ async function conversationsAndControl(){
   assert.strictEqual(run('current'),before);
   assert.equal(content.innerHTML,'原页面');
   assert.equal(modal.open,true);
+  const expectOverview=()=>{
+    assert.match(panel.innerHTML,/组织架构.*orgChart.*orgNode/s);
+    assert.doesNotMatch(panel.innerHTML+node('roleList').innerHTML,/chatLog|steerBox|预测一下明天的天气|仅对话可见|说明&lt;unsafe&gt;|aria-pressed="true"/);
+    assert.equal(run("chatSelection.has(current.id)"),false);
+  };
+  expectOverview();
+  modal.close();
+  task.conversations=[{...chat,events:[{at,kind:'message',text:'仅对话可见',partial:true}]}];
+  await syncState();
+  expectOverview();
+  const role={dataset:{do:'selectChat',taskId:'41',id:'one'},closest:s=>s==='button'?role:null};
+  const clickAt=(target,timeStamp)=>listeners.click({target,timeStamp,detail:1,clientX:60,clientY:81,preventDefault:noop});
+  await clickAt(role,1000);
+  assert.match(panel.innerHTML,/返回架构.*仅对话可见/s);
+  // 替换节点后第二击落点下方已经是对话，浏览器会重新从 detail=1 计数。
+  await clickAt({closest:()=>null},1170);
+  expectOverview();
+  // 窄屏由单角色扩展为多列时先居中，用户滚动后再次返回保留位置。
+  const query=panel.querySelector;
+  const chart={clientWidth:300,scrollWidth:300,scrollLeft:0,scrollTop:0};
+  panel.dataset={taskId:'41'};
+  panel.querySelector=s=>s==='.orgChart'?(panel.innerHTML.includes('orgChart')?chart:null):query(s);
+  await click('selectChat',{id:'one',taskId:'41'});
+  chart.scrollWidth=680;
+  await click('showOverview');
+  assert.equal(chart.scrollLeft,190);
+  chart.scrollLeft=24;chart.scrollTop=65;
+  await click('selectChat',{id:'one',taskId:'41'});
+  chart.scrollLeft=chart.scrollTop=0;
+  await clickAt({closest:s=>s==='.conversation summary'},2000);
+  await clickAt({closest:()=>null},2170);
+  expectOverview();
+  assert.equal(chart.scrollLeft,24);
+  assert.equal(chart.scrollTop,65);
+  panel.querySelector=query;
+  task.conversations=[chat];
+  await syncState();
+  await click('selectChat',{id:'one',taskId:'41'});
+  const doubleClick=s=>listeners.dblclick({target:{closest:q=>q.includes(s)},preventDefault:noop});
+  modal.open=true;
+  doubleClick('.conversation summary');
+  modal.close();
+  assert.equal(run('chatSelection.get(current.id)'),'one');
+  doubleClick('.conversation summary');
+  expectOverview();
+  await click('selectChat',{id:'one',taskId:'41'});
+  doubleClick('[data-do="selectChat"]');
+  expectOverview();
+  const escape=s=>listeners.keydown({key:'Escape',target:{closest:q=>q.includes(s)},preventDefault:noop});
+  await click('selectChat',{id:'one',taskId:'41'});
+  escape('textarea');
+  assert.equal(run('chatSelection.get(current.id)'),'one');
+  escape('summary');
+  expectOverview();
+  await click('selectChat',{id:'one',taskId:'41'});
   assert.match(panel.innerHTML,/details[^>]+open.*知微 · 分析.*mini.*对比方法&lt;unsafe&gt;/s);
   assert.match(panel.innerHTML,/等待回复.*你.*预测一下明天的天气/s);
   assert.match(panel.innerHTML,/隔离会话/);
@@ -1140,8 +1205,13 @@ async function conversationsAndControl(){
   panel.querySelectorAll=()=>[];
   const finished={...chat,status:'completed',native:true,actual_model:'main',
     events:[{at,kind:'tool',text:'运行测试'},{at,kind:'message',text:'说明<unsafe>'}]};
+  await click('showOverview');
   task.conversations=[finished,{...chat,id:'two',prior:['one'],native:true,ref:ref+'?q=<unsafe>'}];
   await syncState();
+  expectOverview();
+  assert.equal((panel.innerHTML.match(/class="orgNode"/g)||[]).length,2);
+  assert.match(panel.innerHTML,/svg.*path.*承接 知微/s);
+  await click('selectChat',{id:'two',taskId:'41'});
   assert.match(panel.innerHTML,/aria-label="会话承接关系"/);
   assert.match(panel.innerHTML,/data-id="two" aria-pressed="true"/);
   assert.match(panel.innerHTML,/承接/);
@@ -1153,7 +1223,7 @@ async function conversationsAndControl(){
   const queryPanel=panel.querySelector;
   panel.querySelector=selector=>selector==='details.conversation'?{querySelector:()=>({focus:noop})}:null;
   await click('selectChat',{id:'one',taskId:'40'});
-  assert.equal(run('chatSelection.has(current.id)'),false);
+  assert.equal(run('chatSelection.get(current.id)'),'two');
   await click('selectChat',{id:'one',taskId:'41'});
   assert.equal(run('chatSelection.get(current.id)'),'one');
   assert.match(panel.innerHTML,/data-call="one" open/);
@@ -1236,7 +1306,8 @@ async function conversationsAndControl(){
   task.conversations=[{...finished,role_label:'明澈 · 评审',role:'评审'},previous[1]];
   await syncState();
   assert.equal((node('roleList').innerHTML.match(/class="roleChoice"/g)||[]).length,2);
-  assert.match(node('roleList').innerHTML,/aria-pressed="false".*明澈.*aria-pressed="true".*知微/s);
+  expectOverview();
+  assert.match(node('roleList').innerHTML,/aria-pressed="false".*明澈.*aria-pressed="false".*知微/s);
   await click('selectChat',{id:'one',taskId:'41'});
   assert.match(node('roleList').innerHTML,/aria-pressed="true".*明澈.*aria-pressed="false".*知微/s);
   assert.match(panel.innerHTML,/data-call="one" open.*说明&lt;unsafe&gt;/s);
@@ -1248,6 +1319,7 @@ async function conversationsAndControl(){
   assert.equal(run('current'),null);
   await syncState(41);
   assert.equal(node('roleShelf').hidden,false);
+  expectOverview();
   assert.match(node('roleList').innerHTML,/明澈.*知微/s);
   task.conversations=[];
   await syncState();
@@ -1257,6 +1329,8 @@ async function conversationsAndControl(){
   task.conversations=[finished,{...chat,id:'two',prior:['one'],adjust}];
   run("chatSelection.clear()");
   await syncState();
+  expectOverview();
+  await click('selectChat',{id:'two',taskId:'41'});
   assert.match(panel.innerHTML,/调整知微 · 分析的方向.*推理模型.*推理强度.*应用调整/s);
   assert.doesNotMatch(run("steeringBox(current,current.conversations[0],'知微')"),/textarea/);
   assert.match(run("steeringBox(current,{status:'running',adjust:{blocked:'预留用量'}},'知微')"),/预留用量/);
@@ -1277,6 +1351,13 @@ async function conversationsAndControl(){
   composer.oninput({target:message});
   assert.equal(button.textContent,'发送');
   assert.match(run("steeringBox(current,current.conversations[1],'知微')"),/核对重连&lt;\/textarea&gt;/);
+  panel.querySelector=lookup;
+  await click('showOverview');
+  expectOverview();
+  assert.doesNotMatch(panel.innerHTML,/核对重连/);
+  await click('selectChat',{id:'two',taskId:'41'});
+  assert.match(panel.innerHTML,/核对重连&lt;\/textarea&gt;/);
+  panel.querySelector=s=>s==='.steerBox'?composer:null;
   run("current.jobId='stale'");
   await composer.onsubmit({preventDefault:noop});
   assert.equal(requests.length,0);
@@ -1414,12 +1495,14 @@ async function conversationsAndControl(){
   assert.match(actions.innerHTML,/哪个城市？&lt;unsafe&gt;.*回车发送.*发送并继续/s);
   assert.equal(reply.disabled,true);
   run(`openTask({...missingTask,weather_city_needed:true,calls_used:0,conversations:[],prompt:"明天天气如何？<unsafe>"})`);
-  assert.match(panel.innerHTML,/你.*明天天气如何？&lt;unsafe&gt;/);
+  assert.equal(panel.innerHTML,'');
   assert.match(actions.innerHTML,/输入城市.*仅用地名查询 Open-Meteo.*已用 0 次/s);
   assert.doesNotMatch(run("userRequest({...current,prompt:'api_key=private-credential'})"),/private-credential/);
   assert.doesNotMatch(actions.innerHTML+panel.innerHTML,/<unsafe>/);
   run(`openTask({...missingTask,conversations:[{id:'Q',role:'分析',role_label:'知微 · 分析',status:'completed',
     agent:'codex',goal:weather.title,events:[{kind:'message',text:'待补充 · 哪个城市？<unsafe>'}]}]})`);
+  expectOverview();
+  await click('selectChat',{id:'Q',taskId:'41'});
   assert.match(panel.innerHTML,/details[^>]+open.*待你回复.*你.*预测一下明天/s);
   assert.equal(((panel.innerHTML+actions.innerHTML).match(/哪个城市？/g)||[]).length,1);
   run(`const outdated={...missingTask,interruption:'interrupted',interruption_seq:2,prompt:'原始需求',

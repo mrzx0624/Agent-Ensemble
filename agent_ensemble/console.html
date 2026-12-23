@@ -143,10 +143,14 @@ aside:has(#roleShelf:not([hidden])) .task strong{-webkit-line-clamp:1}
 .roleChoice:focus-visible,.topoNode:focus-visible{outline-offset:-2px}
 @media(min-width:1021px){
  main:has(#roleShelf:not([hidden])){grid-template-columns:clamp(250px,22vw,312px) minmax(0,1fr)}
- #content:has(.chatOverview){padding-inline:clamp(21px,2vw,36px)}
- .details:has(.chatOverview){max-width:1180px}
+ #content:has(.chatOverview,.orgOverview){padding-inline:clamp(21px,2vw,36px)}
+ .details:has(.chatOverview,.orgOverview){max-width:1180px}
 }
 #conversations{container-type:inline-size}
+.orgToolbar{flex-wrap:wrap;gap:6px 14px;margin-bottom:12px}
+.orgToolbar .group{gap:12px;flex-wrap:wrap}
+.orgOverview>small{display:block;margin-top:10px;line-height:1.6}
+.conversation summary,.orgNode,.roleChoice,.topoNode{user-select:none;-webkit-user-select:none}
 #conversations:has(.chatOverview){display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto 1fr;align-items:start}
 .chatOverview{display:contents}
 .chatToolbar{grid-column:1;display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;min-height:28px}
@@ -489,6 +493,26 @@ dialog:has(#traceBody){width:min(665px,94vw)}
 }
 @media(max-width:450px){#connection #status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}header{padding-inline:10px;gap:4px}.brand small{font-size:9px}.brand b{font-size:17px}#content .group{gap:6px}.overline{gap:4px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.orgChart{min-width:0;max-width:100%;max-height:clamp(240px,59vh,720px);overflow:auto;scrollbar-width:thin;padding:24px 0;border:1px solid var(--line);border-radius:14px;background:radial-gradient(#77709721 .8px,transparent 1px) center / 18px 18px #fafafd}
+.orgCanvas{position:relative;width:min(100%,calc(var(--across)*252px));min-width:calc(var(--across)*158px);margin:auto}
+.orgCanvas>svg{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:#a59abc;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.orgCanvas path{vector-effect:non-scaling-stroke}
+.orgLevel{display:flex;justify-content:center}
+.orgLevel+.orgLevel{margin-top:var(--gap)}
+.orgNode{container:orgNode / inline-size;position:relative;flex:none;width:calc(100% / var(--across) - 18px);height:var(--node);margin:0 9px;gap:9px;text-align:left;padding:0 11px;border:1px solid #dedbe9;border-radius:11px;background:var(--paper);box-shadow:0 2px 5px #35234408}
+.orgCanvas.independent{min-width:0}
+.orgCanvas.independent .orgLevel{flex-wrap:wrap;row-gap:14px}
+.orgCanvas.independent .orgNode{flex:1 1 180px;max-width:240px}
+.orgNode:hover,.orgNode:focus-visible,.orgNode:has(.activeState){border-color:#b19fda;box-shadow:0 0 0 3px var(--tint)}
+.orgInfo{display:grid;flex:1;min-width:0;grid-template-columns:minmax(0,1fr) auto;gap:4px}
+.orgInfo strong{font-size:13px;font-weight:600}
+.orgInfo .state{font-size:11px;gap:4px}
+.orgInfo .clip:last-child{grid-column:1/-1}
+@container orgNode (max-width:164px){
+ .orgNode .avatar{width:24px;height:24px}
+ .orgInfo{display:flex;flex-direction:column;gap:0}
+ .orgInfo .state{order:1}
+}
 </style>
 </head>
 <body>
