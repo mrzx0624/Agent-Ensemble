@@ -811,6 +811,7 @@ class Run:
                 self.place = forecast.request(t.get("prompt", ""))
             if a.resume:
                 return self.resume()
+            require(not t.get("budget_blocked"), "原任务预算不足，请核对用量后新建任务")
             require(t["state"] == "ready" and not t["high"], "仅支持待领取的普通任务")
             require(not t["children"], "已有子任务，请先在原流程完成交接")
             require(not a.write or t["level"] > 0, "只读调研不允许写入")
@@ -1222,9 +1223,11 @@ class Run:
             self.gates = int(self.a.rigorous and self.task["state"] != "review")
             pre = self.a.rigorous and not self.cases
             checks = self.reserve + self.gates + int(pre)
-            require(self.calls + remaining + checks <= self.a.max_calls,
-                    f"调用上限不足，还需 {remaining} 次执行和 {checks} 次验收与复核")
+            # 规划已计费。即使实际步数超出预算，也要保留计划和已用次数，避免重试时再次规划。
             self.checkpoint(steps)
+            require(self.calls + remaining + checks <= self.a.max_calls,
+                    f"调用上限不足，已用 {self.calls} 次，还需 {remaining} 次执行和 {checks} 次验收与复核，"
+                    f"合计至少 {self.calls + remaining + checks} 次，超过 {self.a.max_calls} 次上限")
             if pre:
                 self.spare = self.a.max_calls-self.calls-remaining-checks
                 if self.a.reserve_tokens:

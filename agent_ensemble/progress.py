@@ -116,6 +116,12 @@ def _checksum(identity, data, patch):
     return hashlib.sha256(json.dumps([identity, data]).encode()+patch).hexdigest()
 
 
+def task_removed(db, task_id):
+    """在同一写事务内拦截迟到的会话、断点和统计，兼容独立运行的旧库。"""
+    return (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_sequence'").fetchone()
+            and not db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone())
+
+
 class Progress:
     def __init__(self, board, task_id):
         self.path, self.task_id = board.path, task_id
@@ -137,6 +143,9 @@ class Progress:
         self.digest = _checksum(identity, data, patch)
         usage = json.dumps(meter)
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if task_removed(db, self.task_id):
+                raise ValueError("任务已永久删除，无法保存断点")
             db.execute("""CREATE TABLE IF NOT EXISTS run_progress (
                 task INTEGER PRIMARY KEY, rev INTEGER, mode TEXT, phase TEXT, token_cap INTEGER, runner TEXT,
                 data TEXT, patch BLOB, meter TEXT, digest TEXT)""")

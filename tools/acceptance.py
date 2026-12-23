@@ -304,16 +304,47 @@ def benchmark(root, cli, rounds):
                 elapsed_seconds=round(time.monotonic()-started, 2), artifact=resumed["artifact"], clean=True)
 
 
+def check_experience(root, cli):
+    """复用控制台交互和 HTTP 用例，打包后也要覆盖同一条用户路径。"""
+    import unittest
+    import zipfile
+
+    source = root/"agent_ensemble"
+    if cli != source/"cli.py":
+        with zipfile.ZipFile(cli) as package:
+            for name in ("agent_ensemble/console.js", "agent_ensemble/console.html",
+                         "agent_ensemble/topology.js", "万籁有声.html"):
+                check(package.read(name) == (root/name).read_bytes(), f"安装包中的 {name} 与待验收源码不一致")
+    subprocess.run(["node", source/"test_console.cjs"], stdout=sys.stderr, check=True)
+    sys.path.insert(0, str(source))
+    try:
+        from test_service import ServiceTest
+
+        class ConsoleTest(ServiceTest):
+            entry = cli
+
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(ConsoleTest)
+        result = unittest.TextTestRunner().run(suite)
+        check(result.testsRun and result.wasSuccessful() and not result.skipped, "控制台测试未完整通过")
+        return dict(console_logic=True, service_tests=result.testsRun)
+    finally:
+        sys.path.pop(0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pyz", type=Path, help="验收指定的完整单文件包，默认验收源码")
+    parser.add_argument("--experience", action="store_true", help="同时验证控制台交互和后台接口，需要 Node.js 和本机回环")
     parser.add_argument("--rounds", type=int, default=3, help="总轮次，至少三轮，首轮注入受阻后恢复")
     args = parser.parse_args()
     if args.rounds < 3:
         parser.error("至少三轮")
-    cli = args.pyz or Path(__file__).resolve().parents[1]/"agent_ensemble/cli.py"
+    root = Path(__file__).resolve().parents[1]
+    cli = (args.pyz or root/"agent_ensemble/cli.py").resolve(strict=True)
+    experience = check_experience(root, cli) if args.experience else {}
     with tempfile.TemporaryDirectory(prefix="ensemble-accept-") as tmp:
-        print(json.dumps(benchmark(Path(tmp).resolve(), cli.resolve(strict=True), args.rounds), indent=2))
+        result = benchmark(Path(tmp).resolve(), cli, args.rounds)
+        print(json.dumps({**result, **experience}, indent=2))
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 import codex_auth
-from conversations import diagnostic, reconnect
+from conversations import CODEX_TOOLS, diagnostic, incomplete, reconnect
 from inference import DSH, EFFORTS, MODEL_ID
 from process_scope import client_command, scoped_command
 
@@ -88,15 +88,22 @@ def _answer(agent, output, *, metered=False):
         if agent == "codex":
             if kind == "turn.started":
                 text = None
-            elif kind in ("item.started", "item.updated", "item.completed") and event["item"]["type"] == "agent_message":
+            elif kind in ("item.started", "item.updated", "item.completed"):
+                item = event["item"]
+                if item["type"] in CODEX_TOOLS:
+                    text = None  # 工具在此前回复之后执行，仍需等待包含执行结果的新答复。
+                    continue
+                if item["type"] != "agent_message":
+                    continue
                 if ref is None:
                     raise ValueError
                 # 正在更新的片段和公开进度均不是最终交付，不能退回上一次答复。
-                item = event["item"]
                 final = (kind=="item.completed" and item.get("phase") in (None,"final_answer")
-                         and item.get("role") in (None,"assistant") and not event.get("truncated") and not item.get("truncated"))
+                         and item.get("role") in (None,"assistant") and not incomplete(event) and not incomplete(item))
                 text = item["text"] if final else None
             elif kind == "turn.completed":
+                if incomplete(event):
+                    raise ValueError
                 usage = event.get("usage")
                 if isinstance(usage, dict):
                     counts = usage.get("input_tokens"), usage.get("output_tokens")
@@ -119,7 +126,7 @@ def _answer(agent, output, *, metered=False):
                     pending.remove(key)
                     steps[key] = total
         elif kind == "final":
-            if (event["reason"]["kind"] != "completed" or event.get("truncated")
+            if (event["reason"]["kind"] != "completed" or incomplete(event)
                     or event.get("role") not in (None,"assistant") or event.get("phase") not in (None,"final_answer")):
                 raise ValueError
             if complete and steps and not pending:
@@ -178,7 +185,7 @@ def ask(agent: str, project: Path, prompt: str, timeout: int, *, sources=()) -> 
     return {key: result[key] for key in ("agent", "ref", "text")}
 
 
-def _native_request(agent, project, write, tmp, prompt, role, inference=None, *, auth=None, home=None):
+def _native_request(agent, project, write, tmp, prompt, role, inference=None, *, auth=None):
     """不接续现有会话，不携带父进程的项目、插件或工具设置。"""
     mode = "workspace-write" if write else "read-only"
     model, effort = ((inference or {}).get(k, "") for k in ("model", "effort"))
@@ -187,7 +194,7 @@ def _native_request(agent, project, write, tmp, prompt, role, inference=None, *,
     if agent == "codex":
         if (project / ".codex/config.toml").exists():
             raise ValueError("自动执行目录含 Codex 项目配置，无法保证工具隔离")
-        env["CODEX_HOME"] = str(home or tmp)
+        env["CODEX_HOME"] = str(Path(tmp).resolve())
         if auth is not None:
             if not auth.selected or auth.variable and not os.environ.get(auth.variable, "").strip():
                 raise ValueError("Codex 认证方式不可用，请重新检测")
@@ -198,18 +205,14 @@ def _native_request(agent, project, write, tmp, prompt, role, inference=None, *,
             if key:
                 env["CODEX_API_KEY"] = key
         if auth and auth.client:
-            scope = ["--ignore-rules", "--strict-config", *codex_auth.permissions(auth, Path(tmp).resolve(), write, home)]
-            if home:
-                # 仅共享官方客户端的历史索引。保留独立 CODEX_HOME，不加载个人指令、插件和记忆。
-                scope += ["-c", "sqlite_home="+json.dumps(str(auth.saved[0].parent),ensure_ascii=False),
-                          "-c", "memories.use_memories=false", "-c", "memories.generate_memories=false"]
-            else:
-                scope.append("--ephemeral")
+            # 登录只用于认证。临时权限不应被写入用户的 Codex 历史。
+            scope = ["--ignore-rules", "--strict-config", *codex_auth.permissions(auth, Path(tmp).resolve(), write),
+                     "-c", "memories.use_memories=false", "-c", "memories.generate_memories=false"]
         else:
             scope = ["--sandbox", mode, "-c", "sandbox_workspace_write.network_access=false",
                      "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
                      "-c", "sandbox_workspace_write.exclude_slash_tmp=true"]
-        args = ["--no-daemon", "--ask-for-approval", "never", "exec", "--json",
+        args = ["--no-daemon", "--ask-for-approval", "never", "exec", "--json", "--ephemeral",
                 "--skip-git-repo-check", "--ignore-user-config", *scope,
                 "--no-subagents", "--disable", "multi_agent_v2", "--disable", "multi_agent",
                 "--disable", "plugins", "--disable", "apps", "--disable", "hooks",
@@ -410,6 +413,9 @@ def _exchange(proc, data, timeout, cancel, progress=None, idle_timeout=None):
                     output.extend(chunk)
                     if progress and chunk:
                         progress.feed(chunk)
+    # JSONL 的最后一行可以没有换行符。让会话记录与最终解析看到同一条结束事件。
+    if progress and progress.buffer:
+        progress.feed(b"\n")
     return output
 
 
@@ -432,11 +438,11 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
     exe = _executable(agent, project, prompt, timeout, executor, sources, client=auth.client if auth else None)
     engine = ENGINES[agent]
     try:
-        with tempfile.TemporaryDirectory(prefix="ensemble-cli-") as tmp, codex_auth.session_home(auth, conversation) as home:
-            opts = {"auth": auth, "home": home} if auth else {}
+        with tempfile.TemporaryDirectory(prefix="ensemble-cli-") as tmp:
+            opts = {"auth": auth} if auth else {}
             args, client_env, data = engine.prepare(project, write, tmp, prompt, role, inference, **opts)
             if auth and auth.client:
-                command, env = codex_auth.native_command(exe, args, project, tmp, write, auth, home)
+                command, env = codex_auth.native_command(exe, args, project, tmp, write, auth)
             else:
                 command, env = scoped_command([exe, *args], project, tmp, write=write, agent=agent)
             if cancel is not None and cancel.is_set():

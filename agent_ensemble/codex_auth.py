@@ -1,11 +1,9 @@
 """控制台的 Codex 认证选择。只保留来源和文件标识，不解析登录文件或记录 CLI 输出。"""
 from dataclasses import dataclass
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import stat
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -109,47 +107,18 @@ def detect(project, executable, preference="auto"):
     return Selection(login, key, None, message)
 
 
-@contextmanager
-def session_home(choice, conversation):
-    """仅让验签客户端将本次执行注册到 Codex。独立配置目录只留下原生会话文件。"""
-    if not (choice and choice.client and choice.saved and conversation and conversation.task):
-        yield None
-        return
-    root = conversation.path.with_suffix(".runs")/str(conversation.task)
-    if root.parent.is_symlink() or root.is_symlink():
-        raise ValueError("会话存储目录已变化")
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    folder = Path(tempfile.mkdtemp(dir=root, prefix="codex-")).resolve()
-    conversation.home = folder
-    conversation.index = choice.saved[0].parent
-    try:
-        yield folder
-    finally:
-        for item in folder.iterdir():
-            if item.name == "sessions" and not item.is_symlink():
-                continue
-            if item.is_symlink() or not item.is_dir():
-                item.unlink(missing_ok=True)
-            else:
-                shutil.rmtree(item, ignore_errors=True)
-        if not any(folder.iterdir()):
-            folder.rmdir()
-
-
-def permissions(choice, scratch, write, home=None):
+def permissions(choice, scratch, write):
     rules = {":minimal": "read", ":workspace_roots": "write" if write else "read", str(scratch): "deny"}
     if choice.saved:
         rules[str(choice.saved[0])] = "deny"
         rules[str(choice.saved[0].with_name("auth.lock"))] = "deny"
-    if home:
-        rules[str(home)] = "deny"
         rules[str(choice.saved[0].parent)] = "deny"
     table = ",".join(json.dumps(k, ensure_ascii=False)+'="'+v+'"' for k, v in rules.items())
     return ["-c", 'default_permissions="ensemble"', "-c", "permissions.ensemble.filesystem={"+table+"}",
             "-c", "permissions.ensemble.network.enabled=false"]
 
 
-def native_command(client, args, project, tmp, write, choice, home=None):
+def native_command(client, args, project, tmp, write, choice):
     """官方客户端用自身的系统沙箱隔离工具。macOS 不允许重复套用 sandbox-exec。"""
     scratch = Path(tmp).resolve()
     if Path(client) != choice.client or not _trusted(client):
@@ -162,7 +131,7 @@ def native_command(client, args, project, tmp, write, choice, home=None):
             checks = [scratch/"scope-check", Path(outside).resolve()/"scope-check"]
             for canary in checks:
                 canary.write_bytes(b"check")
-            probe = [client, "--no-daemon", "sandbox", *permissions(choice, scratch, write, home), "--", "/bin/sh",
+            probe = [client, "--no-daemon", "sandbox", *permissions(choice, scratch, write), "--", "/bin/sh",
                      "-c", 'test -r . && /bin/cat /dev/null && ! /bin/cat "$1" && ! /bin/cat "$2"', "check", *checks]
             subprocess.run(probe, cwd=project, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, check=True, timeout=8)
@@ -176,6 +145,6 @@ def native_command(client, args, project, tmp, write, choice, home=None):
         lock = source.with_name("auth.lock")
         if lock.is_symlink() or lock.exists():
             _identity(lock)
-        ((home or scratch)/"auth.lock").symlink_to(lock)
-        ((home or scratch)/"auth.json").symlink_to(source)
+        (scratch/"auth.lock").symlink_to(lock)
+        (scratch/"auth.json").symlink_to(source)
     return [client, *args], env

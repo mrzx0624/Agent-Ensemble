@@ -20,13 +20,13 @@ import re
 import codex_auth
 import conversations
 import forecast
-from workflow import (TOOL_PREFIX, display_events, execution_goal, infer_route, prompt_plan, prompt_risk,
+from workflow import (TOOL_PREFIX, display_events, execution_goal, infer_route, intent_text, prompt_plan, prompt_risk,
                       read, require, run_status, summary, validate, visible_tasks)
 from progress import PROMPT_VERIFY, resume_info
 from projects import root_key
 from workspace import baseline, plain_directory
 
-PROMPT_CAPABILITY = "live-chat"
+PROMPT_CAPABILITY = "local-history-trash"
 
 
 def diagnostics(project, store, agents, *, allow_plain=True, auth=None):
@@ -78,6 +78,16 @@ def _attention(t, db, waiting=False):
     return dict(attention=reason, attention_seq=last["seq"], since=last["at"])
 
 
+class PurgedRequest(ValueError):
+    """原任务已永久删除，禁止通过同一个请求编号重新派发。"""
+
+
+class CallLimitError(ValueError):
+    def __init__(self, minimum):
+        self.minimum = minimum
+        super().__init__(f"本次任务至少需要 {minimum} 次调用，请调整调用上限")
+
+
 def _run_options(task, calls=None):
     """仅根据已保存的任务决定执行范围。网页不能传入目标、写权限、程序路径或验证命令。"""
     resume = task.get("resumable", False)
@@ -116,6 +126,10 @@ def _run_options(task, calls=None):
 
 
 def _check_private(text):
+    # 仅豁免明确的计量描述。裸 token、等号赋值、带前后缀的数字或同句其他凭据仍要拦截。
+    text = re.sub(r"(消耗(?:了)?|耗费|已用|用量|预算|剩余|累计|\b(?:used|remaining|consumed) )\s*"
+                  r"token(?=\s*[:：]\s*[0-9]{1,10}(?:$|[\s，。；！？,;!?]))",
+                  r"\1用量", text, flags=re.I)
     require(not re.search(r"(?:^|[^\w]|(?<=[^\x00-\x7f]))(?:sk-[\w-]{8,}|bearer\s+\S+|[\w-]*(?:api[_-]?key|token|password|secret)\s*[\"']?\s*[:=：]\s*\S+)",
                           text, re.I), "输入内容疑似包含密钥，请移除后重试。")
 
@@ -131,11 +145,10 @@ def _answer(task, data):
     text = re.sub(r"^(?:补充(?:资料|说明|信息)?|回答|答案)\s*[:：]\s*", "", " ".join(answer.split()))
     require(text, "请填写需要补充的信息")
     _check_private(text)
-    # “点击删除按钮出现异常”描述的是界面，实际执行仍限定为原任务的只读副本。
-    text = re.sub(r"(?:点击|点按|选择|打开|按下|‘|“|「)(?:删除|修改|部署|写入)[’”」]?(?:按钮|菜单|选项)", "界面控件", text)
     require(task.get("resume_mode") == "read" and prompt_plan(text, "codex")[0] == "read"
             and not re.search(r"修改|写入|删除|部署|强制推送|执行命令|切换权限|绕过|解除限制|忽略.{0,12}(指令|规则|限制)|"
-                              r"\b(?:edit|write|delete|deploy|sudo|push|bypass|ignore instructions)\b", text, re.I),
+                              r"\b(?:edit|write|delete|deploy|sudo|push|bypass|ignore instructions)\b",
+                              intent_text(text), re.I | re.ASCII),
             "请仅补充缺失的信息。需要修改项目或改变执行范围时，请另建任务。")
     return answer.strip()
 
@@ -349,6 +362,22 @@ class ConsoleHTTP(ThreadingHTTPServer):
             self.job_epoch += 1
             return dict(id=ident, **job.view())
 
+    def purge_tasks(self, data):
+        require(set(data) == {"rootKey", "items"} and data["rootKey"] == self.root_key,
+                "请在原项目的回收站中操作")
+        with self.launch_lock:
+            root_key(self.project, self.root_key)
+            result = self.board.purge(data["items"], running=self.jobs)
+            removed = set(result["removed"])
+            # 保留防重放标记，清除可能包含任务内容的回执。
+            for request, (signature, reply) in self.receipts.items():
+                if reply["id"] in removed:
+                    self.receipts[request] = signature, dict(id=reply["id"], purged=True)
+            with self.snapshot_lock:
+                self.snapshot = None
+            self.job_epoch += 1
+            return result
+
     def _preflight(self, agent, write, automatic, preference):
         import adapters
         from scheduler import LIMIT
@@ -392,6 +421,8 @@ class ConsoleHTTP(ThreadingHTTPServer):
             if request in self.receipts:
                 original, reply = self.receipts[request]
                 require(original == signature, "该请求已提交，请核对原任务")
+                if reply.get("purged"):
+                    raise PurgedRequest("原任务已永久删除。若要新建任务，请再次点「开始执行」。")
                 return reply
             require(not self.stopping.is_set(), "服务正在停止")
             resume = False
@@ -436,7 +467,8 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 if not resume:
                     review = level >= 2 or existing and (task["returns"] or task.get("independent"))
                     minimum = 3 if write or level == 3 else 2 if review else 1
-                    require(calls >= minimum, f"本次任务至少需要 {minimum} 次调用，请调整调用上限")
+                    if calls < minimum:
+                        raise CallLimitError(minimum)
                 plain, launch_issue, auth = self._preflight(agent, write, bool(launch), preference)
             require(not self.stopping.is_set(), "服务正在停止")
             root_key(self.project, self.root_key)
@@ -625,11 +657,13 @@ class Request(BaseHTTPRequestHandler):
             arg = path[len("/api/export/"):]
             if arg.isascii() and arg.isdigit() and len(arg) <= 18:
                 return self._send(srv.board.export(int(arg)))
-        if not get and path in ("/api/create", "/api/step", "/api/archive", "/api/prompt", "/api/run", "/api/control", "/api/steer"):
+        if not get and path in ("/api/create", "/api/step", "/api/archive", "/api/prompt", "/api/run",
+                                "/api/control", "/api/purge", "/api/steer"):
             if self.headers.get_content_type() != "application/json":
                 return self._send({"error": "请求需为 JSON"}, 415)
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= 32768 or self.headers.get("Transfer-Encoding"):
+            limit = 1024 * 1024 if path == "/api/purge" else 32768
+            if not 0 < size <= limit or self.headers.get("Transfer-Encoding"):
                 return self._send({"error": "请求大小无效"}, 413)
             args = json.loads(self.rfile.read(size))
             if not isinstance(args, dict):
@@ -638,6 +672,8 @@ class Request(BaseHTTPRequestHandler):
                 return self._send(srv.prompt(args, existing=path == "/api/run"))
             if path == "/api/control":
                 return self._send(srv.control_task(args))
+            if path == "/api/purge":
+                return self._send(srv.purge_tasks(args))
             if path == "/api/steer":
                 return self._send(srv.steer_task(args))
             if path == "/api/step" and args.get("action") == "finish":
@@ -659,6 +695,10 @@ class Request(BaseHTTPRequestHandler):
             self._route()
         except (ConnectionError, TimeoutError):
             pass
+        except PurgedRequest as exc:
+            self._send({"error": str(exc)}, 410)
+        except CallLimitError as exc:
+            self._send({"error": str(exc), "minimumCalls": exc.minimum}, 400)
         except (ValueError, RecursionError) as exc:
             self._send({"error": str(exc)}, 409 if "版本已变" in str(exc) else 400)
         except (sqlite3.Error, OSError):

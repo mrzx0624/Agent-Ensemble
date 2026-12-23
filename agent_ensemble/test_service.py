@@ -14,6 +14,8 @@ from urllib.parse import parse_qs, urlsplit
 
 
 class ServiceTest(unittest.TestCase):
+    entry = Path(__file__).resolve().with_name("cli.py")
+
     @classmethod
     def setUpClass(cls):
         with socket.socket() as probe:
@@ -34,7 +36,7 @@ class ServiceTest(unittest.TestCase):
         self.token = parse_qs(self.url.fragment)["token"][0]
 
     def cli(self, *args, project=None):
-        command = [sys.executable, "-B", Path(__file__).with_name("cli.py"), "--project", project or self.root]
+        command = [sys.executable, "-B", self.entry, "--project", project or self.root]
         return json.loads(subprocess.check_output(command + list(args), env=self.env, timeout=15,
                                                   stderr=subprocess.PIPE))
 
@@ -99,7 +101,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(json.load(self.request("/api/state"))["rootKey"],item["roots"][0]["key"])
         self.assertFalse(self.cli("status",project=other)["running"])
         self.request("/api/projects/codex", status=404)
-        command=[sys.executable, "-B", Path(__file__).with_name("cli.py"), "projects","--agent","codex","--open"]
+        command=[sys.executable, "-B", self.entry, "projects","--agent","codex","--open"]
         def choose(line):
             return json.loads(subprocess.check_output(command, input=line, env=self.env, stderr=subprocess.PIPE, timeout=15))
         self.assertTrue(choose(b"\n")["cancelled"])
@@ -152,6 +154,13 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual((high["state"],high["started"]),("hold",False))
         self.request("/api/prompt",dict(base,requestId="b"*32,agent="codex"),status=400)
         self.assertEqual(len(self.cli("list")["tasks"]),2)
+
+    def test_small_call_limit_returns_minimum_without_creating_task(self):
+        request = dict(agent="codex", ref="lead", mode="patch", prompt="修复重连回归",
+                       requestId="a"*32, rootKey=self.first["root_key"], calls=1)
+        error = json.load(self.request("/api/prompt", request, status=400))
+        self.assertEqual(error["minimumCalls"], 3)
+        self.assertFalse(self.cli("list")["tasks"])
 
     def test_auto_prompt_registers_without_launch_or_preflight(self):
         # 这个目录没有 Git 基线，登记和等待监督均不应尝试调用客户端。
@@ -298,6 +307,43 @@ else:
 
     def test_new_project_opens_and_runs_first_isolated_task(self):
         self.check_prompt_runs([("codex","auto","新建 sample 文件，内容为 fixed","patch")],new=True)
+
+    @unittest.skipUnless(os.name == "posix", "进程隔离依赖 POSIX")
+    def test_purge_requires_confirmed_snapshot_and_clears_delivery_and_receipt(self):
+        project, value, _ = self.prompt_project(plain=True)
+        key = value["root_key"]
+        prompt = dict(agent="codex", ref="lead", mode="auto", rootKey=key, requestId="c"*32,
+                      prompt="如何继续优化当前使用的客户端？")
+        reply = json.load(self.request("/api/prompt", prompt))
+        ident = reply["id"]
+        task = self.await_accept(ident)
+        event = task["events"][task["delivery"]-1]
+        delivery = Path(event["note"].splitlines()[1])
+        self.assertTrue(delivery.is_file())
+        control = dict(rootKey=key, id=ident, rev=task["rev"], action="delete")
+        self.request("/api/control", control)
+        item, = json.load(self.request("/api/trash"))
+        selection = dict(id=ident, rev=item["rev"])
+        data = dict(rootKey=key, items=[selection])
+        self.request("/api/purge", status=404)
+        self.request("/api/purge", data, status=401, Authorization="")
+        self.request("/api/purge", data, status=403, Origin="https://example.invalid")
+        for change in (dict(rootKey="wrong"), dict(items=[]), dict(items=[item]), dict(all=True),
+                       dict(items=[selection, selection]), dict(items=[selection]*2000)):
+            self.request("/api/purge", dict(data, **change), status=400)
+        self.request("/api/purge", dict(data, items=[dict(id=ident, rev=task["rev"])]), status=409)
+        self.assertTrue(delivery.is_file())
+        self.assertEqual(json.load(self.request("/api/purge", data)), dict(removed=[ident]))
+        self.assertFalse(delivery.exists())
+        self.assertEqual((project/"app.py").read_text(), "old\n")
+        self.assertFalse(json.load(self.request("/api/trash")))
+        self.assertFalse(json.load(self.request("/api/state"))["tasks"])
+        self.request("/api/purge", data, status=400)
+        self.request("/api/control", dict(control, rev=item["rev"], action="restore"), status=400)
+        self.request("/api/tasks/"+str(ident), status=400)
+        self.request("/api/prompt", prompt, status=410)
+        fresh = json.load(self.request("/api/prompt", dict(prompt, agent="", requestId="f"*32)))
+        self.assertGreater(fresh["id"], ident)
 
     def test_plain_prompt_analyzes_without_git(self):
         self.check_prompt_runs([("codex","auto","如何继续优化当前使用的客户端？","read"),
@@ -866,7 +912,7 @@ else:
     def test_prompt_does_not_silently_reuse_old_console(self):
         statefile, = (self.root/"state").glob("*.service.json")
         state = json.loads(statefile.read_bytes())
-        self.assertEqual(state.pop("prompt"),"live-chat")
+        self.assertEqual(state.pop("prompt"),"local-history-trash")
         for legacy in ({}, {"prompt": True}, {"prompt": "auto"}, {"prompt": "plain-read"}, {"prompt": "direct-run"}, {"prompt":"codex-auth"}):
             state.update(legacy)
             statefile.write_text(json.dumps(state))
@@ -903,7 +949,7 @@ else:
         self.request("/api/doctor", status=403, Origin="https://example.invalid")
         self.request("/api/doctor", {}, status=404)
         state = json.load(self.request("/api/state"))
-        self.assertEqual(state["entry"], str(Path(__file__).resolve().with_name("cli.py")))
+        self.assertEqual(state["entry"], str(self.entry))
         self.assertEqual(state["storeDir"], str((self.root / "state").resolve()))
         self.assertNotIn("diagnostics", state)
         result = json.load(self.request("/api/doctor"))

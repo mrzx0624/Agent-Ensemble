@@ -4,40 +4,45 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import sqlite3
 import time
 
+from progress import task_removed
 from workflow import display_events, has_table
+
+
+CODEX_TOOLS = {"command_execution":"运行命令","file_change":"修改文件",
+               "mcp_tool_call":"调用工具","web_search":"检索资料"}
 
 
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def _registered(home, index, ref):
-    """只核对本轮 UUID 与文件的对应关系，不读其他会话或自行登记历史。"""
-    if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",ref):
-        return False
-    try:
-        file = next((home/"sessions").glob("*/*/*/*-"+ref+".jsonl"),None)
-        if not file or file.resolve() != file or not file.is_file():
-            return False
-        for path in index.glob("state_*.sqlite"):
-            if not re.fullmatch(r"state_\d+\.sqlite",path.name) or path.is_symlink() or not path.is_file():
-                continue
-            try:
-                with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=.05)) as db:
-                    db.execute("PRAGMA trusted_schema=OFF")
-                    if db.execute("SELECT 1 FROM threads WHERE id=? AND rollout_path=?",(ref,str(file))).fetchone():
-                        return True
-            except sqlite3.Error:
-                continue
-    except (OSError, RuntimeError):
-        pass
-    return False
+def incomplete(event):
+    return event.get("partial") or event.get("truncated")
+
+
+_FIELD = re.compile(r"[a-z0-9_-]*(?:api[ _-]?key|token|password|secret)",re.I)
+_SENSITIVE = re.compile(
+    # 只保留明确标注的用量。裸 token、等号赋值和同句其他凭据仍需遮盖。
+    r"(?P<usage>(?:消耗了?|耗费|已用|用量|预算|剩余|累计|\b(?:used|remaining|consumed)\b)"
+    r"\s*token\s*[:：]\s*[0-9]{1,10})(?=$|[\s，。；！？,;!?])|"
+    r"(?<![a-z0-9_])(?:sk-[\w-]+|(?:bearer\s+|(?<!-)"+_FIELD.pattern+r"""["']?\s*[:=：]\s*)"""
+    # 逐字输出时，带空格的值可能尚未闭合，JSON 草稿还可能有转义引号。
+    r"""(?:\\["'][^\n]*|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|“[^”]*”?|‘[^’]*’?|\S+))""",re.I)
+
+
+def _mask(value):
+    if isinstance(value,str):
+        return _SENSITIVE.sub(lambda match: match["usage"] or "[已遮盖]",value)
+    if isinstance(value,list):
+        return [_mask(item) for item in value]
+    if isinstance(value,dict):
+        return {_mask(k):"[已遮盖]" if _FIELD.fullmatch(k.strip()) else _mask(v) for k,v in value.items()}
+    return value
 
 
 def _visible(text, limit=8192):
@@ -45,9 +50,16 @@ def _visible(text, limit=8192):
     if not isinstance(text, str):
         return ""
     text = text.replace("\0","").encode("utf-8","replace").decode().strip()
-    text = re.sub(r"(?i)(?<![a-z0-9_])(?:sk-[\w-]+|bearer\s+\S+|"
-                  r"(?<!-)[a-z0-9_-]*(?:api[_-]?key|token|password|secret)\s*[\x22']?\s*[:=]\s*\S+)",
-                  "[已遮盖]", text)
+    if re.search(r"sk-|bearer|api[ _-]?key|token|password|secret|\\u",text,re.I):
+        # 完整的协作消息逐字段处理，避免正则吞掉结尾引号或其他字段。
+        try:
+            value = json.loads(text) if text.startswith(("{","[")) else text
+            masked = _mask(value)
+            if masked != value:
+                text = masked if isinstance(masked,str) else json.dumps(masked,ensure_ascii=False,separators=(",",":"))
+                text = text.encode("utf-8","replace").decode()
+        except (ValueError,RecursionError):
+            text = _mask(text)
     return text if len(text) <= limit else text[:limit]+"…（已截断）"
 
 
@@ -58,6 +70,11 @@ def history(db, task):
     result = []
     for data, pid in rows:
         item = json.loads(data)
+        # 旧记录可能指向仅在临时沙箱存在的权限配置。回看只用本地公开记录。
+        item["native"] = False
+        item["goal"] = _visible(item.get("goal"),1500)
+        for event in item["events"]:
+            event["text"] = _visible(event.get("text"))
         if item["status"] in ("starting","running") and pid != os.getpid():
             try:
                 os.kill(pid,0)
@@ -110,20 +127,19 @@ def delivery(db_path, task):
                 continue
             with path.open("rb") as stream:
                 content = stream.read(5*1024*1024+1)
-            if "sha256:"+hashlib.sha256(content).hexdigest() == digest:
+            if len(content)<=5*1024*1024 and "sha256:"+hashlib.sha256(content).hexdigest() == digest:
                 text = content.decode("utf-8","replace")
-                return dict(kind=kind,text=_visible(text,64000),truncated=len(text)>64000)
+                return dict(kind=kind,path=str(path.absolute()),text=_visible(text,64000),truncated=len(text)>64000)
         except OSError:
             continue
 
 
 class Conversation:
     def __init__(self, path, task, role, agent, goal, step, prior, inference, *, defer=False):
-        self.path, self.task, self.home, self.index = path, task, None, None
-        self.next_check = 0
+        self.path, self.task = path, task
         self.last_write, self.dirty = 0, True
         self.drafts = {}
-        self.last_reply = (None,None)
+        self.last_key = self.last_reply = None
         self.data = dict(id=secrets.token_hex(12), role=role, agent=agent, goal=_visible(goal,1500),
                          step=step or None, prior=prior, ref="", native=False, started=_now(), events=[],
                          status="starting", model=inference.get("model",""), effort=inference.get("effort",""))
@@ -131,15 +147,6 @@ class Conversation:
             self.flush(force=True)
 
     def flush(self, *, force=False):
-        if self.home and not self.data["native"] and self.data["ref"] and (force or time.monotonic() >= self.next_check):
-            self.next_check = time.monotonic()+1
-            # 原生索引可能稍晚于最后一条事件提交。只在退出时短暂复查。
-            for delay in ((0,.08,.2) if force else (0,)):
-                if delay:
-                    time.sleep(delay)
-                if _registered(self.home, self.index, self.data["ref"]):
-                    self.data["native"] = self.dirty = True
-                    break
         if not self.task or not self.dirty or not force and time.monotonic()-self.last_write < .25:
             return
         self.last_write = time.monotonic()
@@ -147,6 +154,9 @@ class Conversation:
         try:
             with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=rw",uri=True,
                                          timeout=1 if force else .06)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                if task_removed(db, self.task):
+                    return
                 db.execute("""CREATE TABLE IF NOT EXISTS role_sessions(
                     task INTEGER, id TEXT, data TEXT, pid INTEGER, PRIMARY KEY(task,id))""")
                 db.execute("""INSERT INTO role_sessions VALUES(?,?,?,?) ON CONFLICT(task,id)
@@ -161,6 +171,8 @@ class Conversation:
         while len(events)>48 or sum(len(e["text"]) for e in events)>24000:
             old = events.pop(0)
             self.data["truncated"] = True
+            if old is self.last_reply:
+                self.last_key = self.last_reply = None
             if old.get("partial"):
                 self.drafts = {k:v for k,v in self.drafts.items() if v[0] is not old}
 
@@ -181,10 +193,16 @@ class Conversation:
         if (not self.data["ref"] or not isinstance(key,str) or len(key)>160 or item.get("truncated")
                 or item.get("role") not in (None,"assistant") or item.get("phase") not in (None,"commentary","final_answer")):
             return
-        if key and not complete and self.last_reply[0]==key:
+        if key and not complete and self.last_key==key:
             return
-        row, previous = self.drafts.get(key,(None,""))
+        # DSH 的 final 可能使用新的事件 ID，也可能没有 ID。仅接续唯一且相符的草稿。
+        terminal = self.data["agent"]=="dsh" and item.get("type")=="final"
         text = item.get("text")
+        if terminal and key not in self.drafts and len(self.drafts)==1 and isinstance(text,str):
+            previous_key, (_, draft) = next(iter(self.drafts.items()))
+            if text.startswith(draft):
+                key = previous_key
+        row, previous = self.drafts.get(key,(None,""))
         if not complete and text is None and isinstance(item.get("delta"),str):
             if len(previous)>8192:
                 return
@@ -192,9 +210,10 @@ class Conversation:
         visible = _visible(text)
         if not visible:
             return
+        if not row and complete and self.last_reply and visible==self.last_reply["text"] and (
+                terminal or self.last_key==key or item.get("phase")=="final_answer"):
+            row = self.last_reply
         if not row:
-            if complete and self.last_reply==(key,visible):
-                return
             row = dict(at=_now(),kind="message")
             self.data["events"].append(row)
         row["text"] = visible
@@ -205,17 +224,22 @@ class Conversation:
         if complete:
             self.drafts.pop(key,None)
             row.pop("partial",None)
-            self.last_reply = (key,visible)
+            self.last_key, self.last_reply = key,row
         else:
             row["partial"] = True
             self.drafts[key] = (row,text[:8193])
         self._trim()
         self.dirty = True
 
-    def _interrupt_drafts(self):
+    def _interrupt_drafts(self, *, unconfirmed):
         for row, _ in self.drafts.values():
             row["interrupted"] = True
         self.drafts.clear()
+        if unconfirmed:
+            # item.completed 仅代表一条消息结束，断流时不能据此确认整轮答复。
+            if self.last_reply and not self.last_reply.get("commentary"):
+                self.last_reply["interrupted"] = True
+            self.last_key = self.last_reply = None
 
     def identify(self, ref):
         if not self.data["ref"] and isinstance(ref,str) and re.fullmatch(r"[\w.:-]{1,160}",ref):
@@ -241,10 +265,9 @@ class Conversation:
                     return
                 typ = item.get("type")
                 if typ=="agent_message":
-                    self._message(item,k=="item.completed")
-                elif k!="item.updated" and typ in ("command_execution","file_change","mcp_tool_call","web_search"):
-                    label = {"command_execution":"运行命令","file_change":"修改文件",
-                             "mcp_tool_call":"调用工具","web_search":"检索资料"}[typ]
+                    self._message(item,k=="item.completed" and not incomplete(event) and not incomplete(item))
+                elif k!="item.updated" and typ in CODEX_TOOLS:
+                    label = CODEX_TOOLS[typ]
                     state = "进行中" if k=="item.started" else "结束"
                     if type(item.get("exit_code")) is int:
                         state = f"退出码 {item['exit_code']}"
@@ -254,15 +277,15 @@ class Conversation:
             elif k in ("error","turn.failed"):
                 if reconnect(event):
                     self.data["reconnecting"] = True
-                    self._interrupt_drafts()
-                    self.last_reply = (None,None)
+                    self._interrupt_drafts(unconfirmed=True)
                 self.add("error",diagnostic(event))
         elif self.data["agent"]=="dsh":
             if k=="session":
                 self.identify(event.get("sessionId"))
             elif k=="text":
                 self._message(event,"text" in event and not event.get("partial"))
-            elif k=="final" and isinstance(event.get("reason"),dict) and event["reason"].get("kind")=="completed":
+            elif (k=="final" and not incomplete(event) and event.get("phase") in (None,"final_answer")
+                    and isinstance(event.get("reason"),dict) and event["reason"].get("kind")=="completed"):
                 self._message(event,True)
             elif k in ("tool_call","tool_result"):
                 self.add("tool","调用工具" if k=="tool_call" else "工具已返回")
@@ -270,10 +293,10 @@ class Conversation:
 
     def finish(self, result, cancelled, reason):
         self.data.pop("reconnecting",None)
-        self._interrupt_drafts()
+        self._interrupt_drafts(unconfirmed=not result)
         if result:
             self.identify(result.get("ref"))
-            if _visible(result.get("text")) != self.last_reply[1]:
+            if not self.last_reply or _visible(result.get("text")) != self.last_reply["text"]:
                 self.add("message",result.get("text"))
             self.data.update({k:result[k] for k in ("actual_model","actual_effort","tokens") if k in result})
         if cancelled:

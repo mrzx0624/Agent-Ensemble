@@ -1384,8 +1384,8 @@ function promptFor(i){
  <p class="small" style="margin-top:14px">只复制到剪贴板。实际运行后可在「会话交接」登记原会话。</p>`);
 }
 const uuid=/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
-function originalLink(agent,ref){
- if(agent==='Codex'&&uuid.test(ref))return 'codex://threads/'+ref;
+function originalLink(ref){
+ // 标识不能证明会话可在客户端续聊。只为显式登记的网页地址生成链接。
  if(!/^https?:\/\//i.test(ref))return '';
  try{
   const u=new URL(ref);
@@ -1405,7 +1405,8 @@ function validated(rows){
   let ref=field('ref',600);
   if(agent==='Codex')ref=ref.replace(/^codex:\/\/threads\/([a-f0-9-]+)\/?$/i,'$1');
   if(!Number.isInteger(parent)||parent<0||parent>i)throw Error('第 '+(i+1)+' 条只能指向更早的交接');
-  if(!originalLink(agent,ref)&&(agent==='Codex'||!/^[-A-Za-z0-9_.@+~]{1,180}$/.test(ref)))throw Error('第 '+(i+1)+' 条请填写有效的会话 ID 或 HTTPS 链接');
+  const validId=agent==='Codex'?uuid.test(ref):/^[-A-Za-z0-9_.@+~]{1,180}$/.test(ref);
+  if(!validId&&!originalLink(ref))throw Error('第 '+(i+1)+' 条请填写有效的会话 ID 或 HTTPS 链接');
   const entry={role,agent,ref,title,note,parent};
   if(x.inference&&typeof x.inference==='object'){
    const v=x.inference,info={};
@@ -1449,7 +1450,7 @@ function drawEntry(x,i,rows){
  const no=i+1,title=esc(x.title),parent=rows[x.parent-1];
  const jump=(n,caption)=>`<button class="via" data-jump="${n}">${caption} #${pad(n)} ${esc(displayRole(rows[n-1].role))}</button>`;
  const links=rows.flatMap((e,k)=>sourcesOf(e).includes(no)?[jump(k+1,'后续')]:[]);
- const url=originalLink(x.agent,x.ref);
+ const url=originalLink(x.ref);
  return `<article class="entry" id="event${no}" tabindex="-1">
  <div class="meta"><span class="ordinal">#${pad(no)}</span>${roleIdentity(x.role)}<span class="level">${esc(x.agent)}</span>
  ${parent?sourcesOf(x).map(n=>jump(n,'承接')).join(''):'<span class="muted">起点</span>'}</div>

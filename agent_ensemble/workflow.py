@@ -1,8 +1,11 @@
 """在事务内检查任务版本、会话分工和验收条件。"""
+import hashlib
 import json
+import os
 import re
 import sqlite3
-from contextlib import closing
+import stat
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from progress import resume_info
 
@@ -52,6 +55,17 @@ _FORECAST = re.compile(r"^(?:请|帮我|先|麻烦|\s)*(?:预测|预估|估算|p
                        r"[\u4e00-\u9fff]{0,9}明[天日][\u4e00-\u9fff]{0,9}天气(?:预报)?(?:如何|怎么样|怎样)?(?:[？?。，,]|$))", re.I)
 
 
+def intent_text(text):
+    """只用于判断意图。按键名称、控件标签和明确引用的错误信息保留在实际问题中。"""
+    text = re.sub(r"""(?:点击|点按|选择|打开|按下|点的是|按的是|按了)\s*[‘“「"']?\s*"""
+                  r"""(?:删除|修改|部署|写入|delete|edit|deploy|write)\s*[’”」"']?\s*(?:按钮|菜单|选项|键)""",
+                  "界面控件", text, flags=re.I)
+    text = re.sub(r"[‘“「](?:删除|修改|部署|写入)[’”」](?:按钮|菜单|选项)", "界面控件", text)
+    return re.sub(r"""(?:报错|提示|错误信息|错误消息|日志显示|error message)\s*[:：]?\s*[‘“「"']?"""
+                  r"""(?:write failed|delete failed|写入失败|删除失败)(?=$|\.(?:\s|$)|[,;:!?，。；：！？’”」"'])""",
+                  "错误提示", text, flags=re.I)
+
+
 def prompt_plan(text, agent, high=False, *, read_only=False):
     """本机确定本轮的权限上限和预期产物。具体步骤与证据由执行会话结合项目细化。"""
     text = " ".join(text.lower().split())
@@ -69,7 +83,7 @@ def prompt_plan(text, agent, high=False, *, read_only=False):
                         r"(?:修改|更改|改|动|写|编辑|实施|实现|生成补丁)|"
                         r"\b(?:don['’]t|do not|never) (?:\w+ )?(?:edit|change|modify|write|implement)|"
                         r"\b(?:no (?:code )?(?:changes|edits|modifications)|analysis only|without (?:changing|editing|modifying))\b", text)
-    goal = re.split(r"(?:验收(?:标准|条件|要求)?|预期结果|acceptance criteria)\s*[：:]", text, 1)[0]
+    goal = re.split(r"(?:验收(?:标准|条件|要求)?|预期结果|acceptance criteria)\s*[：:]", intent_text(text), 1)[0]
     # 区分「如何修复」「给出修复方案」与「定位后修复」「更新 README」。
     change = re.search(
         r"(?:^|[，,。；;！？!?、：:\s]|并且?|再|后|同时|顺便|直接|请|帮我|需要|希望|麻烦|一起|想办法|给[^，。；]{1,24}(?=添加|增加|新增))"
@@ -550,6 +564,80 @@ def visible_tasks(db, after=0, *, newest=False):
     return db.execute(query+(" ORDER BY id DESC" if newest else " ORDER BY id LIMIT 20"), (after,))
 
 
+@contextmanager
+def _run_directory(path, ident):
+    """逐层打开任务目录。拒绝跟随链接或与独立运行进程争用锁。"""
+    import fcntl
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        try:
+            parent = os.open(path.with_suffix(".runs"), flags)
+            stack.callback(os.close, parent)
+            folder = os.open(str(ident), flags, dir_fd=parent)
+            stack.callback(os.close, folder)
+        except FileNotFoundError:
+            yield None
+            return
+        locked = None
+        try:
+            lock = os.open(".lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        except FileNotFoundError:
+            pass
+        else:
+            stack.callback(os.close, lock)
+            locked = os.fstat(lock)
+            require(stat.S_ISREG(locked.st_mode) and locked.st_nlink == 1, "任务运行锁无效")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("该任务仍有运行中的会话，请稍后重试") from None
+        yield parent, folder, locked
+
+
+def _unlink_delivery(folder, name, digest):
+    """只删除仍匹配提交摘要的单链接常规文件。读取上限与交付预览相同。"""
+    if not digest:
+        return False
+    with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 5*1024*1024:
+            return False
+        if hashlib.sha256(stream.read(info.st_size + 1)).hexdigest() != digest:
+            return False
+        current = os.stat(name, dir_fd=folder, follow_symlinks=False)
+        if not os.path.samestat(info, current) or info.st_ctime_ns != current.st_ctime_ns:
+            return False
+        os.unlink(name, dir_fd=folder)
+        return True
+
+
+def _clean_delivery(path, ident, original, deliveries):
+    """只清理本任务在本地生成的交付文件，不解析记录里的路径或递归删除目录。"""
+    with _run_directory(path, ident) as pair:
+        if pair is None:
+            return
+        parent, folder, locked = pair
+        require(os.path.samestat(original, os.fstat(folder)), "任务目录已变化")
+        incomplete = False
+        for name in os.listdir(folder):
+            match = re.fullmatch(r"(run-[0-9a-f]{16}-[0-9a-f]{16})\.(?:md|patch)", name)
+            if not match:
+                continue
+            try:
+                if not _unlink_delivery(folder, name, deliveries.get(match[1])):
+                    incomplete = True
+            except OSError:
+                incomplete = True
+        if locked and not locked.st_size:
+            current = os.stat(".lock", dir_fd=folder, follow_symlinks=False)
+            if not current.st_size and current.st_nlink == 1 and os.path.samestat(locked, current):
+                os.unlink(".lock", dir_fd=folder)
+        require(not incomplete, "部分交付文件已变化或无法清理")
+        # 老任务目录可能包含独立的 Codex 本地历史或用户文件，始终保留。
+        if not os.listdir(folder) and os.path.samestat(original, os.stat(str(ident), dir_fd=parent, follow_symlinks=False)):
+            os.rmdir(str(ident), dir_fd=parent)
+
+
 class Board:
     def __init__(self, path):
         self.path = path
@@ -601,6 +689,68 @@ class Board:
                 return []
             rows = db.execute("SELECT task,rev,title,at FROM task_trash ORDER BY at DESC,task DESC")
             return [dict(id=i, rev=rev, title=title, at=at) for i,rev,title,at in rows]
+
+    def purge(self, items, *, running=()):
+        """校验整批确认快照后一次性删除。任务库成功提交后再清理独立交付文件。"""
+        require(isinstance(items, list) and 0 < len(items) <= 10000, "请确认要永久删除的任务，每次最多一万项")
+        requested = {}
+        for item in items:
+            require(isinstance(item, dict) and set(item) == {"id", "rev"} and
+                    all(type(n) is int and 0 < n < 2**63 for n in item.values()), "请核对任务编号和版本")
+            ident = item["id"]
+            require(ident not in requested, "任务编号重复")
+            require(ident not in running, "请等待任务停止")
+            requested[ident] = item["rev"]
+        require(self.path.is_file() and not self.path.is_symlink() and not self.path.parent.is_symlink()
+                and self.path.stat().st_nlink == 1, "请检查任务库路径")
+        folders = {}
+        result = dict(removed=list(requested))
+        with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db, db:
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("BEGIN IMMEDIATE")
+            require(has_table(db, "task_trash") and has_table(db, "tasks"), "回收站中没有该任务")
+            parents = {row[0] for row in db.execute("SELECT DISTINCT parent FROM tasks WHERE parent IS NOT NULL")}
+            for ident, rev in requested.items():
+                t = read(db, ident, trashed=True)
+                row = db.execute("SELECT rev FROM task_trash WHERE task=?", (ident,)).fetchone()
+                require(row == (rev,) and len(t["events"]) == rev and t["events"][-1].get("control") == "delete",
+                        "任务版本已变，请重新打开回收站")
+                require(t["id"] == ident and not t["parent"] and ident not in parents and
+                        not _listed(db, "task_archive", ident), "只能永久删除回收站中的独立任务")
+                require(not t["owner"] and not t["scope"] and t["state"] not in ("active", "stopping"),
+                        "请等待执行会话停止")
+                if os.name != "posix":
+                    require(not (self.path.with_suffix(".runs") / str(ident)).exists(),
+                            "当前平台无法安全清理任务运行目录")
+                    continue
+                try:
+                    with _run_directory(self.path, ident) as pair:
+                        if pair:
+                            deliveries = {e["ref"]+"-"+e["artifact"][7:23]: e["artifact"][7:]
+                                          for e in t["events"] if e["action"] == "submit" and e["agent"] == "Local"
+                                          and re.fullmatch("sha256:[0-9a-f]{64}", e.get("artifact", ""))}
+                            folders[ident] = os.fstat(pair[1]), deliveries
+                except OSError:
+                    raise ValueError("无法安全打开任务运行目录，请检查权限或符号链接") from None
+            # 旧库的 INTEGER PRIMARY KEY 会重用刚删除的最大编号。只记编号上界，不留任务内容。
+            db.execute("CREATE TABLE IF NOT EXISTS task_sequence(slot INTEGER PRIMARY KEY, last_id INTEGER NOT NULL)")
+            db.execute("""INSERT INTO task_sequence VALUES(1,?) ON CONFLICT(slot)
+                          DO UPDATE SET last_id=max(last_id,excluded.last_id)""", (max(requested),))
+            db.execute("CREATE TEMP TABLE selected(task INTEGER PRIMARY KEY)")
+            db.executemany("INSERT INTO selected VALUES(?)", ((i,) for i in requested))
+            for table in ("run_progress", "role_sessions", "practice_samples", "task_trash"):
+                if has_table(db, table):
+                    db.execute(f"DELETE FROM {table} WHERE task IN (SELECT task FROM selected)")
+            if has_table(db, "practice_methods"):
+                from practice import forget_tasks
+                forget_tasks(db, requested)
+            db.execute("DELETE FROM tasks WHERE id IN (SELECT task FROM selected)")
+        for ident, (original, deliveries) in folders.items():
+            try:
+                _clean_delivery(self.path, ident, original, deliveries)
+            except (OSError, ValueError):
+                result["cleanupIncomplete"] = True
+        return result
 
     def archive(self, task_id=None, *, restore=False):
         require(type(restore) is bool, "恢复标记无效")
@@ -688,7 +838,14 @@ class Board:
                     a["title"], a["check"] = prompt_fields(a["prompt"], level)
                 else:
                     level, reason = infer_route(a["title"], a["check"], high, len(ids))
-                task_id = db.execute("INSERT INTO tasks DEFAULT VALUES").lastrowid
+                if has_table(db, "task_sequence"):
+                    previous = db.execute("""SELECT max(last_id,coalesce((SELECT max(id) FROM tasks),0))
+                                             FROM task_sequence WHERE slot=1""").fetchone()[0]
+                    require(previous < 2**63 - 1, "任务编号已用尽")
+                    task_id = previous + 1
+                    db.execute("INSERT INTO tasks(id) VALUES(?)", (task_id,))
+                else:
+                    task_id = db.execute("INSERT INTO tasks DEFAULT VALUES").lastrowid
                 t = dict(id=task_id, parent=a.get("parent"), root=parent["root"] if "parent" in a else task_id,
                          upstream=len(parent["events"]) if "parent" in a else 0, depends_on=ids,
                          lead=lead, title=a["title"], check=a["check"],

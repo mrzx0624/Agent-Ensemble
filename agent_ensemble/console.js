@@ -57,7 +57,7 @@ function authHint(){
     return `已指定「${authNames[authChoice]}」，当前不可用，不会自动切换。请重新检测或手动切换。`;
   const active=authChoice==='auto'?authState.selected:authChoice;
   if(!active)return authState.message||'未检测到 Codex 登录或已有 API Key，请登录 Codex 后重新检测。';
-  return active==='key'?'使用 API Key 可能单独计费。':'调用模型可能产生费用。任务和工具记录会保留在 Codex 本机历史中。';
+  return active==='key'?'使用 API Key 可能单独计费。':'调用模型可能产生费用。可在本项目回看对话。';
 }
 function authControls(){
   return `<span class="codexAuth"${tabAgent==='codex'?'':' hidden'}>
@@ -171,17 +171,16 @@ async function api(name,data){
   const opts={headers:headers(),cache:'no-store',credentials:'omit'};
   if(data){opts.method='POST';opts.body=JSON.stringify(data);opts.headers['Content-Type']='application/json'}
   // 仅限制本机回执和状态读取的等待时间，不终止后台任务。重试仍沿用原请求编号。
-  const timed=['prompt','run','state'].includes(name)||name.startsWith('tasks/')||name==='step'&&data?.action==='release';
-  const controller=timed?new AbortController():null;
-  if(controller)opts.signal=controller.signal;
-  const timer=controller&&setTimeout(()=>controller.abort(),15000);
+  const controller=new AbortController();
+  opts.signal=controller.signal;
+  const timer=setTimeout(()=>controller.abort(),15000);
   try{
     const resp=await fetch('/api/'+name,opts);
     const body=await resp.json();
-    if(!resp.ok)throw Object.assign(new Error(body.error||'无法读取任务'),{status:resp.status});
+    if(!resp.ok)throw Object.assign(new Error(body.error||'无法读取任务'),{status:resp.status,minimumCalls:body.minimumCalls});
     return body;
   }catch(err){
-    if(controller?.signal.aborted)throw Error(data?'等待后台回执超时，请刷新状态后再试。':'读取任务超时，请刷新状态。');
+    if(controller.signal.aborted)throw Error(data?'等待后台回执超时，请刷新状态后再试。':'读取任务超时，请刷新状态。');
     throw err;
   }finally{if(timer)clearTimeout(timer)}
 }
@@ -241,10 +240,23 @@ function deliveryPreview(t){
   if(missingDelivery(t))return '<p class="interrupted body" role="alert">交付文件无法读取或内容已变化。请核对交付记录中的文件，恢复原文件后刷新。</p>';
   const result=t.deliveryResult;
   if(!['report','patch'].includes(result?.kind)||!result.text)return '';
-  const patch=result.kind==='patch',copyLabel=result.truncated||patch?'复制预览':'复制正文';
+  const patch=result.kind==='patch';
+  const path=result.path?button('copyArtifactPath','复制原文件路径','link','folder'):'';
   return `<details class="resultPreview" data-task-id="${esc(t.id)}"${patch?'':' open'}><summary>${patch?'补丁预览':'交付报告'}${result.truncated?' · 仅显示部分内容':''}</summary>
-    <div class="between"><small>${patch?'候选补丁不会自动合入':'本次提交的报告'}</small>${button('copyResult',copyLabel,'link','copy')}</div>
+    <div class="between group"><small>${patch?'预览仅供阅读。应用补丁请使用原文件。':'预览可能遮盖敏感信息。'}</small>
+      <div class="group">${path}${button('copyResult','复制预览','link','copy')}</div></div>
     <div class="body${patch?' diff':''}" tabindex="0">${esc(result.text)}</div></details>`;
+}
+async function copyArtifactPath(t){
+  if(!t?.deliveryResult?.path||!t.artifact)return;
+  const key=rootKey,origin=instance;
+  // 只接受服务按交付事件及摘要重新核对过的文件，不解析角色回复中的路径。
+  const fresh=await api('tasks/'+t.id);
+  if(origin!==instance||key!==rootKey||current?.id!==t.id||current.rev!==t.rev)return;
+  if(fresh.id!==t.id||fresh.rev!==t.rev||fresh.artifact!==t.artifact||fresh.deliveryResult?.path!==t.deliveryResult.path){
+    toast('交付已变化或文件无法校验，请核对最新结果。');return sync();
+  }
+  await copy(fresh.deliveryResult.path);
 }
 function interruptionReason(t){
   const last=t.events?.[t.interruption_seq-1]||t.events?.at(-1),note=last?.note||'';
@@ -364,11 +376,21 @@ function chatHeading(c,name,asking=false){
     <span class="chatState"><span class="state ${tone}"><i class="dot"></i>${label}</span>${chatTime(c.updated||c.started)}</span>`;
 }
 function chatLinks(c){
-  const valid=c.agent==='codex'&&c.native===true&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(c.ref);
   const ref=c.ref?button('copySession','复制会话 ID','link','copy',`data-id="${esc(c.id)}" title="${esc(c.ref)}"`):'';
-  const open=valid&&!inProgress(c)?`<a href="codex://threads/${esc(c.ref)}" rel="noreferrer">在 Codex 回看 ↗</a>`:
-    c.agent==='codex'&&c.ref&&!c.native?'隔离会话 · 仅在万籁有声查看':'';
+  const open=!inProgress(c)?button('readChat','回看对话','link','',`data-id="${esc(c.id)}"`):
+    c.agent==='codex'?'隔离会话 · 仅在万籁有声查看':'';
   return `${open}${ref}`;
+}
+function readChat(t,id){
+  const c=t?.conversations?.find(item=>item.id===id);
+  if(!c||inProgress(c))return;
+  const events=c.events.map(e=>chatEvent(e,c)).join('');
+  popup('回看对话',`<div class="between"><small>本机记录 · 只读${c.truncated?' · 仅保留部分内容':''}</small>
+    ${button('copyChat','复制对话','link','copy')}</div>
+    <div id="chatTranscript" data-task-id="${esc(t.id)}">${userRequest(t)}
+    <h3>${esc(c.role_label||c.role)}${c.step?' · 步骤 '+esc(c.step):''}</h3>
+    ${c.goal?'<p class="body">'+esc(maskChat(c.goal))+'</p>':''}
+    ${events||'<p>这次会话没有可回看的公开回复。</p>'}</div>`);
 }
 // 只把协作协议中的已知字段译成对话。普通回复和结构不完整的消息保持原文。
 function publicReply(text,role){
@@ -393,6 +415,12 @@ function publicReply(text,role){
   }catch{}
   return text;
 }
+function maskChat(text){
+  // 旧记录可能未遮盖全角冒号和包含空格的值。在解包角色消息后再检查一次。
+  const usage=/(?:消耗了?|耗费|已用|用量|预算|剩余|累计|\b(?:used|remaining|consumed)\b)\s*token\s*[:：]\s*[0-9]{1,10}(?=$|[\s，。；！？,;!?])/;
+  const secret=/sk-[\w-]{8,}|(?:bearer\s+|\b[\w-]*(?:api[ _-]?key|token|password|secret)\s*["']?\s*[:=：]\s*)(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|“[^”]*”?|‘[^’]*’?|\S+)/;
+  return text.replace(new RegExp('('+usage.source+')|'+secret.source,'gi'),(_,count)=>count||'[已遮盖]');
+}
 function chatEvent(e,c,question){
   if(!chatKinds[e.kind]||!e.text)return '';
   const followup=e.kind==='handoff'&&/^(?:用户补充|接续用户方向) · /.test(e.text);
@@ -405,15 +433,15 @@ function chatEvent(e,c,question){
   }
   const who=kind==='message'&&c?.role_label?c.role_label.split(' · ')[0]:chatKinds[kind];
   const state=kind!=='message'?'':e.interrupted?' · 未完成':e.partial?' · 正在回复':e.commentary?' · 进展':'';
-  return `<div class="chatEvent ${kind}">${chatTime(e.at)}<span>${esc(who+state)}</span><p class="body">${esc(text)}</p></div>`;
+  return `<div class="chatEvent ${kind}">${chatTime(e.at)}<span>${esc(who+state)}</span><p class="body">${esc(maskChat(text))}</p></div>`;
 }
 function userRequest(t){
-  const text=(t.prompt||t.title||'').replace(/(?:sk-[\w-]{8,}|bearer\s+\S+|[\w-]*(?:api[_-]?key|token|password|secret)\s*["']?\s*[:=：]\s*\S+)/gi,'[已遮盖]');
+  const text=t.prompt||t.title||'';
   return chatEvent({kind:'user',text,at:t.events[0]?.at});
 }
 // 草稿只保留在当前窗口，按调用分开。会话切换和任务刷新不能误投给另一位角色。
 const chatSelection=new Map(),directions=new Map(),answers=new Map(),sending=new Set();
-function clearChatState(){chatSelection.clear();directions.clear();answers.clear();sending.clear()}
+function clearChatState(){chatSelection.clear();directions.clear();answers.clear();sending.clear();trashView=null}
 function effortChoices(levels,value){
   return levels.map(level=>`<option value="${esc(level)}"${value===level?' selected':''}>推理 · ${esc(effortNames[level]||level)}</option>`).join('');
 }
@@ -553,7 +581,7 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
     }
     if(JSON.stringify(old)===JSON.stringify(c))return;
     card.querySelector('summary').innerHTML=chatHeading(c,name,asking);
-    if(c.ref!==old.ref||c.native!==old.native||inProgress(c)!==inProgress(old))card.querySelector('.chatLinks').innerHTML=chatLinks(c);
+    if(c.ref!==old.ref||inProgress(c)!==inProgress(old))card.querySelector('.chatLinks').innerHTML=chatLinks(c);
     const log=card.querySelector('.chatLog');
     if(old.events.every((e,j)=>e.at===c.events[j]?.at&&e.kind===c.events[j]?.kind&&e.text===c.events[j]?.text&&
        e.partial===c.events[j]?.partial&&e.commentary===c.events[j]?.commentary&&e.interrupted===c.events[j]?.interrupted))
@@ -564,7 +592,7 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
       button('previousChat','承接 '+esc(names.get(id)),'link','branch',`data-id="${esc(id)}"`)).join('');
     const open=saved?.open??true;
     const goal=c.goal&&c.goal!==t.title&&c.goal!==t.prompt&&!t.prompt?.startsWith(c.goal.replace(/…（已截断）$/,''))?
-      `<p class="body chatGoal"><strong>目标</strong>　${esc(c.goal)}</p>`:'';
+      `<p class="body chatGoal"><strong>目标</strong>　${esc(maskChat(c.goal))}</p>`:'';
     panel.innerHTML=`<div class="chatOverview">${overview()}</div>
       <details class="conversation" data-call="${esc(c.id)}"${open?' open':''}>
         <summary>${chatHeading(c,name,asking)}</summary>
@@ -715,15 +743,54 @@ function confirmArchive(t){
     <p>此任务及其子任务将从日常列表移到「项目待办 → 已归档」。原始交接和统计保留在本机，随时可以恢复。</p>`,
     '确认归档',()=>archiveAction(t.id,false));
 }
-async function trash(){
-  popup('回收站',`<div class="between"><p>恢复后保留原编号和会话记录。</p>${button('inbox','项目待办','link','bell')}</div><div id="trashBody" role="status">正在读取…</div>`);
-  const target=$('trashBody'),origin=instance;
+let trashView=null;
+async function trash(notice=''){
+  trashView=null;
+  popup('回收站',`<div class="between"><p>恢复后保留原编号和会话记录。</p>${button('inbox','项目待办','link','bell')}</div>
+    ${notice?`<p class="danger" role="alert">${esc(notice)}</p>`:''}<div id="trashBody" role="status">正在读取…</div>`);
+  const target=$('trashBody'),origin=instance,key=rootKey;
   try{
     const rows=await api('trash');
-    if(!modal.open||!modal.contains(target)||origin!==instance)return;
-    target.innerHTML=rows.map(t=>`<div class="between archived"><div class="grow"><strong>#${esc(t.id)}　${esc(t.title)}</strong>
-      <p>${time(t.at)}</p></div>${button('recover','恢复','btn','',`data-id="${esc(t.id)}" data-rev="${esc(t.rev)}" data-instance="${esc(origin)}"`)}</div>`).join('')||'<p class="more">回收站为空</p>';
+    if(!modal.open||!modal.contains(target)||origin!==instance||key!==rootKey)return;
+    trashView={rows,origin,key,target};
+    if(!rows.length){target.innerHTML='<p class="more">回收站为空</p>';return}
+    target.innerHTML=`<div class="between"><small>共 ${rows.length} 项</small>
+      ${button('purgeAll',rows.length>10000?'删除前 10000 项':'清空回收站','link danger','trash')}</div>`+
+      rows.map(t=>`<div class="between group archived"><div class="grow"><strong>#${esc(t.id)}　${esc(t.title)}</strong>
+      <p>${time(t.at)}</p></div><div class="row">
+      ${button('recover','恢复','btn','',`data-id="${esc(t.id)}" data-rev="${esc(t.rev)}" data-instance="${esc(origin)}"`)}
+      ${button('purgeOne','永久删除','link danger','',`data-id="${esc(t.id)}" aria-label="永久删除任务 #${esc(t.id)}"`)}</div></div>`).join('');
   }catch(e){if(e.status===401)return locked();target.textContent='读取失败，请重新打开回收站。'}
+}
+function confirmPurge(id){
+  const view=trashView;
+  if(!view||!modal.open||!modal.contains(view.target))return;
+  const unchanged=()=>view===trashView&&view.origin===instance&&view.key===rootKey;
+  if(!unchanged())return trash();
+  // 仅提交这一屏确认过的编号和记录版本，确认期间新移入的任务不受影响。
+  const rows=id===undefined?view.rows.slice(0,10000):view.rows.filter(t=>t.id===id);
+  if(!rows.length)return;
+  const all=id===undefined,items=rows.map(({id,rev})=>({id,rev}));
+  const title=all&&rows.length===view.rows.length?'清空回收站？':'永久删除？';
+  const subject=all?`本次将永久删除 ${rows.length} 项任务`:`#${esc(id)}　${esc(rows[0].title)}`;
+  popup(title,`<h3>${subject}</h3><p>任务、对话、断点和未改动的本机交付文件将一并删除，不能恢复。保留项目源文件、个人 Codex 历史和匿名统计。</p>`,
+    '永久删除',async()=>{
+      if(!unchanged())throw Error('当前项目已变化，请重新打开回收站。');
+      const form=modal.querySelector('form');
+      let notice='';
+      try{
+        const result=await api('purge',{rootKey:view.key,items});
+        if(!unchanged())return;
+        if(result.cleanupIncomplete)notice='任务记录已删除，部分交付文件未能清理。请检查本项目的运行目录。';
+        toast(notice||`已永久删除 ${result.removed.length} 项任务`);
+      }catch(e){
+        if(!unchanged())return;
+        if(e.status===401)return locked();
+        notice=e.status?e.message:'尚未收到删除结果，请核对最新列表。';
+      }
+      if(modal.open&&modal.contains(form))await trash(notice);
+      await sync();
+    },true);
 }
 function deletable(t){
   return !runBusy(t)&&!t.parent&&!Object.keys(t.children||{}).length&&!tasks.some(x=>x.parent===t.id)&&
@@ -744,14 +811,15 @@ async function controlTask(action,t){
   if(restore)toast('已恢复任务 #'+t.id);
 }
 function confirmControl(action,t){
-  const origin=instance,remove=action==='delete';
+  const origin=instance,key=rootKey,remove=action==='delete';
   if(remove?!deletable(t):!canStop(t))return;
   const hint=remove?'将任务和会话记录移至回收站，可在项目待办中恢复。项目文件和 Codex 历史不会被删除。':
     '终止后无法恢复执行，已产生的会话和交接记录会保留。';
   popup(remove?'移至回收站？':'终止任务？',`<h3>#${t.id}　${esc(t.title)}</h3><p>${hint}</p>`,
     remove?'移至回收站':'确认终止',()=>{
-      if(origin!==instance)throw Error('当前项目已变化，请重新打开任务。');
-      return controlTask(action,t);
+      if(origin!==instance||key!==rootKey)throw Error('当前项目已变化，请重新打开任务。');
+      const sameJob=!remove&&t.running&&t.jobId&&current?.id===t.id&&current.running&&current.jobId===t.jobId&&canStop(current);
+      return controlTask(action,sameJob?current:t);
     });
 }
 // 每个节点都对应真实事件，显式引用、交付绑定与相邻记录分别标注。
@@ -969,7 +1037,17 @@ async function sync(focus,seq){
     const plain=s.plainDirectory===true;
     const sameList=loaded&&project===s.project&&instance===s.instance&&plainDirectory===plain&&tasks.length===s.tasks.length&&
       s.tasks.every((x,i)=>x.id===tasks[i].id&&x.rev===tasks[i].rev&&x.running===tasks[i].running&&x.control===tasks[i].control);
-    if(!loaded||project!==s.project||instance!==s.instance){
+    const changed=loaded&&(project!==s.project||instance!==s.instance||rootKey!==(s.rootKey||''));
+    const viewed=$('chatTranscript')?.dataset?.taskId;
+    if(changed||viewed&&!s.tasks.some(t=>String(t.id)===viewed)){
+      if(modal.open)modal.close();
+      modal.innerHTML='';
+    }
+    if(changed){
+      current=selected=null;
+      $('content').innerHTML='';$('actions').innerHTML='';
+    }
+    if(!loaded||changed){
       enterProject(s.instance);
       preferences={calls:''};
       try{
@@ -1030,13 +1108,14 @@ async function sync(focus,seq){
     if(req!==requestSeq)return;
     if(e.status===401)return locked();
     syncFailed=true;
+    if(connected){connected=false;connection('lost','同步中断')}
     if(!loaded||(!current&&!$('content').querySelector('.quickTask')))$('content').innerHTML='<div class="blank"><p>读取失败，请确认本机后台仍在运行。</p>'+button('refresh','重新读取')+'</div>';
     toast(e.status?e.message:'暂时无法连接，请检查本机服务');
   }
 }
 function locked(){
   clearChatState();
-  clearTimeout(retry);stream?.abort();
+  clearTimeout(retry);stream?.abort();stream=null;
   connected=false;loaded=false;tasks=[];current=null;selected=null;
   requestSeq++;entryPath='';storeDir='';project='';instance='';rootKey='';plainDirectory=false;
   tabAgent='';draft=pendingPrompt=launchNotice=null;pendingRuns.clear();runErrors.clear();
@@ -1045,6 +1124,7 @@ function locked(){
   $('new').hidden=false;$('projectName').textContent='实时控制台';$('project').title='项目与接入';$('mobileProject').textContent='';
   connection('lost','需要链接');$('new').disabled=$('insights').disabled=true;
   if(modal.open)modal.close();
+  modal.innerHTML='';
   knownIssues=null;pendingItems=[];$('inbox').disabled=true;$('inboxCount').hidden=true;document.title='万籁有声 · Agent Ensemble';
   $('total').textContent='0';$('resultCount').textContent='';$('search').value='';
   $('content').innerHTML='<div class="blank"><h1>请从本机打开控制台</h1><p>使用 Mac 客户端重新连接，或在项目中运行以下命令，用返回的完整私有链接打开。</p><code class="helpCode">python3 agent-ensemble.pyz status</code></div>';
@@ -1056,32 +1136,48 @@ async function connect(){
   if(!token)return locked();
   // 以事件流首个快照触发读取，避免首次打开时发起两轮相同请求。
   const controller=new AbortController();
-  stream=controller;
+  stream=controller;connected=false;
   connection('','连接中');
+  // 服务每 10 秒发一次心跳。只在等网络数据时计时，不能让半断开的连接一直显示在线。
+  let timer;
+  const watch=delay=>{timer=setTimeout(()=>controller.abort(),delay)};
   try{
+    watch(15000);
     const resp=await fetch('/api/events',{signal:controller.signal,headers:headers(),cache:'no-store',credentials:'omit'});
+    if(stream!==controller)return;
     if(resp.status===401)return locked();
     if(!resp.ok||!resp.body)throw Error('实时连接中断');
     const reader=resp.body.getReader(), decoder=new TextDecoder();
-    let pending='';
-    connection('live','实时同步');connected=true;
+    let pending='',first=true;
     while(!controller.signal.aborted){
       const part=await reader.read();
+      if(stream!==controller)return;
       if(part.done)break;
       pending+=decoder.decode(part.value,{stream:true});
       const blocks=pending.split('\n\n');pending=blocks.pop();
+      const update=blocks.some(x=>x.startsWith('data:'));
+      if(!update&&!blocks.includes(': alive'))continue;
+      clearTimeout(timer);
       // 最后一次变更可能恰逢请求失败，借下一次心跳重新取状态。
-      if(blocks.length&&(!loaded||syncFailed||current?.running||blocks.some(x=>x.startsWith('data:'))))await sync();
+      if(first||!loaded||syncFailed||current?.running||update)await sync();
+      if(stream!==controller)return;
+      first=false;
+      connected=loaded&&!syncFailed;
+      if(connected)connection('live','实时同步');
+      else connection('lost','正在同步');
+      watch(25000);
     }
-  }catch(e){if(controller.signal.aborted)return;await sync()}
-  if(!controller.signal.aborted){
-    connected=false;connection('lost','重连中');
-    retry=setTimeout(connect,2500);
-  }
+  }catch{/* 超时、网络断开和服务退出统一重连。 */}
+  finally{clearTimeout(timer)}
+  if(stream!==controller)return;
+  controller.abort();
+  connected=false;connection('lost','重连中');
+  await sync();
+  if(stream===controller)retry=setTimeout(connect,2500);
 }
-function popup(title,fields,ok,submit){
+function popup(title,fields,ok,submit,destructive=false){
   modal.innerHTML=`<form><div class="between"><h2 id="modalTitle">${title}</h2>${iconBtn('cancel','关闭','close')}</div>
-    ${fields}<div id="error" role="alert"></div>${ok?`<div class="foot">${button('cancel','取消')}<button class="primary" type="submit">${ok}</button></div>`:''}</form>`;
+    ${fields}<div id="error" role="alert"></div>${ok?`<div class="foot">${button('cancel','取消')}<button class="primary${destructive?' destructive':''}" type="submit">${ok}</button></div>`:''}</form>`;
   const form=modal.querySelector('form');
   form.onsubmit=async ev=>{
     ev.preventDefault();
@@ -1181,6 +1277,7 @@ function setup(){
       const pref={calls:a.calls?String(Number(a.calls)):''};
       if(pref.calls&&(!Number.isInteger(+pref.calls)||+pref.calls<1||+pref.calls>32))throw Error('调用上限请填写 1 到 32 的整数。');
       preferences=pref;
+      updateAuthViews();
       if(current&&(canRun(current)||canTransfer(current)))runBar(current);
       try{sessionStorage.setItem('preferences:'+instance,JSON.stringify(pref));toast('已保存本页偏好')}catch{toast('已应用，刷新后恢复默认')}
     });
@@ -1230,7 +1327,7 @@ function help(){
     ${loaded?`<p>需要自定义程序或手填验收条件时，可使用${button('manual','高级登记','link')}。</p>`:''}
     <h3>实时会话</h3><p>点关系图中的角色查看公开回复、交接和工具进度。实线表示上游交接，虚线表示调整后接续。点「跟随进度」回到正在工作的角色。</p>
     <p>在进行中的角色下直接发送新方向。也可只改模型或推理强度，点「应用调整」。这会丢弃本步临时修改，另用一次调用从本步起点重做。并行角色继续执行。</p>
-    <p>任务发起后就在这里显示原问题、进度和公开回复，无需再去 Codex 点运行。使用 Mac 上的 Codex 登录并保留本机记录时，会话结束后还可点「在 Codex 回看」。</p>
+    <p>任务发起后就在这里显示原问题、进度和公开回复。点角色切换会话，结束后点「回看对话」查看或复制本机记录。无需再去 Codex 点运行。</p>
     <p>需要你确认的信息会出现在任务底部。输入后按回车即可继续，按 Shift + 回车换行。普通交接记录不会发送给模型。出现「待验收」后，点「查看结果」核对报告或补丁。</p>
     <p>如果目录内容有变化，点「按当前内容继续」可用新副本重做未完成的只读步骤。已有成果和补丁仍需核对原版本。「用原需求新建」会保留原任务，新任务单独计量。</p>
     <p>单次会话连续 10 分钟没有进展或总计达到 30 分钟时停止。可用断点会显示剩余调用次数。预算不足时，核对原需求后可新建任务，单独计费。</p>
@@ -1275,6 +1372,7 @@ function experimentBody(x){
 }
 function insightBody(data){
   const queue=queueBody(data.queue);
+  if(!data.samples&&data.experiments?.length)return queue+'<p>暂无保留的任务样本。匿名策略统计仍在本机保留。</p>';
   if(!data.samples)return queue+'<p>本项目还没有自主执行记录。首次运行后，这里将显示验证结果、Token 用量和各分工采用的方法。</p>';
   const {assessed,first_pass,first_pass_rate}=data.quality;
   const experiments=data.experiments||[];
@@ -1380,7 +1478,10 @@ function runBar(t){
   const label=restore?(t.question?'恢复原内容后发送':'恢复原内容后重试'):t.question?'发送并继续':t.resume_refreshable?'按当前内容继续':
     paused?'恢复任务':transfer?'交给 Agent':t.state==='review'?'继续复核':t.resumable?'继续执行':'开始执行';
   const failure=runErrors.get(t.id);
-  const banner=failure?.rev===t.rev&&failure.agent===agent?`<p class="runError danger" role="alert">${esc(failure.message)}</p>`:'';
+  const matching=failure?.rev===t.rev&&failure.agent===agent;
+  const editLimit=matching&&failure.minimumCalls&&!t.resumable;
+  const banner=matching?`<p class="runError danger" role="alert">${esc(failure.message)}</p>`+
+    (editLimit?limitField(failure.calls,'onceCalls'):''):'';
   const options=['codex','dsh'].map(a=>`<option value="${a}"${a===agent?' selected':''}${allowsAgent(t,a)?'':' disabled'}>${a==='codex'?'Codex':'DSH · 只读'}</option>`).join('');
   const reply=canReply(t);
   const refocus=reply&&document.activeElement?.id==='chatAnswer'&&document.activeElement.dataset.taskId===String(t.id);
@@ -1391,13 +1492,14 @@ function runBar(t){
     <textarea id="chatAnswer" name="answer" rows="1" maxlength="600" data-task-id="${t.id}" enterkeyhint="send" aria-describedby="answerHint runScope"
       placeholder="${t.weather_city_needed?'输入城市，如杭州':'直接回复'} · 回车发送，Shift + 回车换行"></textarea>
     <small id="answerHint">${restore?'请先确认已恢复原项目内容。':''}${t.weather_city_needed?weatherHint:'回答将记入本任务。'}请勿输入密钥。</small></div>`:''}<div class="between">
-    <span class="runScope" id="runScope" aria-live="polite">${scope}${budget}${agent==='codex'?`<span class="authNote">${esc(authHint())}</span>`:'调用模型可能产生费用。'}</span>
+    <span class="runScope" id="runScope" aria-live="polite">${scope}${editLimit?'':budget}${agent==='codex'?`<span class="authNote">${esc(authHint())}</span>`:'调用模型可能产生费用。'}</span>
     <div class="group"><select id="taskAgent" aria-label="执行 Agent" autocomplete="off">
       <option value="" disabled${agent?'':' selected'}>请选择 Agent</option>${options}</select>
       ${agent==='codex'?authControls():''}
       ${button(t.question?'answer':transfer?'transfer':restore?'retryRestored':'run',label,restore?'link':'primary',restore?'':'play',`data-id="${t.id}" data-rev="${t.rev}" aria-describedby="runScope" ${!agent||t.question?'disabled':''}`)}
       ${restart}${stop}
     </div></div>`;
+  if(editLimit)$('onceCalls').oninput=e=>{failure.calls=e.target.value};
   if(reply)bindAnswer(t,agent,refocus);
   $('taskAgent').onchange=e=>{
     if(current!==t||!allowsAgent(t,e.target.value))return;
@@ -1451,7 +1553,10 @@ async function startRun(id,rev,transfer=false,answer='',restored=false){
   if(t?.id!==id||selected!==id||t.rev!==rev||needsRestore(t)!==restored)return toast('任务状态已更新，请核对后再试。');
   if(!!t.question!==!!answer||!(transfer?canTransfer(t):canRun(t))||!allowsAgent(t,agent))return;
   if(!loaded||!/^[0-9a-f]{24}$/.test(key))return toast('目录或连接已变化，请核对项目后重新打开。');
-  const previous=pendingRuns.get(id),attempt={busy:true},calls=preferences.calls,auth=authFor(agent);
+  const previous=pendingRuns.get(id),attempt={busy:true},auth=authFor(agent),failure=runErrors.get(id);
+  const editLimit=!t.resumable&&failure?.rev===rev&&failure.agent===agent&&failure.minimumCalls;
+  const calls=editLimit?failure.calls:preferences.calls;
+  if(editLimit&&(!Number.isInteger(+calls)||+calls<1||+calls>32))return toast('调用上限请填写 1 到 32 的整数。');
   runErrors.delete(id);
   pendingRuns.set(id,attempt);
   const valid=()=>session===instance&&key===rootKey&&pendingRuns.get(id)===attempt;
@@ -1489,11 +1594,12 @@ async function startRun(id,rev,transfer=false,answer='',restored=false){
     if(!valid())return;
     if(err.status===401)return locked();
     error=err instanceof TypeError?'尚未确认是否发起成功，请检查连接后重试。':err.message;
+    if(!t.resumable)attempt.minimumCalls=err.minimumCalls||editLimit;
     if(err.status)attempt.id=null;
   }finally{
     if(valid()){
       attempt.busy=false;
-      if(error)runErrors.set(id,{rev,agent,message:error});
+      if(error)runErrors.set(id,{rev,agent,message:error,minimumCalls:attempt.minimumCalls,calls});
       if(!error||!attempt.id)pendingRuns.delete(id);
       if(current?.id===id&&selected===id)draw(current);
       await sync();
@@ -1672,6 +1778,9 @@ function promptFields(){
   <p class="promptHint" aria-live="polite"></p>
   <p class="promptError danger" role="alert"></p>`;
 }
+function limitField(value,id=''){
+  return `<label class="onceLimit">本次调用上限<input name="runLimit" ${id?'id="'+id+'" ':''}type="number" min="1" max="32" required value="${esc(value)}">次</label>`;
+}
 function promptDialog(source){
   if(pendingPrompt?.busy)return toast('正在发起任务…');
   if(source&&draft?.prompt?.trim()&&draft.prompt!==source.prompt)
@@ -1679,7 +1788,7 @@ function promptDialog(source){
   const limit=draft?.limit??(source?.budget_blocked?preferences.calls||'9':null);
   popup('新建任务',`<p class="clip" title="${esc(project)}">${esc(project)}</p>`+
     (source?`<p>仅复制 #${source.id} 的原始需求，原任务保持不变。开始执行后按新任务计算用量。</p>`:'')+
-    (limit!==null?`<label class="onceLimit">本次调用上限<input name="runLimit" type="number" min="1" max="32" required value="${esc(limit)}">次</label>
+    (limit!==null?`${limitField(limit)}
       <p>建议把已知资料写进需求。追问和复核也占用次数，此处调整仅对新任务生效。</p>`:'')+promptFields());
   bindPrompt(modal.querySelector('form'),source?.prompt);
 }
@@ -1692,7 +1801,8 @@ function updatePromptHint(hint,selected,value=hint.closest?.('form')?.elements.p
   if(hint.textContent!==text)hint.textContent=text;
 }
 function bindPrompt(form,initial){
-  const {prompt,agent,runLimit}=form.elements, key=rootKey, session=instance;
+  const {prompt,agent}=form.elements, key=rootKey, session=instance;
+  let runLimit=form.elements.runLimit;
   const send=form.querySelector('[type=submit]'),error=form.querySelector('.promptError');
   const hint=form.querySelector('.promptHint');
   const shortcut=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl';
@@ -1746,15 +1856,23 @@ function bindPrompt(form,initial){
     try{
       result=await api('prompt',{...data,requestId:pendingPrompt.id});
     }catch(err){
-      if(session!==instance)return;
+      if(session!==instance||key!==rootKey)return;
+      if(err.status===401)return locked();
       pendingPrompt.busy=false;
+      if(err.status===410)pendingPrompt=null;
+      if(err.minimumCalls&&!runLimit){
+        error.insertAdjacentHTML('beforebegin',limitField(data.calls??9));
+        runLimit=form.elements.runLimit;
+        draft={prompt:prompt.value,limit:runLimit.value};
+        runLimit.focus();
+      }
       preview();updateAuthViews();
       const msg=err.status?err.message:'尚未确认是否发起成功。请检查连接，保留原内容重试。';
       error.textContent=msg;
       if(!form.isConnected)toast(msg);
       return;
     }
-    if(session!==instance)return;
+    if(session!==instance||key!==rootKey)return;
     pendingPrompt=draft=null;
     updateAuthViews();
     if(data.agent!==tabAgent)rememberAgent(data.agent);
@@ -1941,8 +2059,10 @@ document.addEventListener('click',async e=>{
       case 'moreInbox':inboxLimit+=30;fillInbox();break;
       case 'archiveList':await archives();break;
       case 'trash':await trash();break;
+      case 'purgeOne':confirmPurge(Number(d.id));break;
+      case 'purgeAll':confirmPurge();break;
       case 'recover':
-        if(d.instance!==instance){$('error').textContent='当前项目已变化，请重新打开回收站。';break}
+        if(d.instance!==instance||trashView?.key!==rootKey){$('error').textContent='当前项目已变化，请重新打开回收站。';break}
         b.disabled=true;
         try{await controlTask('restore',{id:Number(d.id),rev:Number(d.rev)});if(modal.contains(b))modal.close()}
         catch(err){$('error').textContent=err.message;b.disabled=false}
@@ -1984,6 +2104,7 @@ document.addEventListener('click',async e=>{
       case 'transfer':confirmTransfer(Number(d.id),Number(d.rev));break;
       case 'terminal':runDialog();break;
       case 'copyArtifact':await copy(current.artifact);break;
+      case 'copyArtifactPath':await copyArtifactPath(current);break;
       case 'copyResult':if(current?.deliveryResult?.text)await copy(current.deliveryResult.text);break;
       case 'split':create(current);break;
       case 'identity':identity();break;
@@ -2006,6 +2127,8 @@ document.addEventListener('click',async e=>{
       case 'reply':step('note',Number(d.seq));break;
       case 'jump':jump(Number(d.seq));break;
       case 'sessions':showSessions(current);break;
+      case 'readChat':readChat(current,d.id);break;
+      case 'copyChat':if($('chatTranscript'))await copy($('chatTranscript').innerText);break;
       case 'copySession':{
         const chat=current?.conversations?.find(c=>c.id===d.id);
         if(chat?.ref)await copy(chat.ref);

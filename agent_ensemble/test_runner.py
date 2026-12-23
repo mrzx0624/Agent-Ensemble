@@ -753,6 +753,26 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertEqual(self.call.call_count, 1)
         self.assertNotIn("待补充 ·", self.call.call_args[0][2])
 
+    def test_oversized_plan_retains_paid_call_and_blocks_repeat_dispatch(self):
+        from service import _snapshot, _run_options
+        self.board.invoke("agent_ensemble_create", dict(ref="local", agent="Local", prompt="修复重连后的重复日志"))
+        self.call.return_value = plan(step("修改入口", ["sample"]), step("复验", after=[1]))
+        with self.assertRaisesRegex(ValueError, "调用上限不足"):
+            runner.run_prompt(self.project, self.board, 1, runner.root_key(self.project), "codex",
+                              3, True, threading.Event())
+        task = _snapshot(self.board, 1)
+        self.assertEqual((task["state"], task["resume_mode"]), ("ready", "write"))
+        self.assertEqual((task["calls_used"], task["calls_needed"], task["calls_limit"]), (1, 3, 3))
+        self.assertTrue(task["budget_blocked"])
+        self.assertEqual(_snapshot(self.board)[0]["attention"], "budget")
+        with self.assertRaisesRegex(ValueError, "已调用 1 次"):
+            _run_options(task, 32)
+        for extra in (("--resume",), ()):
+            with self.assertRaisesRegex(ValueError, "上限不足|预算不足"):
+                self.start("1", "--write", "--verify", runner.PROMPT_VERIFY, "--max-calls", "32", *extra)
+        self.assertEqual(self.call.call_count, 1)
+        self.assertEqual(self.info()["rev"], task["rev"])
+
     def test_resume_after_switch_reuses_receipt_and_budget(self):
         self.call.side_effect = [plan(step("定位"), step("核查", after=[1])), done("已定位入口"), ValueError("中断")]
         with self.assertRaisesRegex(ValueError, "中断"):

@@ -22,7 +22,7 @@ function node(id){
 const listeners={};
 const context = vm.createContext({
   document:{getElementById:node,querySelectorAll:()=>[],addEventListener:(name,fn)=>listeners[name]??=fn},
-  navigator:{platform:'MacIntel'},location:{hash:''},URLSearchParams,TextEncoder,clearTimeout,matchMedia:()=>({addEventListener:noop}),
+  navigator:{platform:'MacIntel'},location:{hash:''},URL,URLSearchParams,TextEncoder,clearTimeout,matchMedia:()=>({addEventListener:noop}),
   FormData:class {constructor({elements}){
     return Object.entries(elements).filter(([,el])=>!el.disabled&&el.checked!==false).map(([k,v])=>[k,v.value]);
   }}
@@ -63,6 +63,8 @@ assert.equal(fromLink('','invalid'),'');
 const snapshotLine=run(`(()=>{
   ${rehearsal.slice(rehearsal.indexOf('const uuid='),rehearsal.indexOf('if(snapshot)book='))}
   ${rehearsal.slice(rehearsal.indexOf('function sessionModel('),rehearsal.indexOf('function drawEntry('))}
+  const [legacy]=validated([{role:'知微',agent:'Codex',ref:'codex://threads/019a1234-1234-4567-b890-123456789abc',title:'调研',note:'结果'}]);
+  if(legacy.ref.startsWith('codex:')||originalLink(legacy.ref)||!originalLink('https://example.org/'))throw Error('历史会话链接错误');
   const row=validated([{role:'知微',agent:'DSH',ref:'example',title:'调研',note:'结果',
       inference:{model:'flash',effort:'low',reason:'<input>',actual_model:'<reported>',tokens:0}}])[0];
   return sessionModel(row.inference);
@@ -221,6 +223,7 @@ const empty=run("insightBody({queue:{limit:3,running:2,waiting:4,by_priority:{ur
 assert.match(empty,/运行 2 \/ 3.*等待 4/);
 assert.match(empty,/紧急 1.*普通 1.*低 2/);
 assert.match(empty,/还没有自主执行记录/);
+assert.match(run("insightBody({samples:0,experiments:[{}]})"),/匿名策略统计/);
 const summary=run(`insightBody({samples:6,quality:{assessed:6,first_pass:5,first_pass_rate:5/6},
   experiments:[{role:'开发',agent:'<client>',kind:'read-3-strict',status:'rollback',active:'<method>',
     next_method:'abc',promotions:1,rollbacks:1,disabled:['<disabled>'],
@@ -543,6 +546,71 @@ async function quickTasks(){
   assert.equal(requests.at(-1).calls,3);
   assert.equal(run("preferences.calls"),'6');
   delete quick.elements.runLimit;
+  run("preferences.calls='1';promptDialog()");
+  prompt.value='修复重连';quick.oninput();
+  error.insertAdjacentHTML=(_,html)=>{
+    assert.match(html,/本次调用上限.*value="1"/);
+    quick.elements.runLimit={value:'1',focus:noop};
+  };
+  respond=()=>{throw Object.assign(Error('至少需要 3 次调用'),{status:400,minimumCalls:3})};
+  await submit();
+  assert.equal(prompt.value,'修复重连');
+  assert.match(error.textContent,/至少需要 3 次调用/);
+  quick.elements.runLimit.value='4';quick.oninput();
+  respond=()=>({id:30,started:true});
+  await submit();
+  assert.equal(requests.at(-1).calls,4);
+  assert.equal(run('preferences.calls'),'1');
+  delete quick.elements.runLimit;
+  run("promptDialog()");
+  prompt.value='重复问题';quick.oninput();
+  respond=()=>{throw Object.assign(Error('原任务已永久删除'),{status:410})};
+  const before=requests.length;
+  await submit();
+  assert.equal(requests.length,before+1);
+  assert.equal(error.textContent,'原任务已永久删除');
+  respond=null;await submit();
+  assert.notEqual(requests.at(-1).requestId,requests.at(-2).requestId);
+}
+async function streamHealth(){
+  const timers=new Map(),packets=[];
+  let reads=0,signal;
+  const state=vm.createContext({...context,AbortController,TextDecoder,location:{hash:''},
+    setTimeout(fn,ms){timers.set(ms,fn);return ms},clearTimeout:id=>timers.delete(id),
+    refreshOnly:()=>{reads++},fetch:async(url,opts)=>{
+      assert.equal(url,'/api/events');signal=opts.signal;
+      const reader={read:()=>new Promise((resolve,reject)=>{
+        packets.push(text=>resolve({value:new TextEncoder().encode(text)}));
+        opts.signal.addEventListener('abort',()=>reject(Error('timeout')),{once:true});
+      })};
+      return {ok:true,body:{getReader:()=>reader}};
+    }});
+  const evaluate=script=>vm.runInContext(script,state);
+  evaluate(source.replace(/\nconnect\(\);\s*$/,''));
+  evaluate("token='test';loaded=true;sync=refreshOnly");
+  const tick=()=>new Promise(setImmediate);
+  let connection=evaluate('connect()');await tick();
+  assert.equal(evaluate('connected'),false);
+  assert.equal(node('status').textContent,'连接中');
+  timers.get(15000)();await connection;
+  assert.equal(signal.aborted,true);
+  assert.equal(node('status').textContent,'重连中');
+  assert.equal(reads,1);
+  connection=timers.get(2500)();await tick();
+  packets.at(-1)('data: initial\n');await tick();
+  assert.equal(evaluate('connected'),false);
+  packets.at(-1)('\n');await tick();
+  assert.equal(node('status').textContent,'实时同步');
+  assert.equal(reads,2);
+  const watch=timers.get(25000);
+  packets.at(-1)(': alive\n\n');await tick();
+  assert.notEqual(watch,timers.get(25000));
+  assert.equal(reads,2);
+  timers.get(25000)();await connection;
+  assert.equal(reads,3);
+  assert.equal(evaluate('connected'),false);
+  assert.equal(timers.size,1);
+  assert.ok(timers.has(2500));
 }
 async function existingRuns(){
   // 仅取消等待中的请求。断线重试仍沿用同一编号，不让「正在发起」永久占用按钮。
@@ -708,6 +776,15 @@ async function existingRuns(){
   respond=success;
   await click('run',4);
   assert.deepEqual(requests.slice(-3).map(x=>[x.name,x.rev]),[['step',3],['run',4],['run',4]]);
+  run("sync=refresh;preferences.calls='1';openTask()");
+  respond=()=>{throw Object.assign(Error('至少需要 3 次调用'),{status:400,minimumCalls:3})};
+  await start();
+  assert.match(actions.innerHTML,/本次调用上限.*value="1"/);
+  node('onceCalls').oninput({target:{value:'5'}});
+  respond=success;await start();
+  assert.equal(requests.at(-1).calls,5);
+  assert.equal(run("preferences.calls"),'1');
+  await streamHealth();
 }
 async function codexAccess(){
   const picker={options:[{}]},button={},note={},calls=[];
@@ -790,6 +867,12 @@ async function codexAccess(){
   assert.match(node('actions').innerHTML,/自动 · Codex 登录/);
   run("openTask({launch_issue:'请检查 Git 仓库根目录'})");
   assert.match(node('content').innerHTML,/请检查 Git 仓库根目录/);
+  run('setup()');
+  const savedData=context.FormData;
+  context.FormData=class {constructor(){return new URLSearchParams({calls:'19'})}};
+  await form.onsubmit({preventDefault:noop});
+  context.FormData=savedData;
+  assert.match(hint.textContent,/最多调用 19 次/);
   assert.ok(calls.every(([name,data])=>name==='codex-auth'&&data===undefined));
 }
 // 分流再汇合，只用实际交接来源绘图。缺失上游时不能把相邻会话当成依赖。
@@ -807,6 +890,9 @@ assert.match(run("chatEvent({kind:'message',text:'我会核对',commentary:true}
 assert.equal(run("publicReply(JSON.stringify({status:'needs_input',question:'哪个城市？'}),'分析')"),'哪个城市？');
 
 async function conversationsAndControl(){
+  assert.match(run("maskChat('消耗 token: 5000，如何优化？')"),/5000/);
+  assert.equal(run("maskChat('消耗 token: 5000，password=“demo secret”')"),'消耗 token: 5000，[已遮盖]');
+  assert.doesNotMatch(run(`maskChat('API_KEY：DEMO_KEY password = "demo secret" token: 123')`),/DEMO_KEY|demo|secret|123/);
   const panel=node('conversations'), content=node('content'), actions=node('actions'), modal=node('modal');
   const click=(action,extra={})=>listeners.click({target:{closest:()=>({dataset:{do:action,...extra}})}});
   const requests=[];
@@ -814,11 +900,17 @@ async function conversationsAndControl(){
   const chat={id:'one',agent:'codex',ref,role:'分析',role_label:'知微 · 分析',step:1,model:'mini',effort:'high',
     started:at,updated:at,status:'running',native:false,goal:'对比方法<unsafe>',events:[],prior:[]};
   let task=run("({...weather,running:true,jobId:'job-a',conversations:[]})");
+  let trashed=[{id:42,title:'任务<unsafe>',rev:2,at},{id:43,title:'另一项',rev:3,at}];
   context.liveApi=async(name,data)=>{
     if(name==='state')return {project:run('project'),instance:run('instance'),rootKey:run('rootKey'),tasks:[{...task}]};
     if(name==='tasks/41')return {...task};
-    if(name==='trash')return [{id:42,title:'任务<unsafe>',rev:2,at}];
+    if(name==='trash')return trashed.slice();
     requests.push({name,...data});
+    if(name==='purge'){
+      const removed=Array.from(data.items,x=>x.id);
+      trashed=trashed.filter(x=>!removed.includes(x.id));
+      return {removed};
+    }
     if(name==='run')return {id:41,started:true};
     return {};
   };
@@ -900,9 +992,13 @@ async function conversationsAndControl(){
   assert.match(panel.innerHTML,/跟随进度/);
   assert.match(panel.innerHTML,/data-id="one" aria-pressed="true"/);
   assert.match(panel.innerHTML,/main/);
-  assert.match(panel.innerHTML,new RegExp('codex://threads/'+ref+'"'));
-  assert.match(panel.innerHTML,/在 Codex 回看/);
-  assert.equal((panel.innerHTML.match(/codex:\/\//g)||[]).length,1);
+  assert.doesNotMatch(panel.innerHTML,/在 Codex 回看|codex:\/\//);
+  assert.match(panel.innerHTML,/回看对话/);
+  await click('readChat',{id:'one'});
+  assert.match(modal.innerHTML,/预测一下明天的天气.*知微.*说明&lt;unsafe&gt;/s);
+  assert.doesNotMatch(modal.innerHTML,/codex:|private-analysis|<unsafe>/);
+  assert.equal(requests.length,0);
+  modal.close();
   assert.doesNotMatch(panel.innerHTML,/<unsafe>/);
   const adjust={model:'mini',effort:'high',models:{mini:['low','high'],main:['medium','high']}};
   task.conversations=[finished,{...chat,id:'two',prior:['one'],adjust}];
@@ -947,6 +1043,13 @@ async function conversationsAndControl(){
   assert.equal(requests.length,0);
   assert.match(node('error').textContent,/状态已变化/);
   modal.close();
+  // 新进度不等于换了一个任务。同一运行的终止请求应使用确认时的记录版本。
+  await click('terminate');
+  task={...task,rev:2};
+  await syncState();
+  await form.onsubmit({preventDefault:noop});
+  assert.deepEqual(requests.pop(),{name:'control',id:41,rev:2,rootKey:'e'.repeat(24),jobId:'job-b',action:'terminate'});
+  task={...task,rev:1};await syncState();
   await click('pause');
   assert.deepEqual(requests.pop(),{name:'control',id:41,rev:1,rootKey:'e'.repeat(24),jobId:'job-b',action:'pause'});
   for(const control of ['pausing','terminating']){
@@ -977,10 +1080,36 @@ async function conversationsAndControl(){
   assert.match(modal.innerHTML,/已归档.*回收站/s);
   await click('trash');
   assert.match(node('trashBody').innerHTML,/任务&lt;unsafe&gt;.*恢复/s);
+  assert.match(node('trashBody').innerHTML,/清空回收站.*永久删除/s);
+  await click('purgeOne',{id:'42'});
+  assert.equal(requests.length,0);
+  assert.match(modal.innerHTML,/#42.*任务&lt;unsafe&gt;.*不能恢复/s);
+  await click('cancel');
+  assert.equal(requests.length,0);
+  await click('trash');
+  await click('purgeOne',{id:'42'});
+  await Promise.all([form.onsubmit({preventDefault:noop}),form.onsubmit({preventDefault:noop})]);
+  assert.equal(requests.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests.pop())),{name:'purge',items:[{id:42,rev:2}],rootKey:'e'.repeat(24)});
+  assert.doesNotMatch(node('trashBody').innerHTML,/#42/);
+  await click('trash');
+  await click('purgeAll');
+  assert.match(modal.innerHTML,/清空.*1 项/s);
+  trashed.push({id:42,title:'后来删除',rev:4,at});
+  await form.onsubmit({preventDefault:noop});
+  assert.deepEqual(JSON.parse(JSON.stringify(requests.pop())),{name:'purge',items:[{id:43,rev:3}],rootKey:'e'.repeat(24)});
+  assert.match(node('trashBody').innerHTML,/后来删除/);
+  await click('trash');
+  await click('purgeAll');
+  run("rootKey='f'.repeat(24)");
+  await form.onsubmit({preventDefault:noop});
+  assert.equal(requests.length,0);
+  run("rootKey='e'.repeat(24)");
+  await click('trash');
   await click('recover',{id:'42',rev:'2',instance:'other'});
   assert.equal(requests.length,0);
-  await click('recover',{id:'42',rev:'2',instance:run('instance')});
-  assert.deepEqual(requests.pop(),{name:'control',id:42,rev:2,rootKey:'e'.repeat(24),action:'restore'});
+  await click('recover',{id:'42',rev:'4',instance:run('instance')});
+  assert.deepEqual(requests.pop(),{name:'control',id:42,rev:4,rootKey:'e'.repeat(24),action:'restore'});
   run("openTask({state:'active',owner:['local','other']})");
   assert.doesNotMatch(content.innerHTML+actions.innerHTML,/删除任务|data-do="pause"|data-do="terminate"/);
   run("openTask({parent:2})");
@@ -1116,6 +1245,21 @@ async function conversationsAndControl(){
   assert.match(modal.innerHTML,/textarea/);
   run(`openTask({state:'review',deliveryResult:{kind:'patch',text:'diff --git <unsafe>',truncated:true}})`);
   assert.match(content.innerHTML,/补丁预览.*部分.*diff --git &lt;unsafe&gt;/s);
-  assert.doesNotMatch(content.innerHTML,/复制正文/);
+  assert.doesNotMatch(content.innerHTML,/复制正文|复制原文件路径/);
+  run(`openTask({...current,artifact:'sha256:'+'a'.repeat(64),deliveryResult:{...current.deliveryResult,path:'/data/result.patch'}})`);
+  task=run('({...current})');
+  assert.match(content.innerHTML,/复制原文件路径.*复制预览/);
+  copied=null;await click('copyArtifactPath');
+  assert.equal(copied,'/data/result.patch');
+  task.deliveryResult=null;
+  copied=null;await click('copyArtifactPath');
+  assert.equal(copied,null);
+  run("readChat({...current,conversations:[{id:'ended',status:'completed',role:'分析',events:[]}]},'ended')");
+  node('chatTranscript').dataset={taskId:'41'};
+  context.liveApi=async()=>({project:run('project'),instance:run('instance'),rootKey:run('rootKey'),tasks:[]});
+  run("api=liveApi");
+  await syncState();
+  assert.equal(modal.open,false);
+  assert.equal(modal.innerHTML,'');
 }
 newProject().then(submitFields).then(quickTasks).then(existingRuns).then(codexAccess).then(conversationsAndControl).then(()=>console.log('PASS console · live sessions, task controls, new project, workspace agent, Codex auth, prompt, existing task, handover, retry, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));

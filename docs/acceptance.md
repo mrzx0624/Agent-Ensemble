@@ -5,9 +5,14 @@
 ```sh
 python3 -B tools/acceptance.py
 python3 -B tools/acceptance.py --pyz ./agent-ensemble.pyz
+python3 -B tools/acceptance.py --experience --pyz ./agent-ensemble.pyz
 ```
 
 第二条用于核对已有的完整单文件包。需要延长稳定性测试时加 `--rounds 10`。默认三轮，首轮注入故障，其余轮次两路并发。任一断言失败返回非零退出码。
+
+第三条把日常操作也纳入验收。需要 Node.js 和可监听本机回环的环境。省略 `--pyz` 时测试源码。在 Mac 上可直接指定 `万籁有声.app/Contents/Resources/agent-ensemble.pyz`。工具先核对包内页面和脚本，再用内存表单验证控制台逻辑，用模拟客户端和临时项目跑后台接口。若回环服务无法启动、用例跳过或包内界面与源码不一致，验收失败。输出的 `console_logic` 和 `service_tests` 分别记录逻辑测试结果与服务用例数。
+
+每次修改任务流程后，先用能复现问题的用例覆盖发起、进度、重连、追问、恢复、交付或删除中的相关环节，再跑完整验收。发布前另在实际窗口核对窄屏布局、键盘焦点和滚动位置。自动化测试不启动图形界面。
 
 ## 检查内容
 

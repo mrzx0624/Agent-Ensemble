@@ -5,6 +5,28 @@ import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from progress import task_removed
+
+
+def forget_tasks(db, removed):
+    """保留匿名的效果计数和策略状态，去掉实验、失败记录中的任务编号。"""
+    for kind, role, data in db.execute("SELECT kind,role,data FROM practice_methods").fetchall():
+        state = json.loads(data)
+        changed = False
+        for trial in [state, *state.get("experiments", {}).values()]:
+            failure = trial.get("last_failure")
+            if failure and failure.get("task_id") in removed:
+                failure["task_id"] = None
+                changed = True
+            for name in ("baseline", "candidate"):
+                group = trial.get(name)
+                if isinstance(group, dict) and any(i in removed for i in group["ids"]):
+                    group["ids"] = [i for i in group["ids"] if i not in removed]
+                    changed = True
+        if changed:
+            db.execute("UPDATE practice_methods SET data=? WHERE kind=? AND role=?",
+                       (json.dumps(state, ensure_ascii=False), kind, role))
+
 
 def _blank():
     return dict(active="", candidate="", trials=0, previous=[], disabled=[], failures={},
@@ -183,6 +205,8 @@ class Practice:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if task_removed(db, task_id):
+                return
             db.execute("""CREATE TABLE IF NOT EXISTS practice_samples (
                 id INTEGER PRIMARY KEY, task INTEGER, kind TEXT, role TEXT, agent TEXT, method TEXT, outcome TEXT,
                 tokens INTEGER, seconds REAL, UNIQUE(kind, task, role))""")

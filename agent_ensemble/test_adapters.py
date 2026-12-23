@@ -1,4 +1,5 @@
 """临时 CLI 进程，不访问账户或启动模型。"""
+import hashlib
 import json
 import os
 import sqlite3
@@ -217,40 +218,115 @@ class CodexAuthTest(unittest.TestCase):
                 prepare(tmp)
             self.assertFalse((Path(tmp)/"auth.json").exists())
 
-    def test_codex_link_requires_both_rollout_and_matching_native_index(self):
-        ref = "01234567-1234-1234-1234-123456789abc"
+    def test_login_records_only_local_public_history(self):
         store = self.home/"board.sqlite"
         store.touch()
         call = conversations.Conversation(store,1,"分析","codex","只读分析",1,[],{})
-        with patch("codex_auth._status",return_value="login"):
-            choice = self.detect()
-        with codex_auth.session_home(choice,call) as folder, tempfile.TemporaryDirectory() as tmp:
-            args, env, _ = adapters._native_request("codex",self.app,False,tmp,"test","分析",auth=choice,home=folder)
-            self.assertNotIn("--ephemeral",args)
-            self.assertIn("sqlite_home="+json.dumps(str(self.home),ensure_ascii=False),args)
-            self.assertEqual(env["CODEX_HOME"],str(folder))
-            self.assertNotEqual(folder,self.home)
-            (folder/"auth.json").symlink_to(self.source)
-            rollout = folder/"sessions/2026/01/01"/("rollout-test-"+ref+".jsonl")
-            rollout.parent.mkdir(parents=True)
-            rollout.touch()
-            self.assertFalse(conversations._registered(folder,self.home,ref))
-            db = sqlite3.connect(self.home/"state_5.sqlite")
-            try:
-                db.execute("CREATE TABLE threads(id TEXT,rollout_path TEXT)")
-                db.execute("INSERT INTO threads VALUES(?,?)",(ref,str(rollout)))
-                db.commit()
-            finally:
-                db.close()
-            call.feed(dict(type="thread.started",thread_id=ref))
-        call.finish(dict(ref=ref,text="OK"),False,None)
-        self.assertTrue(call.data["native"])
-        self.assertFalse((folder/"auth.json").exists())
-        self.assertTrue(rollout.exists())
-        self.assertFalse(conversations._registered(folder,self.home,"../invalid"))
+        self.exe.write_text("#!"+sys.executable+"\n"+r"""
+import os, sys
+from pathlib import Path
+home = Path(os.environ["CODEX_HOME"])
+assert home == Path(os.environ["HOME"])
+assert (home/"auth.json").is_symlink()
+assert "--ephemeral" in sys.argv and not any("sqlite_home" in arg for arg in sys.argv)
+assert "memories.generate_memories=false" in sys.argv and "memories.use_memories=false" in sys.argv
+assert "CODEX_API_KEY" not in os.environ
+sys.stdin.read()
+print('{"type":"thread.started","thread_id":"test"}')
+print('{"type":"item.completed","item":{"type":"reasoning","text":"hidden"}}')
+print('{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}')
+print('{"type":"turn.completed","usage":{"input_tokens":2,"output_tokens":3}}')
+""")
+        self.exe.chmod(0o700)
+        with patch("codex_auth._status",return_value="login"), patch("codex_auth.subprocess.run") as probe:
+            result = adapters.run_agent("codex",self.app,"问题",5,auth=self.detect(),conversation=call)
+        call.finish(result,False,None)
+        self.assertFalse(Path(probe.call_args.kwargs["env"]["CODEX_HOME"]).exists())
+        self.assertFalse(store.with_suffix(".runs").exists())
+        self.assertEqual(self.source.read_bytes(),b"synthetic")
+        self.assertFalse(call.data["native"])
+        self.assertEqual(call.data["tokens"],5)
+        self.assertNotIn("hidden",str(call.data))
+        self.assertEqual([e["text"] for e in call.data["events"]],["OK"])
+
+    def test_legacy_native_link_is_disabled_without_changing_saved_record(self):
+        store = self.home/"board.sqlite"
+        store.touch()
+        call = conversations.Conversation(store,1,"分析","codex","只读分析",1,[],{})
+        call.data["native"] = True
+        call.finish(dict(ref="old",text="原有答复"),False,None)
+        db = sqlite3.connect(store)
+        try:
+            row, = conversations.history(db,dict(id=1,events=[]))
+            self.assertFalse(row["native"])
+            self.assertEqual((row["ref"],row["events"][0]["text"]),("old","原有答复"))
+            self.assertTrue(json.loads(db.execute("SELECT data FROM role_sessions").fetchone()[0])["native"])
+        finally:
+            db.close()
 
 
 class LiveConversationTest(unittest.TestCase):
+    def test_mask_secrets_preserves_usage_and_structured_replies(self):
+        usage = "消耗 token: 5000，剩余 Token：42"
+        result = usage+'，API_KEY：example-key password = "abc def"'
+        for text in (result, "token:5000", "消耗 token: 5000abc", "消耗 token=5000",
+                     'password = "abc def', "secret='abc def'", "API_KEY：“abc def”", "API Key：abc",
+                     r'{"result":"password = \"abc def'):
+            visible = conversations._visible(text)
+            self.assertIn("已遮盖",visible)
+            self.assertNotRegex(visible,"example-key|abc|def|(?<!消耗 token: )5000")
+        self.assertEqual(conversations._visible(usage),usage)
+        self.assertEqual(conversations._visible("used token: 42"),"used token: 42")
+        original = dict(status="done",result=result,other=[dict(api_key="abc def")])
+        public = json.loads(conversations._visible(json.dumps(original)))
+        self.assertEqual(public["status"],"done")
+        self.assertIn(usage,public["result"])
+        self.assertNotRegex(str(public),"example-key|abc|def")
+        self.assertEqual(public["other"],[dict(api_key="[已遮盖]")])
+
+    def test_history_masks_legacy_messages_without_rewriting_saved_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp)/"board.sqlite"
+            store.touch()
+            call = conversations.Conversation(store,1,"分析","codex","",1,[],{},defer=True)
+            call.data.update(goal="API_KEY：legacy-value",status="completed",
+                             events=[dict(kind="message",text='password = "legacy value"')])
+            call.flush(force=True)
+            db = sqlite3.connect(store)
+            try:
+                row, = conversations.history(db,dict(id=1,events=[]))
+                self.assertNotRegex(str(row),"legacy|value")
+                self.assertIn("已遮盖",row["goal"])
+                self.assertIn("已遮盖",row["events"][0]["text"])
+                self.assertIn("legacy-value",db.execute("SELECT data FROM role_sessions").fetchone()[0])
+            finally:
+                db.close()
+
+    def test_delivery_path_requires_local_verified_file_and_keeps_preview_masked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp)/"board.sqlite"
+            folder = store.with_suffix(".runs")/"1"
+            folder.mkdir(parents=True)
+            ref = "run-0123456789abcdef"
+            content = b"Result\nAPI_KEY=fixture\n"
+            digest = hashlib.sha256(content).hexdigest()
+            task = dict(id=1,delivery=1,artifact="sha256:"+digest,
+                        events=[dict(action="submit",agent="Local",ref=ref,note="/wrong/path")])
+            for suffix, kind in ((".md","report"),(".patch","patch")):
+                path = folder/(ref+"-"+digest[:16]+suffix)
+                path.write_bytes(content)
+                result = conversations.delivery(store,task)
+                self.assertEqual((result["kind"],result["path"]),(kind,str(path.absolute())))
+                self.assertNotIn("fixture",result["text"])
+                self.assertIn("已遮盖",result["text"])
+                path.write_bytes(content+b"changed")
+                self.assertIsNone(conversations.delivery(store,task))
+                path.unlink()
+                store.write_bytes(content)
+                path.symlink_to(store)
+                self.assertIsNone(conversations.delivery(store,task))
+                path.unlink()
+
     def test_codex_public_updates_replace_one_row_before_completion(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Path(tmp)/"task.sqlite"
@@ -317,6 +393,32 @@ class LiveConversationTest(unittest.TestCase):
         call.finish(None,True,None)
         self.assertTrue(call.data["events"][-2]["interrupted"])
 
+    def test_complete_message_without_a_successful_turn_stays_unconfirmed(self):
+        for reconnect in (True,False):
+            call = conversations.Conversation(None,None,"分析","codex","",1,[],{})
+            call.feed(dict(type="thread.started",thread_id="one"))
+            item = dict(type="agent_message",id="a",text="答复")
+            call.feed(dict(type="item.completed",item=item))
+            if reconnect:
+                call.feed(dict(type="error",message="Reconnecting... 1/5"))
+                call.feed(dict(type="item.completed",item=item))
+                call.feed(dict(type="turn.completed"))
+                call.finish(dict(ref="one",text="答复"),False,None)
+                self.assertNotIn("interrupted",call.data["events"][-1])
+            else:
+                call.finish(None,False,"网络中断")
+            self.assertTrue(call.data["events"][0]["interrupted"])
+
+    def test_final_repeated_after_commentary_is_one_answer(self):
+        call = conversations.Conversation(None,None,"分析","codex","",1,[],{})
+        call.feed(dict(type="thread.started",thread_id="one"))
+        for phase in ("commentary","final_answer"):
+            call.feed(dict(type="item.completed",item=dict(type="agent_message",phase=phase,text="答复")))
+        call.finish(dict(ref="one",text="答复"),False,None)
+        row, = call.data["events"]
+        self.assertNotIn("commentary",row)
+        self.assertEqual(row["text"],"答复")
+
     def test_dsh_public_text_and_final_are_not_duplicated(self):
         call = conversations.Conversation(None,None,"分析","dsh","",1,[],{})
         call.feed(dict(type="session",sessionId="one"))
@@ -332,10 +434,39 @@ class LiveConversationTest(unittest.TestCase):
         call.feed(dict(type="final",sessionId="wrong",reason=dict(kind="completed"),text="hidden other"))
         call.feed(dict(type="final",sessionId="one",reason=None,text="hidden incomplete"))
         call.feed(dict(type="text",text="公开回答"))
+        call.feed(dict(type="final",id="terminal",sessionId="one",reason=dict(kind="completed"),text="公开回答"))
         call.feed(dict(type="final",sessionId="one",reason=dict(kind="completed"),text="公开回答"))
         call.finish(dict(ref="one",text="公开回答"),False,None)
         self.assertNotIn("hidden",str(call.data))
         self.assertEqual([e["text"] for e in call.data["events"] if e["kind"]=="message"],["进度","公开回答"])
+
+    def test_eof_final_without_newline_replaces_draft(self):
+        call = conversations.Conversation(None,None,"分析","dsh","",1,[],{})
+        events = [dict(type="session",sessionId="one"),dict(type="text",id="a",delta="答"),
+                  dict(type="final",sessionId="one",reason=dict(kind="completed"),text="答复")]
+        stream = b"\n".join(json.dumps(e).encode() for e in events)
+        with subprocess.Popen([sys.executable,"-I","-B","-c","import sys;sys.stdout.buffer.write(sys.stdin.buffer.read())"],
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE) as proc:
+            output = adapters._exchange(proc,stream,4,None,adapters._Progress(None,0,call))
+        call.finish(adapters._answer("dsh",output),False,None)
+        self.assertEqual([e["text"] for e in call.data["events"]],["答复"])
+        self.assertNotIn("partial",call.data["events"][0])
+
+    def test_incomplete_terminals_do_not_publish_a_result(self):
+        start = dict(type="thread.started",thread_id="one")
+        item = dict(type="agent_message",text="未完成")
+        answer = dict(type="item.completed",item=item)
+        end = dict(type="turn.completed")
+        for flag in ("partial","truncated"):
+            partial = {flag:True}
+            for stream in ([start,dict(answer,**partial),end], [start,dict(answer,item=dict(item,**partial)),end],
+                           [start,answer,dict(end,**partial)]):
+                with self.assertRaises(ValueError):
+                    adapters._answer("codex",b"\n".join(json.dumps(e).encode() for e in stream))
+            stream = [dict(type="session",sessionId="one"),
+                      dict(type="final",reason=dict(kind="completed"),text="未完成",**partial)]
+            with self.assertRaises(ValueError):
+                adapters._answer("dsh",b"\n".join(json.dumps(e).encode() for e in stream))
 
     def test_stream_limits_and_unfinished_items_do_not_complete_a_turn(self):
         call = conversations.Conversation(None,None,"分析","codex","",1,[],{})
@@ -347,6 +478,7 @@ class LiveConversationTest(unittest.TestCase):
         self.assertLessEqual(len(call.drafts),24)
         old = dict(type="item.completed",item=dict(type="agent_message",text="较早回复"))
         for latest in (dict(old,type="item.updated"),dict(old,truncated=True),dict(old,thread_id="other"),
+                       dict(old,item=dict(type="command_execution",exit_code=0)),
                        dict(old,item=dict(old["item"],phase="commentary"))):
             stream = [dict(type="thread.started",thread_id="one"),old,latest,dict(type="turn.completed")]
             with self.assertRaises(ValueError):
