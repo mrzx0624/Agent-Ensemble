@@ -101,6 +101,9 @@ async function detectAuth(){
   updateAuthViews();
 }
 document.addEventListener('change',e=>{
+  if(e.target.matches('select[data-round]')&&e.target.dataset?.taskId===String(current?.id)){
+    selectChat(e.target.value);return;
+  }
   if(!e.target.matches('select[data-auth]')||tabAgent!=='codex'||pendingPrompt?.busy)return;
   authChoice=authMode(e.target.value);
   clearRunError();
@@ -166,7 +169,6 @@ function badge(t){
   const color=t.control==='terminated'?'blocked':t.control||stoppedLabel(t)?'warning':s==='done'?'done':s==='active'?'activeState':['hold','stopping'].includes(s)?'blocked':checks.includes(s)?'warning':'';
   return `<span class="state ${color}"><i class="dot"></i>${stageName(t)}</span>`;
 }
-const pretty=([agent,ref])=>esc(({__proto__:null,local:'本机',codex:'Codex',dsh:'DSH'})[agent]||agent)+' · '+esc(ref);
 function headers(){return {Authorization:'Bearer '+token}}
 async function api(name,data){
   if(directoryHold&&name!=='state')throw Error(directoryHint);
@@ -208,6 +210,7 @@ function index(){
   if(focused.key)$('tabs').querySelector('[data-key="'+focused.key+'"]')?.focus({preventScroll:true});
 }
 function welcome(){
+  clearRoleShelf();
   $('actions').hidden=true;
   if($('content').querySelector('.quickTask'))return;
   $('content').innerHTML=`<div class="intro">
@@ -331,25 +334,48 @@ function teamList(team,active=false){
     `<details class="small"><summary>当时分工 · ${team.length} 个步骤</summary>${rows}</details>`;
 }
 const refLabel=e=>e.agent.toLowerCase()!=='local'?'会话 ID':/^run-[a-f0-9]{16}$/i.test(e.ref)?'调度 ID':'本机署名';
-function record(e){
-  const ref=esc(e.ref);
-  const latest=e.seq===current.rev&&current.state!=='done';
+// 只合并同一次自动执行中相邻的常规调度。停写原因、异常和复核独立展示。
+function routineDispatch(e){
+  return refLabel(e)==='调度 ID'&&!e.control&&!e.review_detail&&!e.inference&&
+    (e.action==='claim'||e.action==='note'&&/^(?:启动会话 · |恢复 \d+\/\d+ 步|继续规划，|目录内容有变化，按当前内容重新执行)/.test(e.note));
+}
+function recordBody(e,grouped){
+  const ref=String(e.ref||'');
   return `<div class="record" tabindex="-1" id="record-${e.seq}">
-    ${roleIcon(e.role)}
-    <div class="grow">
-      <div class="recordHead"><strong>${esc(e.role)}</strong><span class="muted">${labels[e.action]}</span>
-      <span class="tag">${esc(e.agent)}</span>${latest?'<span class="latest">最新</span>':''}${time(e.at)}</div>
+      ${grouped?'<div class="recordHead">'+labels[e.action]+time(e.at)+'</div>':''}
       ${inference(e.inference)}
       <p class="body note">${esc(e.note)}</p>${teamList(e.team)}
       ${e.review_detail?'<details><summary>完整复核证据</summary><p class="body note">'+esc(e.review_detail)+'</p></details>':''}
       ${e.action==='submit'&&e.artifact?'<div class="ref">产物版本 <code>'+esc(e.artifact)+'</code></div>':''}
-      <div class="group small" style="margin-top:6px"><span>#${e.seq}</span>
+      <div class="group small"><span>#${e.seq} · ${esc(e.agent)}</span>
        ${(e.sources||[e.parent]).filter(n=>n&&n!==e.delivery).map(n=>button('jump','承接 #'+n,'link','','data-seq="'+n+'" title="'+esc(current.events[n-1]?.role)+'"')).join('')}
        ${e.delivery&&e.delivery!==e.seq?button('jump','交付 #'+e.delivery,'link','','data-seq="'+e.delivery+'"'):''}
-       <button class="link" style="font-size:12px;max-width:100%" title="复制${refLabel(e)} · ${ref}" data-ref="${e.seq}"><span class="clip">${refLabel(e)==='调度 ID'?'调度 ID':ref.length>24?ref.slice(0,10)+'…'+ref.slice(-6):ref}</span>${icon('copy')}</button>
+       <button class="link" title="复制${refLabel(e)} · ${esc(ref)}" data-ref="${e.seq}"><span class="clip">${refLabel(e)==='调度 ID'?'调度 ID':esc(ref.length>24?ref.slice(0,10)+'…'+ref.slice(-6):ref)}</span>${icon('copy')}</button>
        ${current.state!=='done'&&!current.control?iconBtn('reply','回应这条记录','reply','data-seq="'+e.seq+'"'):''}
       </div>
-    </div></div>`;
+    </div>`;
+}
+function record(e,rows=[e]){
+  const grouped=rows.length>1;
+  let title=e.role,label=e.action==='note'?'':labels[e.action],preview=e.note||'';
+  if(routineDispatch(e)){
+    const supplement=rows.find(r=>r.action==='claim'&&r.note.startsWith('补充资料 · '));
+    const resume=rows.find(r=>/^(?:恢复 |继续规划|目录内容有变化)/.test(r.note));
+    title=resume?'继续执行':rows.some(r=>r.action==='claim')?'开始执行':'启动会话';
+    label=grouped?rows.length+' 条调度':e.team?.length?e.team.length+' 个步骤':'';
+    preview=supplement?supplement.note.split('\n')[0]:'';
+  }else if(refLabel(e)==='调度 ID'&&/^运行停止/.test(preview)){
+    preview=interruptionReason({events:[e]});
+    title=preview.startsWith('待补充')?'待补充':'执行停止';
+    label='';preview=preview.replace(/^待补充\s*·\s*/,'');
+  }else if(e.action==='submit'&&/^基线 .+\n.+\n/.test(preview)){
+    preview=preview.split('\n').slice(2).join(' ');
+  }
+  preview=preview.replace(/(?:plain:|sha256:)?\b[a-f0-9]{32,}\b/gi,'…');
+  return `<details class="recordGroup">
+    <summary>${roleIcon(e.role)}<strong>${esc(title)}</strong>${label?'<span class="muted">'+esc(label)+'</span>':''}
+      ${time(e.at)}${preview?'<span class="recordPreview">'+esc(preview)+'</span>':''}</summary>
+    ${rows.map(row=>recordBody(row,grouped)).join('')}</details>`;
 }
 function sessions(t){
   const groups=new Map();
@@ -365,21 +391,26 @@ const chatKinds={__proto__:null,message:'回复',tool:'工具',status:'动态',e
 const effortNames={__proto__:null,low:'低',medium:'中',high:'高',xhigh:'超高',max:'最高'};
 const inProgress=c=>c.status==='running'||c.status==='starting';
 const chatTime=iso=>iso?`<time datetime="${esc(iso)}" title="${esc(new Date(iso).toLocaleString())}">${esc(new Date(iso).toLocaleTimeString('zh-CN',{hour12:false}))}</time>`:'';
-function chatHeading(c,name,asking=false){
-  const agent=({__proto__:null,codex:'Codex',dsh:'DSH',external:'自定义程序'})[c.agent]||c.agent;
-  const model=(name,level)=>[name,level&&'推理 '+(effortNames[level]||level)].filter(Boolean).join(' · ');
-  const request=model(c.model,c.effort),actual=model(c.actual_model,c.actual_effort);
+function chatState(c,asking=false){
+  const events=c.events||[];
   const reconnecting=inProgress(c)&&c.reconnecting;
   const tone=reconnecting||asking?'warning':inProgress(c)?'activeState':c.status==='completed'?'done':'warning';
-  const label=c.redirected?'已调整':asking?'待你回复':reconnecting?'正在重连':
-    inProgress(c)&&c.events.some(e=>e.kind==='message'&&e.partial&&!e.interrupted)?'正在回复':
-    c.status==='running'&&!c.events.some(e=>e.kind==='message'||e.kind==='tool')?'等待回复':chatStatus[c.status]||'待确认';
+  const label=c.redirected||c.status==='redirected'?'已调整':asking?'待你回复':reconnecting?'正在重连':
+    inProgress(c)&&events.some(e=>e.kind==='message'&&e.partial&&!e.interrupted)?'正在回复':
+    c.status==='running'&&!events.some(e=>e.kind==='message'||e.kind==='tool')?'等待回复':chatStatus[c.status]||'待确认';
+  return {tone,label};
+}
+const chatAgent=c=>({__proto__:null,codex:'Codex',dsh:'DSH',external:'自定义程序'})[c.agent]||c.agent;
+function chatHeading(c,name,asking=false){
+  const agent=chatAgent(c),{tone,label}=chatState(c,asking);
+  const model=(name,level)=>[name,level&&'推理 '+(effortNames[level]||level)].filter(Boolean).join(' · ');
+  const request=model(c.model,c.effort),actual=model(c.actual_model,c.actual_effort);
   return `${roleIcon(name)}<span class="grow"><strong>${esc(name)}</strong> <small>${esc(agent)}${c.step?' · 步骤 '+esc(c.step):''}</small>
     <small class="chatModel">${actual?'回报 '+esc(actual):request?'请求 '+esc(request):'由客户端选模'}</small></span>
     <span class="chatState"><span class="state ${tone}"><i class="dot"></i>${label}</span>${chatTime(c.updated||c.started)}</span>`;
 }
 function chatLinks(c){
-  const ref=c.ref?button('copySession','复制会话 ID','link','copy',`data-id="${esc(c.id)}" title="${esc(c.ref)}"`):'';
+  const ref=c.ref?iconBtn('copySession','复制会话 ID','copy',`data-id="${esc(c.id)}"`):'';
   const open=!inProgress(c)?button('readChat','回看对话','link','',`data-id="${esc(c.id)}"`):
     c.agent==='codex'?'隔离会话 · 仅在万籁有声查看':'';
   return `${open}${ref}`;
@@ -537,7 +568,7 @@ function userRequest(t){
 }
 // 草稿只保留在当前窗口，按调用分开。会话切换和任务刷新不能误投给另一位角色。
 const chatSelection=new Map(),directions=new Map(),answers=new Map(),sending=new Set();
-function clearChatState(){chatSelection.clear();directions.clear();answers.clear();sending.clear();trashView=null}
+function clearChatState(){clearRoleShelf();chatSelection.clear();directions.clear();answers.clear();sending.clear();trashView=null}
 function effortChoices(levels,value){
   return levels.map(level=>`<option value="${esc(level)}"${value===level?' selected':''}>推理 · ${esc(effortNames[level]||level)}</option>`).join('');
 }
@@ -605,9 +636,66 @@ function bindSteering(t,c){
 }
 const chatFocusable='summary,button,a,[tabindex],textarea,select';
 // 只有原本在末尾时才跟随新事件。
+const readingOffsets=new Map();
+function clearRoleShelf(){
+  readingOffsets.clear();
+  $('roleShelf').hidden=true;
+  $('roleList').innerHTML='';
+  $('roleList').renderedRoles=null;
+  $('roleCount').textContent='';
+}
+function chatNames(t){
+  return new Map(t.conversations.map(c=>{
+    const label=c.role_label||t.events.find(e=>c.ref&&e.ref===c.ref&&e.agent.toLowerCase()===c.agent)?.role||c.role;
+    return [c.id,label==='开发'&&c.step?'开发 · 步骤 '+c.step:label];
+  }));
+}
+// 左侧按角色聚合，右侧按会话区分。点击角色默认定位正在工作的会话或最近一轮。
+function roleGroups(chats,names){
+  const groups=new Map();
+  for(const c of chats){
+    const name=names.get(c.id);
+    if(!groups.has(name))groups.set(name,[]);
+    groups.get(name).push(c);
+  }
+  return groups;
+}
+function roleButtons(t,groups,chosen){
+  return [...groups].map(([name,rounds])=>{
+    const c=rounds.filter(inProgress).at(-1)||rounds.at(-1);
+    const {tone,label}=chatState(c,t.question&&c===t.conversations.at(-1));
+    const latest=c.events.slice().reverse().find(e=>e.kind==='message'&&e.text);
+    const snippet=(latest&&chatLine(latest,c)?.text)||maskChat(c.goal||'')||chatAgent(c);
+    const badge=rounds.length>1?`<small class="roleRounds">${rounds.length} 次</small>`:'';
+    return `<button type="button" data-do="selectChat" class="roleChoice" data-task-id="${esc(t.id)}" data-id="${esc(c.id)}" aria-pressed="${rounds.includes(chosen)}" aria-controls="conversations">
+      ${roleIcon(name)}<span class="roleInfo"><strong class="clip">${esc(name)}</strong>${badge}
+      <small class="clip">${esc(snippet.slice(0,90))}</small></span>
+      <span class="state ${tone}"><i class="dot"></i>${esc(label)}</span></button>`;
+  }).join('');
+}
+function showRoleShelf(t,groups,html){
+  const list=$('roleList'),count=groups.size;
+  $('roleShelf').hidden=false;
+  $('roleCount').textContent=(t.hasEarlier?'最近 ':'')+count+' 位 · 任务 #'+t.id;
+  if(list.renderedRoles===html)return;
+  const focus=list.contains?.(document.activeElement)?document.activeElement.dataset.id:null;
+  const scroll=list.scrollTop;
+  list.innerHTML=html;
+  list.renderedRoles=html;
+  list.scrollTop=scroll;
+  if(focus)[...list.querySelectorAll('button')].find(b=>b.dataset.id===focus)?.focus({preventScroll:true});
+}
+function roundMenu(t,rounds,c){
+  if(rounds.length<2)return '';
+  return `<select class="roundMenu" data-round data-task-id="${esc(t.id)}" aria-label="切换当前角色的会话">${rounds.map((item,i)=>{
+    const turn=roundName(t,rounds,item);
+    const detail=[turn,item.step?'步骤 '+item.step:'',chatAgent(item),chatState(item).label].filter(Boolean);
+    return `<option value="${esc(item.id)}"${item===c?' selected':''}>${esc(detail.join(' · '))}</option>`;
+  }).reverse().join('')}</select>`;
+}
 function chatPositions(t){
   const panel=$('conversations'),positions=new Map();
-  if(panel?.dataset?.taskId===String(t.id))for(const card of panel.querySelectorAll('details')){
+  if(panel?.dataset?.taskId===String(t.id))for(const card of panel.querySelectorAll('details.conversation')){
     const log=card.querySelector('.chatLog');
     positions.set(card.dataset.call,{open:card.open,scroll:log.scrollTop+log.clientHeight>=log.scrollHeight-5?null:log.scrollTop,
       focus:[...card.querySelectorAll(chatFocusable)].indexOf(document.activeElement),
@@ -638,35 +726,44 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
   if(hint&&t.running)hint.textContent=activity(t);
   const panel=$('conversations'),chats=t.conversations||[];
   if(!chats.length){
+    clearRoleShelf();
     const wait=collectingForecast(t)?'正在向 Open-Meteo 查询公开预报…':'正在等待客户端返回会话信息…';
     panel.innerHTML=runBusy(t)||t.question?userRequest(t)+(runBusy(t)?`<div class="small" role="status">${wait}</div>`:''):'';
     return;
   }
-  const names=new Map(chats.map(c=>[c.id,c.role_label||t.events.find(e=>c.ref&&e.ref===c.ref&&e.agent.toLowerCase()===c.agent)?.role||c.role]));
+  const names=chatNames(t),groups=roleGroups(chats,names);
   const active=chats.filter(inProgress);
   const listRole=$('taskList').querySelector(`[data-task-role="${t.id}"]`);
   if(listRole&&active.length){
-    listRole.textContent=active.length>1?active.length+' 个角色工作中':names.get(active[0].id);
+    listRole.textContent=active.length>1?active.length+' 个会话进行中':names.get(active[0].id);
     listRole.title=active.map(x=>names.get(x.id)).join('、');
   }
   const pinned=chats.find(c=>c.id===chatSelection.get(t.id));
   const c=pinned||active.at(-1)||chats.at(-1),name=names.get(c.id);
+  const roles=roleButtons(t,groups,c);
+  showRoleShelf(t,groups,roles);
   const asking=c===chats.at(-1)&&canReply(t)&&c.status==='completed';
   const renderEvent=e=>chatEvent(e,c,asking?t.question:'');
   const body=()=>userRequest(t)+c.events.map(renderEvent).join('');
   const old=previous.find(x=>x.id===c.id),saved=positions.get(c.id);
-  const card=panel.querySelectorAll('details')[0];
+  const card=panel.querySelectorAll('details.conversation')[0];
   const stable=old&&card?.dataset.call===c.id&&old.role_label===c.role_label&&old.goal===c.goal&&old.truncated===c.truncated&&
     JSON.stringify(old.adjust)===JSON.stringify(c.adjust)&&JSON.stringify(old.prior)===JSON.stringify(c.prior);
-  const graphKey=list=>JSON.stringify(list.map(x=>[x.id,x.status,x.redirected,x.role_label,x.prior,x.step]));
+  const graphKey=list=>JSON.stringify(list.map(x=>[x.id,x.status,chatState(x).label,x.redirected,x.role_label,x.prior,x.step,x.goal,x.agent]));
   function overview(){
     const follow=pinned&&chats.length>1&&(active.length||pinned!==chats.at(-1))?
       button('followChat',active.length?'跟随进度':'查看最新回复','link'):'';
-    return `<div class="between"><h2>${t.running||active.length?'实时会话':'会话记录'}</h2>
-      <div class="group small">${follow}${active.length?active.length+' 个进行中 · ':''}共 ${t.conversationCount||chats.length} 个会话
-        ${chats.length>1?button('chatIndex','查找对话','link','search'):''}</div></div>`+
-      (t.hasEarlier?`<small>关系图显示最近 ${chats.length} 个会话，更早的记录可在「查找对话」中加载。</small>`:'')+
-      (chats.length>1?roleTopology(t,c.id):'');
+    return `<div class="chatToolbar">
+        <h2>${t.running||active.length?'实时会话':'会话记录'}</h2>${roundMenu(t,groups.get(name),c)}
+        <div class="group small">${follow}
+          ${chats.length>1?button('chatIndex','查找对话','link','search'):''}
+          ${button('toggleGraph','分工架构','link graphToggle','branch','aria-controls="roleGraph" aria-expanded="false"')}</div>
+      </div>
+      <section id="roleGraph" aria-label="分工架构">
+        <div class="between"><h2>分工架构</h2><small>共 ${t.conversationCount||chats.length} 个会话</small></div>
+        ${roleTopology(t,c.id,names,groups)}
+        ${t.hasEarlier?`<small>已显示最近 ${chats.length} 个会话，可在「查找对话」中加载更早记录。</small>`:''}
+      </section>`;
   }
   for(const chat of chats)if(!inProgress(chat)){
     sending.delete(chat.id);
@@ -674,10 +771,11 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
   }
   if(stable){
     if(graphKey(previous)!==graphKey(chats)){
-      const graph=panel.querySelector('.roleTopology');
+      const scroll=panel.querySelector('.roleTopology')?.scrollTop;
       panel.firstElementChild.innerHTML=overview();
       const next=panel.querySelector('.roleTopology');
-      if(graph&&next){next.scrollLeft=graph.scrollLeft;next.scrollTop=graph.scrollTop}
+      if(next&&scroll!=null)next.scrollTop=scroll;
+      reflectGraphState(panel);
     }
     if(JSON.stringify(old)===JSON.stringify(c))return;
     card.querySelector('summary').innerHTML=chatHeading(c,name,asking);
@@ -703,16 +801,14 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
         <div class="chatLinks group small">${chatLinks(c)}</div>
       </details>`;
     bindSteering(t,c);
-    const graph=panel.querySelector('.roleTopology'),node=graph?.querySelector('button[aria-pressed=true]');
-    if(node&&graph.clientWidth){
-      graph.scrollLeft=node.offsetLeft-graph.offsetLeft-(graph.clientWidth-node.offsetWidth)/2;
-      graph.scrollTop=node.offsetTop-graph.offsetTop-(graph.clientHeight-node.offsetHeight)/2;
-    }
+    reflectGraphState(panel);
+    revealSelection(panel.querySelector('.roleTopology'));
+    revealSelection($('roleList'));
   }
-  for(const next of panel.querySelectorAll('details')){
+  for(const next of panel.querySelectorAll('details.conversation')){
     if(next.open){
       const log=next.querySelector('.chatLog');
-      log.scrollTop=saved?.scroll??log.scrollHeight;
+      log.scrollTop=saved?.scroll??(saved?log.scrollHeight:readingOffsets.get(c.id)??log.scrollHeight);
     }
     if(!stable&&saved?.focus>=0&&!modal.open){
       const field=next.querySelectorAll(chatFocusable)[saved.focus];
@@ -721,22 +817,37 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
     }
   }
 }
+function revealSelection(list){
+  const node=list?.querySelector('button[aria-pressed=true]');
+  if(!node||!list.clientHeight)return;
+  const y=node.getBoundingClientRect().top-list.getBoundingClientRect().top;
+  if(y<0||y+node.offsetHeight>list.clientHeight)list.scrollTop+=y-(list.clientHeight-node.offsetHeight)/2;
+}
+function reflectGraphState(panel){
+  panel.querySelector('.graphToggle')?.setAttribute?.('aria-expanded',String(panel.classList.contains?.('showGraph')===true));
+}
 function selectChat(id){
   if(!current?.conversations?.length)return;
   if(id){
     if(!current.conversations.some(c=>c.id===id))return;
     chatSelection.set(current.id,id);
   }else chatSelection.delete(current.id);
-  const positions=chatPositions(current);
+  const panel=$('conversations'),positions=chatPositions(current);
+  panel.classList.remove('showGraph');
+  for(const [key,saved] of positions){
+    if(saved.scroll==null)readingOffsets.delete(key);
+    else readingOffsets.set(key,saved.scroll);
+  }
   for(const saved of positions.values()){saved.open=true;saved.focus=-1}
   renderConversations(current,[],positions);
-  const panel=$('conversations');
-  const card=panel.querySelector('details');
+  const card=panel.querySelector('details.conversation');
   if(card){
     card.open=true;
     const summary=card.querySelector('summary');
     summary.focus({preventScroll:true});
-    summary.scrollIntoView({block:'nearest'});
+    const viewport=$('content').getBoundingClientRect?.(),bounds=card.getBoundingClientRect?.();
+    if(viewport&&bounds&&(bounds.top<viewport.top||bounds.top+Math.min(bounds.height,230)>viewport.bottom))
+      panel.scrollIntoView({block:'start'});
   }
 }
 function showSessions(t){
@@ -958,7 +1069,7 @@ let traceId,traceSeq,traceTab,traceLimit;
 function trace(t){
   traceId=t.id;traceTab='graph';traceLimit=30;
   traceSeq=[...t.events].reverse().find(e=>e.sources?.length>1)?.seq||t.rev;
-  popup('协作脉络',`<p>#${t.id} · ${esc(t.title)}</p>
+  popup('追溯交接',`<p>#${t.id} · ${esc(t.title)}</p>
     <div class="tabs traceTabs">${[['graph','关系图'],['history','时间线'],['evidence','复核证据']].map(([id,label])=>button('traceTab',label,'','','data-tab="'+id+'"')).join('')}</div>
     <div id="traceBody"></div>`);
   fillTrace(t);
@@ -1030,7 +1141,31 @@ function nextHint(t,children){
 }
 function timeline(t){
   const rows=orderNewest?t.events.slice(-visibleEvents).reverse():t.events.slice(0,visibleEvents);
-  return rows.map(record).join('')+(rows.length<t.events.length?'<div class="more">'+button('moreEvents','显示更多 · 还有 '+(t.events.length-rows.length)+' 条','link')+'</div>':'');
+  const groups=[];
+  for(const e of rows){
+    const last=groups.at(-1);
+    if(last&&e.ref===last[0].ref&&routineDispatch(e)&&routineDispatch(last[0]))last.push(e);
+    else groups.push([e]);
+  }
+  return groups.map(group=>record(orderNewest?group[0]:group.at(-1),group)).join('')+
+    (rows.length<t.events.length?'<div class="more">'+button('moreEvents','显示更多 · 还有 '+(t.events.length-rows.length)+' 条','link')+'</div>':'');
+}
+function timelineState(){
+  return [...document.querySelectorAll('.recordGroup[open] .record')].map(row=>
+    [row.id,[...row.querySelectorAll('details')].map(x=>x.open)]);
+}
+function restoreTimeline(saved){
+  for(const [id,opened] of saved){
+    const row=$(id);
+    if(!row)continue;
+    row.closest('.recordGroup').open=true;
+    row.querySelectorAll('details').forEach((x,i)=>x.open=!!opened[i]);
+  }
+}
+function refreshTimeline(){
+  const saved=timelineState();
+  $('content').querySelector('.timeline').innerHTML=timeline(current);
+  restoreTimeline(saved);
 }
 function unpinMissingChat(t){
   const selectedId=chatSelection.get(t.id);
@@ -1088,6 +1223,7 @@ function draw(t){
   const issue=!runBusy(t)&&!runErrors.has(t.id)&&t.rev===1&&(t.launch_issue||(launchNotice?.id===t.id&&launchNotice.state===t.state&&launchNotice.reason));
   const oldLoginIssue=/不(?:读取|沿用)桌面登录|未检测到可用的 Codex 登录|指定的 (?:Codex 登录|API Key) 不可用/.test(issue)&&!/DSH|DEEPSEEK/i.test(issue);
   const positions=chatPositions(t);
+  const graphOpen=$('conversations')?.dataset?.taskId===String(t.id)&&$('conversations').classList.contains?.('showGraph');
   const priorResult=detail.querySelector('.resultPreview');
   // 跟随执行时，优先显示新交付。回看旧对话或手动翻阅证据时不抢位置。
   const arrival=t.deliveryResult&&!priorResult||t.question&&!detail.querySelector('.interrupted');
@@ -1107,7 +1243,7 @@ function draw(t){
    ${issue&&!oldLoginIssue?`<p class="warning body" role="status">${esc(issue)}</p>`:''}
    ${interrupted(t)}
    ${deliveryPreview(t)}
-   <section id="conversations" data-task-id="${t.id}" aria-label="执行会话"></section>
+   <section id="conversations" data-task-id="${t.id}" aria-label="执行会话"${graphOpen?' class="showGraph"':''}></section>
    ${dependencyLinks(t)}
    <details class="originalPrompt"${!t.conversations?.length&&!t.running&&!t.deliveryResult&&!t.question?' open':''}><summary>需求与验收</summary>
    ${t.prompt?`<h3>原始需求</h3><p class="body">${esc(t.prompt)}</p>`:''}
@@ -1123,13 +1259,9 @@ function draw(t){
    ${children.reverse().map(x=>`<button data-task="${x.id}"><span>#${x.id}　${esc(x.title)}
      ${x.depends_on?.length?'<small>前置 '+x.depends_on.map(id=>'#'+id).join(' · ')+'</small>':''}</span>${badge(x)}</button>`).join('')}</section>`:''}
    <details class="historyPanel"><summary>交接记录　${t.events.length}</summary>
-   <div class="facts"><span class="row">${icon('user')}${esc(t.events[0].role)}　${pretty(t.lead)}</span>
-    ${t.owner?'<span class="row">'+icon('user')+esc([...t.events].reverse().find(e=>e.action==='claim')?.role||'当前执行')+'　'+pretty(t.owner)+'</span>':''}
-    ${t.scope?'<span class="row">'+icon('folder')+esc(t.scope)+'</span>':''}
-    <span>记录版本 ${t.rev}</span></div>
    <div class="between"><div class="group">
-   ${button('sessions',participants+' 组交接','link','user')}
-   ${button('trace','协作脉络','link','branch')}
+   ${button('sessions','参与记录 · '+participants,'link','user')}
+   ${button('trace','追溯交接','link','branch')}
    ${t.control?'':iconBtn('handoff','复制交接','copy')}${iconBtn('export','导出会话索引','download')}</div>
    ${button('order',orderNewest?'最新在前':'最早在前','link')}</div>
    <div class="timeline">${timeline(t)}</div></details>${advanced}</div>`;
@@ -1177,6 +1309,13 @@ function releaseDirectory(){
   try{globalThis.webkit?.messageHandlers?.projectUnavailable?.postMessage('available')}catch{}
 }
 const compact=()=>matchMedia('(max-width:720px)').matches;
+function leaveTask(){
+  current=selected=null;
+  requestSeq++;
+  clearRoleShelf();
+  $('actions').hidden=true;
+  updateSelection();
+}
 function updateSelection(){
   const fresh=loaded&&!tasks.length;
   $('main').classList.toggle('fresh',fresh);
@@ -1189,6 +1328,7 @@ async function sync(focus,seq,source){
   if(directoryHold&&(!source||source!==stream))return;
   if(focus)selected=focus;
   if(current&&current.id!==selected){
+    clearRoleShelf();
     current=null;$('actions').hidden=true;
     $('content').innerHTML='<div class="blank"><p>正在读取任务…</p></div>';
   }
@@ -1244,19 +1384,18 @@ async function sync(focus,seq,source){
     if(different)visibleEvents=30;
     const chatsChanged=different||current.conversationCount!==t.conversationCount||JSON.stringify(current.conversations)!==JSON.stringify(t.conversations);
     if(different||!sameList||current.rev!==t.rev||!sameRun(current,t)||JSON.stringify(current.deliveryResult)!==JSON.stringify(t.deliveryResult)){
-      const keep=[...document.querySelectorAll('.record details[open]')].map(x=>{
-        const row=x.closest('.record');
-        return [row.id,[...row.querySelectorAll('details')].indexOf(x)];
-      });
+      const keep=different?[]:timelineState();
       const reading=!different&&$('content').querySelector('.originalPrompt[open]');
       const historyOpen=!different&&$('content').querySelector('.historyPanel[open]');
+      // 跟踪中的记录若在当前页边缘，新进度到达也保持可见。
+      if(historyOpen&&orderNewest&&keep.length)visibleEvents+=Math.max(0,t.events.length-current.events.length);
       const expanded=!different&&$('content').querySelector('.advanced[open]');
       current=t;draw(t);fillTrace(t);fillSessions(t);
       if(reading)$('content').querySelector('.originalPrompt').open=true;
       if(historyOpen)$('content').querySelector('.historyPanel').open=true;
       const advanced=$('content').querySelector('.advanced');
       if(expanded&&advanced)advanced.open=true;
-      if(!different)for(const [id,i] of keep){const node=$(id)?.querySelectorAll('details')[i];if(node)node.open=true}
+      restoreTimeline(keep);
     }else if(chatsChanged){
       renderConversations(t,current.conversationCount===t.conversationCount?current.conversations:[]);
       current.conversations=t.conversations;
@@ -1506,7 +1645,8 @@ function help(){
     <p>Codex 在隔离副本中生成补丁，检查差异并独立复核，由你决定是否合入。DSH 仅支持只读分析。高影响任务需先经独立监督。客户端、认证或 Git 仓库未就绪时，任务会保留，详情中可查看原因。</p>
     <p>只想了解原因，可写「只分析，不要修改」。只想保存需求，在开头写「仅登记」，不会调用模型。</p>
     ${loaded?`<p>需要自定义程序或手填验收条件时，可使用${button('manual','高级登记','link')}。</p>`:''}
-    <h3>实时会话</h3><p>点关系图中的角色查看公开回复、交接和工具进度。实线表示上游交接，虚线表示调整后接续。点「跟随进度」回到正在工作的角色。</p>
+    <h3>角色与分工</h3><p>点左侧角色或右侧「分工架构」中的节点，中间会切到对应对话。同一角色有多次会话时，用对话上方的菜单切换。窄窗口中点「分工架构」展开。</p>
+    <p>实线表示已记录的交接，虚线表示调整后接续。点「跟随进度」回到正在工作的角色。技术信息收在下方的「交接记录」中。</p>
     <p>在进行中的角色下直接发送新方向。也可只改模型或推理强度，点「应用调整」。这会丢弃本步临时修改，另用一次调用从本步起点重做。并行角色继续执行。</p>
     <p>点「查找对话」按角色、步骤或关键词搜索已加载的会话。需要追溯更早的交接时，点「加载更早的会话」。结束后可回看或复制公开消息，无需再去 Codex 点运行。</p>
     <p>需要你确认的信息会出现在任务底部。输入后按回车即可继续，按 Shift + 回车换行。普通交接记录不会发送给模型。出现「待验收」后，点「查看结果」核对报告或补丁。</p>
@@ -2217,18 +2357,20 @@ async function download(t){
 function jump(seq){
   if(!$('record-'+seq)&&current?.events.some(e=>e.seq===seq)){
     visibleEvents=Math.max(visibleEvents,orderNewest?current.events.length-seq+1:seq);
-    $('content').querySelector('.timeline').innerHTML=timeline(current);
+    refreshTimeline();
   }
   const target=$('record-'+seq);
   const history=target?.closest?.('.historyPanel');
   if(history)history.open=true;
+  const group=target?.closest?.('.recordGroup');
+  if(group)group.open=true;
   target?.scrollIntoView({block:'center'});target?.focus({preventScroll:true});
 }
 $('search').oninput=()=>{visibleTasks=40;index()};
 document.addEventListener('keydown',e=>{
   if(!loaded||modal.open||e.isComposing||e.altKey||e.shiftKey)return;
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&tasks.length){
-    e.preventDefault();if(compact()){selected=null;requestSeq++;updateSelection()}
+    e.preventDefault();if(compact())leaveTask();
     $('search').focus();$('search').select();return;
   }
   if(e.ctrlKey||e.metaKey)return;
@@ -2284,7 +2426,7 @@ document.addEventListener('click',async e=>{
       case 'moreEvents':{
         const first=visibleEvents;
         visibleEvents+=30;
-        $('content').querySelector('.timeline').innerHTML=timeline(current);
+        refreshTimeline();
         jump(orderNewest?current.events.length-first:first+1);break;
       }
       case 'clear':filter='all';$('search').value='';index();break;
@@ -2331,7 +2473,16 @@ document.addEventListener('click',async e=>{
         if(chat?.ref)await copy(chat.ref);
         break;
       }
-      case 'previousChat':case 'selectChat':selectChat(d.id);break;
+      case 'toggleGraph':{
+        const panel=$('conversations');
+        panel.classList.toggle('showGraph');
+        reflectGraphState(panel);
+        revealSelection(panel.querySelector('.roleTopology'));
+        break;
+      }
+      case 'previousChat':case 'selectChat':
+        if(!d.taskId||d.taskId===String(current?.id))selectChat(d.id);
+        break;
       case 'followChat':selectChat(null);break;
       case 'locate':
         modal.close();$('search').value='';filter='all';await sync(Number(d.taskId),Number(d.seq));
@@ -2343,9 +2494,12 @@ document.addEventListener('click',async e=>{
         break;
       }
       case 'parent':await sync(current.parent,current.upstream);break;
-      case 'order':orderNewest=!orderNewest;visibleEvents=30;draw(current);$('content').querySelector('[data-do="order"]').focus({preventScroll:true});break;
+      case 'order':
+        orderNewest=!orderNewest;
+        b.textContent=orderNewest?'最新在前':'最早在前';
+        refreshTimeline();break;
       case 'export':await download(current);break;
-      case 'back':selected=null;requestSeq++;updateSelection();break;
+      case 'back':leaveTask();break;
       case 'handoff':{
         const bound=current.delivery?'复核、核验或验收通过前，核对本次实际产物，并回传对应的 delivery 与 artifact。':'';
         await copy(`请在绑定项目调用 agent_ensemble_list 查询任务 #${current.id}。核对验收条件和最新 rev，再按分工使用 agent_ensemble_step 交接。${bound}只记录真实会话与可见证据，标题不符或缺少权限请暂停。供核对的任务标题为 ${JSON.stringify(current.title)}。`);
