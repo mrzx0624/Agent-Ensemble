@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 import codex_auth
-from conversations import diagnostic
+from conversations import diagnostic, reconnect
 from inference import DSH, EFFORTS, MODEL_ID
 from process_scope import client_command, scoped_command
 
@@ -62,8 +62,9 @@ def _answer(agent, output, *, metered=False):
             continue
         event = json.loads(line.decode("utf-8"))
         kind = event["type"]
-        if (not done and agent == "codex" and kind == "error" and
-                re.match(r"^Reconnecting(?:\.{3}|…|\s+\d+\s*/\s*\d+)", str(event.get("message","")), re.I)):
+        if ref is not None and event.get(ref_key, ref) != ref:
+            raise ValueError
+        if not done and agent == "codex" and reconnect(event):
             # Codex 会先报告断流再重连。仍须收到同一轮的完整消息和 turn.completed。
             text = None
             continue
@@ -87,10 +88,14 @@ def _answer(agent, output, *, metered=False):
         if agent == "codex":
             if kind == "turn.started":
                 text = None
-            elif kind == "item.completed" and event["item"]["type"] == "agent_message":
+            elif kind in ("item.started", "item.updated", "item.completed") and event["item"]["type"] == "agent_message":
                 if ref is None:
                     raise ValueError
-                text = None if event["item"].get("phase") == "commentary" else event["item"]["text"]
+                # 正在更新的片段和公开进度均不是最终交付，不能退回上一次答复。
+                item = event["item"]
+                final = (kind=="item.completed" and item.get("phase") in (None,"final_answer")
+                         and item.get("role") in (None,"assistant") and not event.get("truncated") and not item.get("truncated"))
+                text = item["text"] if final else None
             elif kind == "turn.completed":
                 usage = event.get("usage")
                 if isinstance(usage, dict):
@@ -114,7 +119,8 @@ def _answer(agent, output, *, metered=False):
                     pending.remove(key)
                     steps[key] = total
         elif kind == "final":
-            if event["reason"]["kind"] != "completed" or event.get("sessionId", ref) != ref:
+            if (event["reason"]["kind"] != "completed" or event.get("truncated")
+                    or event.get("role") not in (None,"assistant") or event.get("phase") not in (None,"final_answer")):
                 raise ValueError
             if complete and steps and not pending:
                 tokens = sum(steps.values())
@@ -281,6 +287,7 @@ class _Progress:
     def __init__(self, notify, stall_seconds, conversation=None):
         self.notify, self.stall = notify, stall_seconds
         self.conversation, self.problem = conversation, None
+        self.reconnecting = False
         self.last = time.monotonic()
         self.buffer = bytearray()
         self.calls = {}
@@ -342,6 +349,9 @@ class _Progress:
                     self.conversation.feed(event)
                 if event.get("type") in ("error","turn.failed"):
                     self.problem = diagnostic(event, stopped=True)
+                    self.reconnecting = bool(reconnect(event))
+                elif self.reconnecting and event.get("type") in ("turn.started","item.started","item.updated","item.completed"):
+                    self.reconnecting, self.problem = False, None
                 if event.get("type") in ("session","thread.started","turn.started","turn.completed","item.started",
                                           "item.completed","item.updated","text","tool_call","tool_result","final","status"):
                     self.last = time.monotonic()

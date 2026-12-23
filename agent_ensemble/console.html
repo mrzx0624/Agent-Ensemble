@@ -147,13 +147,20 @@ textarea{resize:vertical;min-height:86px}
 .chatGoal{background:var(--bg);border-radius:7px;padding:7px 11px;font-size:13px;color:var(--ink);max-height:5em;overflow:auto}
 .conversation .group+.chatGoal{margin-top:3px}
 .chatLog{max-height:34vh;overflow:auto;scrollbar-width:thin;font-variant-numeric:tabular-nums}
-.conversation:has(.steerBox) .chatLog{max-height:clamp(112px,22vh,330px)}
+.conversation:has(.steerBox) .chatLog{max-height:clamp(132px,26vh,345px)}
 .chatLog:empty{display:none}
 .chatEvent{display:grid;grid-template-columns:55px auto minmax(0,1fr);gap:10px;align-items:baseline;margin-top:10px;color:var(--sub);font-size:12px}
 .chatEvent p{color:inherit;font-size:13px}
-.chatEvent.message p{font-size:14px;color:var(--ink)}
+.chatEvent.message,.chatEvent.user{grid-template-columns:max-content auto;justify-content:start;gap:1px 8px}
+.chatEvent.user{justify-content:end;grid-template-columns:auto max-content;margin-left:8%}
+.chatEvent.message p,.chatEvent.user p{grid-column:1/-1;font-size:14px;color:var(--ink)}
+.chatEvent.message span{grid-area:1/1}
+.chatEvent.message time{grid-area:1/2}
+.chatEvent.user span{justify-self:end}
+.chatEvent.user time{justify-self:end}
+.chatEvent.message p{padding:2px 0 4px}
 .chatEvent.message span,.chatEvent.handoff span,.chatEvent.user span{color:var(--accent);font-weight:550}
-.chatEvent.user p{justify-self:end;border-radius:10px 3px 10px 10px;padding:5px 10px;background:#f0eafa;color:var(--ink)}
+.chatEvent.user p{justify-self:end;border-radius:11px 3px 11px 11px;padding:7px 12px;background:var(--tint)}
 .chatEvent.handoff p{padding-left:10px;border-left:2px solid var(--lav)}
 .chatEvent.handoff p,.chatEvent.message p{white-space:pre-wrap}
 .steerBox,.steerHint{margin-top:14px}
@@ -186,8 +193,7 @@ textarea{resize:vertical;min-height:86px}
  .conversation{padding-inline:11px}
  .conversation summary{gap:7px}
  .chatEvent{gap:6px}
- .chatEvent.message{grid-template-columns:55px auto;row-gap:3px}
- .chatEvent.message p{grid-column:1/-1}
+ .chatEvent.message,.chatEvent.user{row-gap:3px}
 }
 .facts{display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;font-size:12px;color:var(--sub);margin:16px 0}
 .facts .row{gap:5px;overflow-wrap:anywhere;min-width:0}
@@ -248,6 +254,10 @@ textarea{resize:vertical;min-height:86px}
 #actions .between{gap:12px;flex-wrap:wrap;max-width:980px;margin:auto}
 #actions .group{margin-left:auto}
 .runError{margin:0 auto 9px;max-width:980px;overflow-wrap:anywhere;font-size:13px}
+.answerBox{max-width:980px;margin:0 auto 8px}
+.answerBox label{font-size:14px;margin:0 0 6px;line-height:1.45;max-height:6em;overflow:auto}
+.answerBox textarea{min-height:40px;max-height:16dvh;field-sizing:content}
+.answerBox small{display:block;margin-top:4px}
 .runScope{flex:1 1 170px;font-size:12px;line-height:1.6;color:var(--sub);overflow-wrap:anywhere}
 .advanced,.historyPanel{font-size:13px;margin:0 0 13px;color:var(--sub)}
 .historyPanel>summary{color:var(--accent);cursor:pointer;width:fit-content}

@@ -19,6 +19,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path, PurePosixPath
 
 import adapters
+import forecast
 from conversations import Conversation
 from inference import Router, complexity
 from practice import Practice
@@ -91,6 +92,10 @@ def receipt_text(text):
     return envelope[1].strip() if envelope else text
 
 
+_CONTINUE = re.compile(r"(?:请问|请确认)?(?:是否)?(?:还要|要不要|能否|可以|需要|要|还需要)?"
+                       r"(?:我|让我)?(?:现在|直接|再)?继续(?:执行|分析|处理|下一步|完成|运行)?(?:吗|么|呢)?[?？。]?")
+
+
 def clarification(text):
     """只识别明确索取资料的答复。正常报告里的疑问句和风险提示保留为正文。"""
     text = receipt_text(text).lstrip("#*_ ")
@@ -108,15 +113,34 @@ def clarification(text):
         require(question, "缺少明确的补充问题")
         return short(question, 500)
     text = re.sub(r"^(?:受阻|阻塞|未完成|blocked)[\s*·:：，,。]*", "", text, flags=re.I)
-    if (re.fullmatch(r"(?:请(?:您|先|再)?(?:提供|补充|告知|说明|告诉我|指定)|需要(?:你|您)(?:提供|补充)|"
+    if (_CONTINUE.fullmatch(text)
+            or re.fullmatch(r"(?:要|需要|想)?(?:查|查询|预测|预报)?哪(?:个|座)?(?:城市|区县|地区|地点)(?:的天气)?[?？]", text)
+            or re.fullmatch(r"(?:请(?:您|先|再)?(?:提供|补充|告知|说明|告诉我|指定)|需要(?:你|您)(?:提供|补充)|"
                      r"(?:please |could you |can you )(?:provide|specify|tell me|share|clarify)\b)"
                      r"[^。！？!?\n]{1,200}[。！?.？!]?", text, re.I)
-            or re.fullmatch(r"(?:请问|(?:你|您)(?:需要|想|希望|能否|所在|使用)|(?:what |which |where ).{0,65}\byou\b)"
+            or re.fullmatch(r"(?:请问|是否(?:允许|需要|继续|同意|授权)|请确认|要不要|(?:你|您)(?:需要|想|希望|能否|所在|使用)|(?:what |which |where ).{0,65}\byou\b)"
                             r"[^。！？!?\n]{1,160}[?？](?:\s*(?:例如|比如|如：)[^。！？!?\n]{1,100}。?)?", text, re.I)
             or re.fullmatch(r"(?:暂时|目前)?(?:无法|不能)[^。！？!?\n]{1,100}[。，]\s*请(?:提供|补充|告知)[^。！？!?\n]{1,120}[。？?]?", text)
             or re.fullmatch(r"(?:当前|目前|还|因)?(?:缺少|缺失|未提供|缺乏|没有提供)[^\n。]{1,90}"
                             r"(?:无法|不能|请提供|请补充)[^\n。]{1,90}[。.]?(?:(?:请|取得数据后)[^\n。]{1,90}[。？]?)?", text)):
         return short(text, 500)
+
+
+def local_answer(question, has_forecast=False):
+    """只自动处理无需新权限的流程问题。未识别的事实、选择和授权仍由用户决定。"""
+    q = "".join(question.split())
+    if _CONTINUE.fullmatch(q):
+        return "用户已要求执行此只读任务，继续完成原目标。"
+    if re.fullmatch(r"(?:请|请先|请问)?(?:提供|指定|告诉我|确认|选择|说明)?(?:当前|本次)?"
+                    r"(?:的)?(?:项目目录|项目路径|仓库路径|源码目录|仓库根目录|项目源码|项目代码|源码文件)[。？?]?", q):
+        return "当前工作目录就是获准读取的副本，请先检查其中可用的文件。"
+    if re.fullmatch(r"(?:请问|请指定|请选择|请确认)?(?:希望|需要|要|想)?(?:用|使用|采用)?(?:什么|哪种|何种)?"
+                    r"(?:报告|结果|输出|交付|展示)(?:的)?格式(?:是什么)?[。？?]?", q):
+        return "按原文指定的格式交付，未指定时用简洁的文字说明结论和依据。"
+    if (has_forecast and re.search(r"城市|地点|气象|气温|天气|预报|观测", q)
+            and not re.search(r"确认|授权|允许|同意|密钥|登录|发布|发送|共享|权限", q)):
+        return "本轮已取得目标城市及两组公开数值预报，请直接核对并比较。"
+    return ""
 
 
 def step_result(text, prerequisite):
@@ -379,6 +403,8 @@ class Run:
         self.task = self.path = self.artifact = self.reviewing = None
         self.claim_ref = None
         self.question = None
+        self.recheck = self.weather = ""
+        self.place = None
         self.started = time.monotonic()
         self.alerts = queue.SimpleQueue()
         self.progress = None
@@ -419,7 +445,7 @@ class Run:
                      output=self.output, events=self.events, threads=self.thread_ids.copy(), verify=command_id(self.a.argv),
                      calls=self.a.max_calls, tokens=self.a.max_tokens, independent=self.independent,
                      failed=list(self.failed), artifact=self.artifact, file=self.path.name if self.path else None,
-                     question=self.question)
+                     question=self.question, place=self.place, recheck=self.recheck)
         phase = "review" if self.task["state"] == "review" else "work"
         patch = self.ws.patch()
         with self.lock:
@@ -469,6 +495,9 @@ class Run:
         self.events = {int(k): v for k, v in data["events"].items()}
         self.thread_ids = {int(k) if k.isdigit() else k: v for k,v in data.get("threads",{}).items()}
         self.failed = set(data["failed"])
+        self.recheck = data.get("recheck", "")
+        if self.place is not None:
+            self.place = data.get("place", None if "用户补充资料" in self.goal else self.place)
         self.calls, self.tokens, self.unknown = used["calls"], used["tokens"], used["unknown"]
         self.sessions = set(map(tuple, used["sessions"]))
         self.router.history = used.get("routes", {})
@@ -497,6 +526,10 @@ class Run:
                 {"问题":t["question"], "回答":answer}, ensure_ascii=False)
             self.goal += context
             self.review_context += context
+            self.recheck = ""
+            if self.place is not None:
+                # 仅使用本次用户填写的地名。提供观测记录、限制联网或其他补充时不查询。
+                self.place = forecast.city(answer) if forecast.asks_city(t["question"]) else None
         self.ws.restore(patch, data["allowed"])
         if t["state"] == "review":
             self.claim_ref = data["runner"]
@@ -620,7 +653,7 @@ class Run:
             inference = self.profile(agent, role, **context)
             prior = [self.thread_ids[i] for i in after if i in self.thread_ids]
             followup = role == "分析" and getattr(self.a, "answer", None)
-            if followup and index in self.thread_ids:
+            if (followup or self.recheck and role == "分析") and index in self.thread_ids:
                 prior = [self.thread_ids[index]]
             if role in ("评审","互测") and self.output:
                 prior = [self.thread_ids[i] for i in sorted(self.output) if i in self.thread_ids]
@@ -659,6 +692,10 @@ class Run:
         ident = conversation.data["id"]
         if followup:
             conversation.add("handoff", "用户补充 · "+followup)
+        if role == "分析" and self.weather:
+            conversation.add("handoff", self.weather)
+        if role == "分析" and self.recheck:
+            conversation.add("handoff", "自动继续 · "+self.recheck)
         for i in after:
             if i in self.output:
                 conversation.add("handoff", f"步骤 {i} · "+short(self.output[i], 240))
@@ -769,6 +806,9 @@ class Run:
                 require(t["rev"] == a.expected_rev, "任务已有其他操作，已取消自动启动")
                 require(bool(t.get("resumable")) == a.resume, "断点状态已变化，请刷新后重试")
             require(not t.get("waiting_for"), "前置任务尚未完成验收")
+            if (getattr(a, "quick", False) and a.launch and not a.write and t["level"] <= 1
+                    and not t.get("parent") and not t.get("returns") and not t.get("depends_on")):
+                self.place = forecast.request(t.get("prompt", ""))
             if a.resume:
                 return self.resume()
             require(t["state"] == "ready" and not t["high"], "仅支持待领取的普通任务")
@@ -906,6 +946,21 @@ class Run:
         self.consults[str(i)] = dict(reply=reply, seq=ref)
         self.checkpoint(steps)
 
+    def collect_weather(self, steps):
+        if self.place is None or self.weather:
+            return
+        if self.place:
+            self.note("调度", "正在查询两组公开预报 · Open-Meteo")
+            self.weather = forecast.lookup(self.place, self.stop)
+            self.guard()
+            if self.weather:
+                return
+            self.question = "未取得可核对的两组预报。可重发城市、换用更明确的地名，或直接提供观测数据。"
+        else:
+            self.question = "要预测哪个城市明天的天气？"
+        self.checkpoint(steps)
+        raise ValueError("待补充 · "+self.question)
+
     def work(self, steps):
         output, events, running = self.output, self.events, {}
         todo = {i: step for i, step in enumerate(steps, 1) if i not in output}
@@ -918,6 +973,8 @@ class Run:
         # 已提交给线程池的会话可能尚未计入 self.calls，先为每步和复核各保留一次。
         self.spare = self.a.max_calls - self.calls - len(todo) - self.reserve - self.gates
         self.guard()
+        if may_ask:
+            self.collect_weather(steps)
         with futures.ThreadPoolExecutor(max_workers=width) as pool:
             try:
                 while todo or running:
@@ -962,7 +1019,13 @@ class Run:
                         else:
                             prompt += "\n若受阻，以“受阻”开头说明原因。"
                         if may_ask:
-                            prompt += "若必须由用户补充资料才能完成，仅回复“待补充 · ”和一个明确问题，不索取密钥。"
+                            prompt += ("\n先核对原需求、本任务补充、已给出的资料和授权副本。已有结果直接用于下一步，"
+                                       "非关键偏好按合理默认处理并注明，不询问是否继续。只有缺少决定结论且无法自行取得的事实时，"
+                                       "仅回复“待补充 · ”和一个明确问题，不索取密钥。")
+                            if self.weather:
+                                prompt += "\n已获取的公开资料，按所列当地日期比较两种模型，注明数据来源和差异，不编造实测值：\n"+self.weather
+                            if self.recheck:
+                                prompt += "\n沿用原要求。"+self.recheck
                         if str(i) in self.consults:
                             prompt += "\n上游只读答复（仅供核实）："+self.consults[str(i)]["reply"]
                         elif self.a.rigorous and step["after"] and self.spare >= 2:
@@ -991,11 +1054,22 @@ class Run:
                                 blocked[i] = str(exc) if self.spare > 0 else "调用上限不足以重试并完成剩余步骤与复核"
                                 self.note("调度", f"步骤 {i} 受阻 · {blocked[i]}", reply_to=batch, team=active)
                             continue
+                        if may_ask:
+                            self.question = clarification(text)
+                            hint = local_answer(self.question, bool(self.weather)) if self.question else ""
+                            if (hint and not self.recheck and self.left and not self.a.max_tokens
+                                    and self.reserve_extra(1)):
+                                self.ws.merge([(path, [])])
+                                shutil.rmtree(path)
+                                self.left -= 1
+                                self.recheck, self.question = hint, None
+                                self.note("调度", "自动继续 · "+hint, reply_to=batch, team=active)
+                                self.checkpoint(steps)
+                                todo[i] = step
+                                continue
                         try:
-                            if may_ask:
-                                self.question = clarification(text)
-                                if self.question:
-                                    raise ValueError("待补充 · "+self.question)
+                            if self.question:
+                                raise ValueError("待补充 · "+self.question)
                             request = (parse(text) if self.a.rigorous and text.startswith("{")
                                        and '"status"' in text else {})
                             if request.get("status") == "consult":

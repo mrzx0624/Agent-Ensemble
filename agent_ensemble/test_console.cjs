@@ -438,6 +438,10 @@ async function quickTasks(){
   checkPrompt(home.innerHTML);
   assert.equal(agent.value,'codex');
   assert.match(controls['.promptHint'].textContent,/隔离副本.*费用/);
+  prompt.value='查询杭州市明天的天气';quick.oninput();
+  assert.match(controls['.promptHint'].textContent,/仅用地名查询 Open-Meteo/);
+  prompt.value='查询杭州市明天的天气，仅根据我的数据';quick.oninput();
+  assert.doesNotMatch(controls['.promptHint'].textContent,/Open-Meteo/);
   prompt.value='修复重复日志';quick.oninput();
   assert.deepEqual(sent,['','codex']);
   assert.equal(send.disabled,false);
@@ -797,6 +801,10 @@ assert.match(run("roleTopology({conversations:[{id:'a',role:'上游',redirected:
 assert.match(run("publicReply(JSON.stringify({steps:[{module:'视图',goal:'复现',after:[]}]}),'规划')"),/1. 视图 · 复现/);
 assert.equal(run("publicReply('{invalid','规划')"),'{invalid');
 assert.match(run("chatEvent({kind:'user',text:'改为<点击>'})"),/你.*改为&lt;点击&gt;/);
+assert.match(run("chatEvent({kind:'handoff',text:'用户补充 · 杭州'})"),/class="chatEvent user".*你.*杭州/);
+assert.doesNotMatch(run("chatEvent({kind:'reasoning',text:'私有内容'})"),/私有内容/);
+assert.match(run("chatEvent({kind:'message',text:'我会核对',commentary:true},{role_label:'知微 · 分析'})"),/知微 · 进展.*我会核对/);
+assert.equal(run("publicReply(JSON.stringify({status:'needs_input',question:'哪个城市？'}),'分析')"),'哪个城市？');
 
 async function conversationsAndControl(){
   const panel=node('conversations'), content=node('content'), actions=node('actions'), modal=node('modal');
@@ -822,7 +830,8 @@ async function conversationsAndControl(){
   run("loaded=true;api=liveApi;sync=refresh;tabAgent='codex';authChoice='auto';rootKey='e'.repeat(24);openTask()");
   await syncState();
   assert.match(actions.innerHTML,/暂停.*终止/s);
-  assert.match(panel.innerHTML,/等待.*客户端/);
+  assert.match(panel.innerHTML,/你.*预测一下明天的天气.*等待.*客户端/s);
+  assert.match(run(`activity({...current,events:[{agent:'Local',note:'正在查询两组公开预报 · Open-Meteo'}]})`),/两组公开预报/);
   // 模型事件和任务版本独立到达。不能重绘整页、关闭手头的弹窗或改变原任务对象。
   modal.open=true;
   const before=run('current');
@@ -834,6 +843,7 @@ async function conversationsAndControl(){
   assert.equal(content.innerHTML,'原页面');
   assert.equal(modal.open,true);
   assert.match(panel.innerHTML,/details[^>]+open.*知微 · 分析.*mini.*对比方法&lt;unsafe&gt;/s);
+  assert.match(panel.innerHTML,/等待回复.*你.*预测一下明天的天气/s);
   assert.match(panel.innerHTML,/隔离会话/);
   assert.doesNotMatch(panel.innerHTML,/codex:\/\/|<unsafe>/);
   let copied;
@@ -858,6 +868,24 @@ async function conversationsAndControl(){
   assert.equal((log.innerHTML.match(/准备材料/g)||[]).length,1);
   assert.match(log.innerHTML,/更新内容/);
   assert.doesNotMatch(log.innerHTML,/私有内容/);
+  // 同一条消息会多次更新文本和状态，中途断线的片段不能误报成完整回复。
+  task.conversations=[{...chat,native:true,events:[{at,kind:'message',text:'预报',partial:true}]}];
+  await syncState();
+  assert.match(log.innerHTML,/你.*预测一下明天.*正在回复.*预报/s);
+  task.conversations=[{...chat,native:true,events:[{at,kind:'message',text:'预报结果',partial:true}]}];
+  await syncState();
+  assert.equal((log.innerHTML.match(/预报/g)||[]).length,1);
+  assert.match(log.innerHTML,/预报结果/);
+  task.conversations=[{...chat,native:true,events:[{at,kind:'message',text:'预报结果'}]}];
+  await syncState();
+  assert.doesNotMatch(log.innerHTML,/正在回复/);
+  task.conversations=[{...chat,native:true,reconnecting:true,events:[
+    {at,kind:'message',text:'预报结果',partial:true,interrupted:true},
+    {at,kind:'error',text:'连接中断，Codex 正在重连（2/5）'}]}];
+  await syncState();
+  assert.match(log.innerHTML,/未完成.*正在重连（2\/5）/s);
+  assert.match(run('activity(current)'),/正在重连/);
+  assert.doesNotMatch(run('chatLinks(current.conversations[0])'),/codex:\/\/|在 Codex/);
   panel.querySelectorAll=()=>[];
   const finished={...chat,status:'completed',native:true,actual_model:'main',
     events:[{at,kind:'tool',text:'运行测试'},{at,kind:'message',text:'说明<unsafe>'}]};
@@ -873,6 +901,7 @@ async function conversationsAndControl(){
   assert.match(panel.innerHTML,/data-id="one" aria-pressed="true"/);
   assert.match(panel.innerHTML,/main/);
   assert.match(panel.innerHTML,new RegExp('codex://threads/'+ref+'"'));
+  assert.match(panel.innerHTML,/在 Codex 回看/);
   assert.equal((panel.innerHTML.match(/codex:\/\//g)||[]).length,1);
   assert.doesNotMatch(panel.innerHTML,/<unsafe>/);
   const adjust={model:'mini',effort:'high',models:{mini:['low','high'],main:['medium','high']}};
@@ -973,16 +1002,29 @@ async function conversationsAndControl(){
   assert.match(content.innerHTML,/执行中断.*会话执行超时/);
   assert.doesNotMatch(content.innerHTML,/aria-current="step".*准备/);
   assert.match(actions.innerHTML,/剩余 6 次/);
+  const answer=node('chatAnswer'),reply={};
+  const footerQuery=actions.querySelector;
+  actions.querySelector=s=>s==='[data-do="answer"]'?reply:footerQuery(s);
   run(`const missingTask={...stoppedTask,interruption:'needs_input',question:'哪个城市？<unsafe>',calls_used:1,calls_limit:2,resumable:true};
     openTask(missingTask);index();refreshInbox()`);
   assert.match(node('taskList').innerHTML,/待补充/);
   assert.equal(run("pendingItems[0].attention"),'needs_input');
-  assert.match(actions.innerHTML,/补充并继续/);
+  assert.match(actions.innerHTML,/哪个城市？&lt;unsafe&gt;.*回车发送.*发送并继续/s);
+  assert.equal(reply.disabled,true);
+  run(`openTask({...missingTask,weather_city_needed:true,calls_used:0,conversations:[],prompt:"明天天气如何？<unsafe>"})`);
+  assert.match(panel.innerHTML,/你.*明天天气如何？&lt;unsafe&gt;/);
+  assert.match(actions.innerHTML,/输入城市.*仅用地名查询 Open-Meteo.*已用 0 次/s);
+  assert.doesNotMatch(run("userRequest({...current,prompt:'api_key=private-credential'})"),/private-credential/);
+  assert.doesNotMatch(actions.innerHTML+panel.innerHTML,/<unsafe>/);
+  run(`openTask({...missingTask,conversations:[{id:'Q',role:'分析',role_label:'知微 · 分析',status:'completed',
+    agent:'codex',goal:weather.title,events:[{kind:'message',text:'待补充 · 哪个城市？<unsafe>'}]}]})`);
+  assert.match(panel.innerHTML,/details[^>]+open.*待你回复.*你.*预测一下明天/s);
+  assert.equal(((panel.innerHTML+actions.innerHTML).match(/哪个城市？/g)||[]).length,1);
   run(`const outdated={...missingTask,interruption:'interrupted',interruption_seq:2,prompt:'原始需求',
     events:[weather.events[0],{...stoppedTask.events[1],note:'运行停止 · codex · 任务 #41 · 基线或验证命令已变化，不能复用断点 · 0 次调用，已知 0 tokens，0.1 秒'}]};
     openTask(outdated)`);
-  assert.match(content.innerHTML,/项目内容或验证方式已变化.*哪个城市？&lt;unsafe&gt;/s);
-  assert.match(actions.innerHTML,/恢复原内容后补充.*用原需求新建/s);
+  assert.match(content.innerHTML+actions.innerHTML,/项目内容或验证方式已变化.*哪个城市？&lt;unsafe&gt;/s);
+  assert.match(actions.innerHTML,/恢复原内容后发送.*用原需求新建/s);
   assert.doesNotMatch(actions.innerHTML,/继续执行/);
   run("openTask({...outdated,question:null,resume_issue:'baseline'})");
   assert.match(actions.innerHTML,/恢复原内容后重试.*用原需求新建/s);
@@ -1011,30 +1053,42 @@ async function conversationsAndControl(){
   const {requestId:runId,...readAgain}=requests.pop();
   assert.deepEqual(readAgain,{name:'run',agent:'codex',id:41,rev:2,rootKey:'e'.repeat(24)});
   run("openTask(missingTask)");
-  assert.match(content.innerHTML,/哪个城市？&lt;unsafe&gt;/);
+  assert.match(actions.innerHTML,/哪个城市？&lt;unsafe&gt;.*name="answer"/s);
   assert.doesNotMatch(content.innerHTML,/交付报告|执行中断/);
   await click('run',{id:41,rev:2});
   assert.equal(requests.length,0);
   await click('answer',{id:41,rev:2});
-  assert.match(modal.innerHTML,/哪个城市？&lt;unsafe&gt;.*name="answer"/s);
-  const savedForm=context.FormData;
-  context.FormData=class{constructor(){return new URLSearchParams({answer:' 杭州 '})}};
-  run('openTask({...missingTask,rev:3})');
-  await form.onsubmit({preventDefault:noop});
   assert.equal(requests.length,0);
-  run("openTask({...outdated,resume_issue:'baseline',resume_refreshable:true})");
-  assert.match(actions.innerHTML,/补充并继续/);
+  answer.value=' 杭州 ';
+  answer.oninput();
+  assert.equal(reply.disabled,false);
+  let posted;
+  reply.click=()=>{posted=click('answer',{id:41,rev:2})};
+  const enter={key:'Enter',preventDefault:noop};
+  for(const state of [{isComposing:true},{keyCode:229},{shiftKey:true},{repeat:true}])answer.onkeydown({...enter,...state});
+  assert.equal(requests.length,0);
+  const staleReply=answer.onkeydown;
+  run('openTask({...missingTask,rev:3})');
+  staleReply(enter);
   await click('answer',{id:41,rev:2});
-  await form.onsubmit({preventDefault:noop});
+  assert.equal(requests.length,0);
+  assert.equal(answer.value,' 杭州 ');
+  run("openTask({...outdated,resume_issue:'baseline',resume_refreshable:true})");
+  assert.match(actions.innerHTML,/发送并继续/);
+  answer.onkeydown(enter);
+  await click('answer',{id:41,rev:2});
+  await posted;
+  assert.equal(requests.length,1);
   const {requestId,...sent}=requests.pop();
   assert.deepEqual(sent,{name:'run',agent:'codex',id:41,rev:2,rootKey:'e'.repeat(24),answer:'杭州'});
-  context.FormData=savedForm;
+  assert.equal(run('answers.size'),0);
   run("openTask({...missingTask,run_blocked:'调用不足',budget_blocked:true,prompt:'原始需求'})");
   assert.match(actions.innerHTML,/调用不足.*用原需求新建/s);
-  assert.doesNotMatch(actions.innerHTML,/data-do="run"|补充并继续/);
+  assert.doesNotMatch(actions.innerHTML,/data-do="run"|发送并继续|chatAnswer/);
   run("openTask({...missingTask,interruption:'interrupted',interruption_seq:2,prompt:'原始需求'})");
   assert.match(content.innerHTML,/执行中断.*会话执行超时/);
-  assert.match(actions.innerHTML,/补充并继续/);
+  assert.match(actions.innerHTML,/发送并继续/);
+  actions.querySelector=footerQuery;
   for(const extra of ["control:'paused'","control:'terminated'","running:true","state:'accept'"]){
     run(`openTask({...stoppedTask,${extra}})`);
     assert.doesNotMatch(content.innerHTML,/执行中断/);

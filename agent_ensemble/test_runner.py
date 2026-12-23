@@ -16,6 +16,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 import runner
+import forecast
 from inference import Router, codex_catalog, codex_choice, EFFORTS
 from benchmark import compare
 from workflow import Board
@@ -580,12 +581,125 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertNotIn("review_detail", finish)
         self.assertLessEqual(len(approval["note"]), 700)
 
+    def test_console_resolves_optional_questions_without_promoting_a_question_to_delivery(self):
+        from service import _snapshot
+        prompt = "只读分析 sample 并给出结论"
+        self.board.invoke("agent_ensemble_create", dict(ref="local",agent="Local",prompt=prompt))
+        self.call.side_effect = [answer("需要我继续吗？"), answer("sample 原文是 old。")]
+        result = runner.run_prompt(self.project,self.board,1,runner.root_key(self.project),"codex",
+                                   2,False,threading.Event())
+        self.assertEqual((result["state"],result["calls"]),("accept",2))
+        final = _snapshot(self.board,1)
+        first, second = final["conversations"]
+        self.assertEqual(second["prior"],[first["id"]])
+        self.assertIn("沿用原要求",self.call.call_args[0][2])
+        self.assertNotIn("question",final)
+        self.assertIn("自动继续",str(final["events"]))
+
+    def test_console_recheck_stops_after_one_retry(self):
+        self.board.invoke("agent_ensemble_create",dict(ref="local",agent="Local",prompt="只读分析当前项目"))
+        self.call.side_effect = [answer("待补充 · 请提供项目目录"),answer("待补充 · 请提供项目目录")]
+        with self.assertRaisesRegex(ValueError,"待补充"):
+            runner.run_prompt(self.project,self.board,1,runner.root_key(self.project),"codex",
+                              5,False,threading.Event())
+        self.assertEqual(self.info()["calls_used"],2)
+        self.assertNotIn("delivery",self.info())
+
+    def test_no_recheck_beyond_budget_or_for_new_permission(self):
+        for text in ("是否需要我继续？", "请问是否需要我继续执行？", "要查哪个城市？"):
+            self.assertEqual(runner.clarification(text),text)
+        for question in ("是否继续部署到生产？", "请提供密钥", "请上传私有文件", "要查哪个城市？"):
+            self.assertFalse(runner.local_answer(question))
+        self.assertFalse(runner.local_answer("是否允许发布天气预报？",True))
+        self.assertEqual(runner.clarification("是否允许发布天气预报？"),"是否允许发布天气预报？")
+        self.board.invoke("agent_ensemble_create",dict(ref="local",agent="Local",prompt="只读分析当前项目"))
+        self.call.return_value = answer("是否需要我继续？")
+        with self.assertRaisesRegex(ValueError,"待补充"):
+            runner.run_prompt(self.project,self.board,1,runner.root_key(self.project),"codex",
+                              1,False,threading.Event())
+        self.assertEqual(self.call.call_count,1)
+        self.assertTrue(self.info()["budget_blocked"])
+
+    def test_forecast_city_and_source_have_strict_limits(self):
+        for text in ("明天我家天气","离线明天天气","代码明天天气","北京明天天气，不联网",
+                     "预测明天杭州的天气，仅用我提供的数据","预测一下这个项目明天的天气","北京明天上海天气"):
+            self.assertIsNone(forecast.request(text))
+        with patch("forecast._get") as get:
+            stop = threading.Event()
+            for text in ("我住西湖区","离线计算","项目名","我的真名张三","默认","杭州，别联网"):
+                self.assertIsNone(forecast.city(text))
+                self.assertIsNone(forecast.lookup(text,stop))
+            stop.set()
+            self.assertIsNone(forecast.lookup("杭州",stop))
+            get.assert_not_called()
+        self.assertEqual(forecast.request("请预测一下明天的天气怎么样，请使用多种算法"),"")
+        self.assertEqual(forecast.request("杭州市明天天气如何？"),"杭州")
+        self.assertEqual(forecast.request("预测一下明天杭州的天气怎么样"),"杭州")
+        self.assertEqual(forecast.city("我在杭州市"),"杭州")
+        from workflow import prompt_plan
+        self.assertIn("预测结果",prompt_plan("杭州明天天气如何？","codex")[1])
+
+    def test_forecast_uses_verified_public_data_before_first_call(self):
+        from service import _snapshot
+        from datetime import datetime, timedelta, timezone
+        tomorrow=(datetime.now(timezone.utc)+timedelta(hours=8,days=1)).date().isoformat()
+        geo=dict(results=[dict(name="杭州",feature_code="PPL",latitude=30,longitude=102),
+                          dict(name="杭州市",feature_code="PPLA",latitude=30.29,longitude=120.16)])
+        daily=dict(time=["",tomorrow])
+        for model in ("gfs_seamless","ecmwf_ifs025"):
+            for field, n in (("temperature_2m_min",8),("temperature_2m_max",15),("precipitation_sum",0.5)):
+                daily[field+"_"+model]=[None,n]
+        report=dict(utc_offset_seconds=28800,daily=daily)
+        self.board.invoke("agent_ensemble_create",dict(ref="local",agent="Local",prompt="预测明天杭州市天气，请用多种算法"))
+        self.call.side_effect = [answer("待补充 · 请提供气象预报"), answer("两组预报均为 8 至 15 度。")]
+        with patch("forecast._get",side_effect=[geo,report]) as get:
+            out=runner.run_prompt(self.project,self.board,1,runner.root_key(self.project),"codex",
+                                  2,False,threading.Event(),launch=("read","预报"))
+        self.assertEqual((out["state"],out["calls"]),("accept",2))
+        self.assertEqual(get.call_count,2)
+        self.assertEqual(get.call_args_list[0].args[2],dict(name="杭州",language="zh",count=10))
+        self.assertEqual(get.call_args_list[1].args[2]["longitude"],120.16)
+        for call in self.call.call_args_list:
+            self.assertIn("GFS · 8～15",call.args[2])
+            self.assertIn("ECMWF IFS",call.args[2])
+            self.assertIn(tomorrow,call.args[2])
+        first, second = _snapshot(self.board,1)["conversations"]
+        self.assertIn("Open-Meteo",str(first["events"]))
+        self.assertEqual(second["prior"],[first["id"]])
+        for invalid in (dict(time=["","2000-01-01"]),dict(daily,precipitation_sum_gfs_seamless=[0,None])):
+            with patch("forecast._get",side_effect=[geo,dict(report,daily=invalid)]):
+                self.assertIsNone(forecast.lookup("杭州",threading.Event()))
+        geo["results"][0]["feature_code"]="PPLA"
+        with patch("forecast._get",return_value=geo) as get:
+            self.assertIsNone(forecast.lookup("杭州",threading.Event()))
+            self.assertEqual(get.call_count,1)
+
+    def test_weather_lookup_failure_keeps_original_task_and_single_model_call(self):
+        self.board.invoke("agent_ensemble_create",dict(ref="local",agent="Local",prompt="预测一下明天的天气怎么样，请使用多种算法"))
+        def launch(answer=None):
+            return runner.run_prompt(self.project,self.board,1,runner.root_key(self.project),"codex",
+                                     1,False,threading.Event(),launch=("read","预报"),
+                                     rev=self.info()["rev"],resume=bool(answer),answer=answer)
+        with patch("forecast._get",side_effect=TimeoutError) as get:
+            with self.assertRaisesRegex(ValueError,"哪个城市"):
+                launch()
+            get.assert_not_called()
+            with self.assertRaisesRegex(ValueError,"未取得"):
+                launch("杭州")
+            self.assertEqual(get.call_count,1)
+            self.assertEqual(self.info()["calls_used"],0)
+            self.call.return_value=answer("根据输入记录估计，三日均值为 18℃。")
+            result=launch("仅用我给出的 16、18、20℃")
+            self.assertEqual(result["state"],"accept")
+            self.assertEqual(get.call_count,1)
+            self.assertEqual(self.call.call_count,1)
+
     def test_questions_never_become_a_delivery_or_replay_other_messages(self):
         from service import _snapshot, _run_options
         self.call.side_effect = [answer("请问您需要预测哪个城市的天气？"),
                                 answer("缺少气象观测，无法给出真实预报。"),
                                 answer("按给出的三天记录比较两种算法。")]
-        self.board.invoke("agent_ensemble_create", dict(ref="local",agent="Local",prompt="预测明天天气"))
+        self.board.invoke("agent_ensemble_create", dict(ref="local",agent="Local",prompt="预测明天天气，仅根据我提供的资料"))
         with self.assertRaisesRegex(ValueError, "待补充"):
             runner.run_prompt(self.project, self.board, 1, runner.root_key(self.project), "codex",
                               3, False, threading.Event())

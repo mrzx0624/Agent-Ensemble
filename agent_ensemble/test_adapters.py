@@ -250,6 +250,109 @@ class CodexAuthTest(unittest.TestCase):
         self.assertFalse(conversations._registered(folder,self.home,"../invalid"))
 
 
+class LiveConversationTest(unittest.TestCase):
+    def test_codex_public_updates_replace_one_row_before_completion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp)/"task.sqlite"
+            store.touch()
+            call = conversations.Conversation(store,1,"分析","codex","问题",1,[],{})
+            monitor = adapters._Progress(None,0,call)
+            def emit(kind, **fields):
+                raw = (json.dumps(dict(type=kind,**fields),ensure_ascii=False)+"\n").encode()
+                for byte in raw:
+                    monitor.feed(bytes([byte]))
+            def stored():
+                call.flush(force=True)
+                db = sqlite3.connect(store)
+                try:
+                    return json.loads(db.execute("SELECT data FROM role_sessions").fetchone()[0])
+                finally:
+                    db.close()
+            emit("thread.started",thread_id="one")
+            emit("turn.started")
+            emit("item.updated",item=dict(type="reasoning",text="hidden reason"))
+            emit("item.updated",item=dict(type="agent_message",phase="analysis",text="hidden phase"))
+            emit("item.updated",thread_id="other",item=dict(type="agent_message",text="hidden thread"))
+            emit("item.completed",item=dict(type="agent_message",id="a",phase="commentary",text="在查资料"))
+            emit("item.started",item=dict(type="command_execution",command="hidden command"))
+            emit("item.completed",item=dict(type="command_execution",command="hidden command",
+                                            aggregated_output="hidden output",exit_code=0))
+            reply = dict(type="agent_message",id="b")
+            emit("item.updated",item=dict(reply,text="公"))
+            emit("item.updated",item=dict(reply,text="公开"))
+            emit("item.updated",item=dict(reply,delta=" 回复 sk-abc"))
+            before = stored()
+            self.assertEqual(before["status"],"running")
+            self.assertNotIn("hidden",str(before))
+            first, draft = [e for e in before["events"] if e["kind"]=="message"]
+            self.assertTrue(first["commentary"])
+            self.assertTrue(draft["partial"])
+            self.assertEqual(draft["text"],"公开 回复 [已遮盖]")
+            emit("item.updated",item=dict(reply,delta="defghijk"))
+            self.assertNotIn("defghijk",str(stored()))
+            full = dict(reply,phase="final_answer",text="公开 回复 完成")
+            emit("item.completed",item=full)
+            emit("item.completed",item=full)
+            emit("turn.completed")
+            call.finish(dict(ref="one",text=full["text"]),False,None)
+            final = stored()
+            self.assertEqual(final["status"],"completed")
+            _, last = [e for e in final["events"] if e["kind"]=="message"]
+            self.assertEqual(last,dict(kind="message",text=full["text"],at=draft["at"]))
+
+    def test_reconnect_ends_incomplete_draft_and_only_exposes_count(self):
+        call = conversations.Conversation(None,None,"分析","codex","",1,[],{})
+        call.feed(dict(type="thread.started",thread_id="one"))
+        item = dict(type="agent_message",id="a")
+        call.feed(dict(type="item.updated",item=dict(item,text="断流前")))
+        for message in ("Reconnecting... 1/5","Reconnecting… 2 / 5 (private detail)"):
+            call.feed(dict(type="error",message=message))
+        self.assertTrue(call.data["events"][0]["interrupted"])
+        self.assertTrue(call.data["reconnecting"])
+        self.assertIn("2/5",call.data["events"][-1]["text"])
+        self.assertNotIn("private",str(call.data))
+        call.feed(dict(type="item.updated",item=dict(item,delta="恢复后")))
+        self.assertNotIn("reconnecting",call.data)
+        self.assertEqual(call.data["events"][-1]["text"],"恢复后")
+        call.finish(None,True,None)
+        self.assertTrue(call.data["events"][-2]["interrupted"])
+
+    def test_dsh_public_text_and_final_are_not_duplicated(self):
+        call = conversations.Conversation(None,None,"分析","dsh","",1,[],{})
+        call.feed(dict(type="session",sessionId="one"))
+        call.feed(dict(type="thinking",text="hidden reasoning"))
+        call.feed(dict(type="text",phase="analysis",text="hidden private"))
+        call.feed(dict(type="text",sessionId="other",text="hidden session"))
+        call.feed(dict(type="tool_call",input="hidden command"))
+        call.feed(dict(type="tool_result",result="hidden result"))
+        call.feed(dict(type="text",text="进度"))
+        call.feed(dict(type="text",delta="公"))
+        call.feed(dict(type="text",delta="开"))
+        self.assertEqual(call.data["events"][-1]["text"],"公开")
+        call.feed(dict(type="final",sessionId="wrong",reason=dict(kind="completed"),text="hidden other"))
+        call.feed(dict(type="final",sessionId="one",reason=None,text="hidden incomplete"))
+        call.feed(dict(type="text",text="公开回答"))
+        call.feed(dict(type="final",sessionId="one",reason=dict(kind="completed"),text="公开回答"))
+        call.finish(dict(ref="one",text="公开回答"),False,None)
+        self.assertNotIn("hidden",str(call.data))
+        self.assertEqual([e["text"] for e in call.data["events"] if e["kind"]=="message"],["进度","公开回答"])
+
+    def test_stream_limits_and_unfinished_items_do_not_complete_a_turn(self):
+        call = conversations.Conversation(None,None,"分析","codex","",1,[],{})
+        call.feed(dict(type="thread.started",thread_id="one"))
+        for i in range(60):
+            call.feed(dict(type="item.updated",item=dict(type="agent_message",id=str(i),text="x"*1000)))
+        self.assertTrue(call.data["truncated"])
+        self.assertLessEqual(sum(len(e["text"]) for e in call.data["events"]),24000)
+        self.assertLessEqual(len(call.drafts),24)
+        old = dict(type="item.completed",item=dict(type="agent_message",text="较早回复"))
+        for latest in (dict(old,type="item.updated"),dict(old,truncated=True),dict(old,thread_id="other"),
+                       dict(old,item=dict(old["item"],phase="commentary"))):
+            stream = [dict(type="thread.started",thread_id="one"),old,latest,dict(type="turn.completed")]
+            with self.assertRaises(ValueError):
+                adapters._answer("codex",b"\n".join(json.dumps(e).encode() for e in stream))
+
+
 @unittest.skipUnless(os.name == "posix", "自动执行依赖 POSIX 进程组")
 class AdapterTest(unittest.TestCase):
     def setUp(self):

@@ -138,7 +138,7 @@ class ServiceTest(unittest.TestCase):
         base = dict(requestId="f"*32,rootKey=self.first["root_key"],agent="",ref="lead",prompt="分析启动过程")
         self.request("/api/prompt",base,status=401,Authorization="")
         self.request("/api/prompt",base,status=403,Origin="http://example.invalid")
-        for change in [dict(agent="external"),dict(rootKey="bad"),dict(calls=True),dict(calls=33),
+        for change in [dict(agent="external"),dict(rootKey="bad"),dict(calls=True),dict(calls=33),dict(prompt="token=example-value"),
                        dict(mode="patch",agent="dsh"),dict(verify="uname"),dict(prompt=" "),dict(requestId=""),
                        dict(project="/"),dict(agent=None),dict(high="false"),dict(auto_finish=True)]:
             self.request("/api/prompt",dict(base,**change),status=400)
@@ -251,6 +251,16 @@ else:
     else:
         text="Codex 读到 "+path.read_text()
     emit("thread.started",thread_id=ref)
+    if "分段回应" in prompt:
+        import time
+        emit("turn.started")
+        emit("item.updated",item=dict(type="agent_message",id="out",text="准备分析"))
+        emit("error",message="Reconnecting... 2/5 private-transport-error")
+        sys.stdout.flush()
+        time.sleep(1.2)
+        emit("item.updated",item=dict(type="agent_message",text="Codex 读到"))
+        sys.stdout.flush()
+        time.sleep(1.2)
     emit("item.completed",item=dict(type="agent_message",text=text))
     emit("turn.completed",usage=dict(input_tokens=20,output_tokens=4))
 '''
@@ -494,10 +504,25 @@ else:
         self.assertEqual(json.load(self.request("/api/run",data)),launch)
         self.assertEqual(self.await_stopped(ident)["rev"],stale["rev"])
 
+    def test_city_question_uses_no_calls_before_the_answer(self):
+        project, value, _ = self.prompt_project(plain=True,empty=True)
+        initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],calls=1,
+                       prompt="预测一下明天的天气怎么样，请使用多种算法",requestId=os.urandom(16).hex())
+        ident = json.load(self.request("/api/prompt",initial))["id"]
+        task = self.await_stopped(ident)
+        self.assertEqual(task["prompt"],initial["prompt"])
+        self.assertTrue(task["weather_city_needed"])
+        self.assertEqual(task["conversations"],[])
+        self.assertEqual((task["calls_used"],task["calls_limit"]), (0,1))
+        self.assertNotIn("budget_blocked",task)
+        final = self.run_saved(value,ident,"codex","read",resumed=True,answer="杭州，模拟气温 16、18、20℃")
+        self.assertIn("三日均值为 18℃",final["deliveryResult"]["text"])
+        self.assertEqual(len(final["conversations"]),1)
+
     def test_resume_weather_after_directory_change(self):
         project, value, _ = self.prompt_project(plain=True,empty=True)
         initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],calls=2,
-                       prompt="预测一下明天的天气怎么样，请使用多种算法",requestId=os.urandom(16).hex())
+                       prompt="预测一下明天的天气怎么样，请使用多种算法，仅用我提供的数据",requestId=os.urandom(16).hex())
         ident = json.load(self.request("/api/prompt",initial))["id"]
         pending = self.await_stopped(ident)
         self.assertIn("请提供城市",pending["question"])
@@ -514,7 +539,7 @@ else:
     def test_resume_refuses_changed_directory_type(self):
         project, value, git = self.prompt_project(plain=True,empty=True)
         initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],
-                       prompt="预测一下明天的天气怎么样，请使用多种算法",requestId=os.urandom(16).hex())
+                       prompt="预测一下明天的天气怎么样，请使用多种算法，仅用我提供的数据",requestId=os.urandom(16).hex())
         ident = json.load(self.request("/api/prompt",initial))["id"]
         pending = self.await_stopped(ident)
         git("init","-q","--template=")
@@ -539,7 +564,7 @@ else:
 
     def test_run_saved_weather_in_empty_directory(self):
         project, value, _ = self.prompt_project(plain=True,empty=True)
-        prompt = "预测一下明天的天气怎么样，请使用多种算法"
+        prompt = "预测一下明天的天气怎么样，请使用多种算法，仅用我提供的数据"
         task = json.load(self.request("/api/create",dict(agent="Local",ref="lead",prompt=prompt)))
         initial = dict(id=task["id"],rev=task["rev"],rootKey=value["root_key"],agent="codex",
                        requestId=os.urandom(16).hex())
@@ -664,6 +689,40 @@ else:
                 self.assertTrue(detail["run_blocked"])
                 self.assertNotIn("run_modes",detail)
         self.assertEqual(len(self.cli("list",project=project)["tasks"]),4)
+
+    def test_single_prompt_streams_in_console_through_reconnect_without_opening_codex(self):
+        project, value, _ = self.prompt_project()
+        prompt = "只读分析 sample，分段回应，尾部标记"
+        reply = json.load(self.request("/api/prompt",dict(agent="codex",ref="lead",mode="auto",
+            prompt=prompt,rootKey=value["root_key"],requestId="b"*32)))
+        self.assertTrue(reply["started"])
+        reconnecting = live = False
+        deadline = time.monotonic()+10
+        while time.monotonic()<deadline:
+            task = json.load(self.request("/api/tasks/"+str(reply["id"])))
+            if not task.get("running"):
+                break
+            if task["conversations"]:
+                chat, = task["conversations"]
+                self.assertEqual(task["prompt"],prompt)
+                self.assertEqual(chat["goal"],prompt)
+                self.assertNotIn("private-transport-error",str(task))
+                if chat.get("reconnecting"):
+                    self.assertIn("2/5",str(chat["events"]))
+                    reconnecting = True
+                if any(e.get("partial") and e["text"]=="Codex 读到" for e in chat["events"]):
+                    self.assertFalse(chat.get("reconnecting"))
+                    self.assertNotIn("deliveryResult",task)
+                    live = True
+            time.sleep(.05)
+        self.assertTrue(reconnecting and live)
+        self.assertEqual(task["state"],"accept")
+        chat, = task["conversations"]
+        messages = [e for e in chat["events"] if e["kind"]=="message"]
+        self.assertEqual(len(messages),2)
+        self.assertTrue(messages[0]["interrupted"])
+        self.assertNotIn("partial",messages[1])
+        self.assertIn("Codex 读到 old",task["deliveryResult"]["text"])
 
     @unittest.skipUnless(os.name == "posix", "进程隔离依赖 POSIX")
     def test_live_pause_resume_terminate_and_trash(self):
@@ -807,7 +866,7 @@ else:
     def test_prompt_does_not_silently_reuse_old_console(self):
         statefile, = (self.root/"state").glob("*.service.json")
         state = json.loads(statefile.read_bytes())
-        self.assertEqual(state.pop("prompt"),"resume-feedback")
+        self.assertEqual(state.pop("prompt"),"live-chat")
         for legacy in ({}, {"prompt": True}, {"prompt": "auto"}, {"prompt": "plain-read"}, {"prompt": "direct-run"}, {"prompt":"codex-auth"}):
             state.update(legacy)
             statefile.write_text(json.dumps(state))

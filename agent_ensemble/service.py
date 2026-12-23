@@ -19,13 +19,14 @@ import re
 
 import codex_auth
 import conversations
+import forecast
 from workflow import (TOOL_PREFIX, display_events, execution_goal, infer_route, prompt_plan, prompt_risk,
                       read, require, run_status, summary, validate, visible_tasks)
 from progress import PROMPT_VERIFY, resume_info
 from projects import root_key
 from workspace import baseline, plain_directory
 
-PROMPT_CAPABILITY = "resume-feedback"
+PROMPT_CAPABILITY = "live-chat"
 
 
 def diagnostics(project, store, agents, *, allow_plain=True, auth=None):
@@ -116,7 +117,7 @@ def _run_options(task, calls=None):
 
 def _check_private(text):
     require(not re.search(r"(?:^|[^\w]|(?<=[^\x00-\x7f]))(?:sk-[\w-]{8,}|bearer\s+\S+|[\w-]*(?:api[_-]?key|token|password|secret)\s*[\"']?\s*[:=：]\s*\S+)",
-                          text, re.I), "补充内容疑似包含密钥，请移除后重试。")
+                          text, re.I), "输入内容疑似包含密钥，请移除后重试。")
 
 
 def _answer(task, data):
@@ -266,6 +267,11 @@ class ConsoleHTTP(ThreadingHTTPServer):
         before = self.jobs.get(ident)
         task = _snapshot(self.board, ident)
         _resume_feedback(task, self.project, self.root_key)
+        if forecast.request(task.get("prompt", "")) is not None:
+            if task.get("question") and forecast.asks_city(task["question"]):
+                task["weather_city_needed"] = True
+            elif not task.get("question"):
+                task["weather_lookup"] = True
         job = self.jobs.get(ident, before)
         if job:
             task.update(job.view())
@@ -395,6 +401,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 ident = data["id"]
                 task = self.board.invoke(TOOL_PREFIX+"list", dict(id=ident))
                 require(task["rev"] == rev, "任务版本已变，请刷新后重试")
+                _check_private(task.get("prompt", ""))
                 require(ident not in self.jobs, "任务已启动，请勿重复执行")
                 options = _run_options(task, data.get("calls"))
                 answer = _answer(task, data)
@@ -408,6 +415,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
             else:
                 create = TOOL_PREFIX+"create"
                 args = validate(create, dict(agent="Local", ref=data["ref"], prompt=data["prompt"], high=data.get("high", False)))
+                _check_private(args["prompt"])
                 # 旧调用未声明 auto 时仍遵守原有权限，不从只读升级为补丁。
                 mode = data.get("mode", "read")
                 require(mode in ("auto", "read") or (mode == "patch" and agent == "codex"), "仅 Codex 支持生成候选补丁")

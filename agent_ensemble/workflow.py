@@ -48,7 +48,8 @@ def prompt_risk(text):
                           text, re.I))
 
 
-_FORECAST = re.compile(r"^(?:请|帮我|先|麻烦|\s)*(?:预测|预估|估算|predict\b|forecast\b|estimate\b)", re.I)
+_FORECAST = re.compile(r"^(?:请|帮我|先|麻烦|\s)*(?:预测|预估|估算|predict\b|forecast\b|estimate\b|"
+                       r"[\u4e00-\u9fff]{0,9}明[天日][\u4e00-\u9fff]{0,9}天气(?:预报)?(?:如何|怎么样|怎样)?(?:[？?。，,]|$))", re.I)
 
 
 def prompt_plan(text, agent, high=False, *, read_only=False):
