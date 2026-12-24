@@ -57,7 +57,7 @@ PLIST
 plutil -lint "$contents/Info.plist"
 xcrun swift -module-cache-path "$cache" macos/Icon.swift 万籁有声.svg "$resources/AppIcon.icns"
 xcrun swiftc -module-cache-path "$cache" -swift-version 5 -target arm64-apple-macosx13.0 \
-  -Osize -Xlinker -dead_strip macos/main.swift -o "$binary"
+  -Osize -Xlinker -dead_strip macos/main.swift macos/ProjectHome.swift -o "$binary"
 xcrun strip -x "$binary"
 [[ "$(lipo -archs "$binary")" == arm64 ]]
 codesign --force --sign - "$work/万籁有声.app"
