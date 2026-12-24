@@ -244,7 +244,14 @@ assert.match(run("benchmarkBody({groups:[{kind:'write-3-strict',status:'insuffic
 const empty=run("insightBody({queue:{limit:3,running:2,waiting:4,by_priority:{urgent:1,normal:1,low:2}}})");
 assert.match(empty,/运行 2 \/ 3.*等待 4/);
 assert.match(empty,/紧急 1.*普通 1.*低 2/);
-assert.match(empty,/还没有自主执行记录/);
+assert.match(empty,/运行任务后/);
+assert.doesNotMatch(empty,/id="bench"|首次通过率<\/small>|<details open/);
+const idle=run("insightBody({samples:0,queue:{limit:3,running:0,waiting:0}})");
+assert.doesNotMatch(idle,/本机|等待|基准|对比|<details|刷新|metrics/);
+const unscored=run("insightBody({samples:3,quality:{assessed:0,first_pass:0},known_tokens:null,unknown_tokens:3})");
+assert.match(unscored,/暂无评分[\s\S]*用量未回报/);
+assert.doesNotMatch(unscored,/0%|同类任务对比|<strong>0<\/strong>/);
+assert.match(run("insightBody({samples:2,quality:{assessed:1,first_pass:0,first_pass_rate:0},known_tokens:0,unknown_tokens:1})"),/0%[\s\S]*<strong>0<\/strong>.*1 条记录未计入/);
 assert.match(run("insightBody({samples:0,experiments:[{}]})"),/匿名策略统计/);
 const summary=run(`insightBody({samples:6,quality:{assessed:6,first_pass:5,first_pass_rate:5/6},
   experiments:[{role:'开发',agent:'<client>',kind:'read-3-strict',status:'rollback',active:'<method>',
@@ -252,6 +259,8 @@ const summary=run(`insightBody({samples:6,quality:{assessed:6,first_pass:5,first
     baseline:{method:'abc',tasks:3,passed:2,tokens:null,ids:[1,3,5]},
     candidate:{method:'<x>',tasks:3,passed:3,tokens:1800,ids:[2,4,6]}}]})`);
 assert.match(summary,/方法对照 · 1 组/);
+assert.match(summary,/83\.3%[\s\S]*6 项中 5 项首次通过[\s\S]*同类任务对比/);
+assert.doesNotMatch(summary,/<details open/);
 assert.match(summary,/跨模块协作 · 只读 · 严格验收/);
 assert.match(summary,/基准[\s\S]*首次通过 2 \/ 3 · 计量不全/);
 assert.match(summary,/候选[\s\S]*首次通过 3 \/ 3 · 1,800 Token/);
@@ -430,6 +439,11 @@ async function submitFields(){
   assert.equal(payload,null);
   assert.match(node('error').textContent,/12/);
 }
+function pressEnter(input,flags={}){
+  let handled=false;
+  input.onkeydown({key:'Enter',preventDefault:()=>{handled=true},...flags});
+  return handled;
+}
 async function quickTasks(){
   const prompt={},agent={},error={},notice={};
   const sent=[];
@@ -456,12 +470,15 @@ async function quickTasks(){
        enterProject('workspace');rememberAgent('codex');preferences.calls='6';welcome()`);
   function checkPrompt(markup){
     assert.match(markup,/name="prompt"/);
+    assert.match(markup,/aria-keyshortcuts="Enter" data-hotkey="↵" title="回车提交，Shift \+ 回车换行"/);
     assert.doesNotMatch(markup,/<textarea name="prompt"[^>]*maxlength/);
     assert.match(markup,/name="agent"/);
     assert.doesNotMatch(markup,/name="(?:title|check|verify|mode|high)"|高级登记|交接示例|用作模板|walkthrough/);
   }
   checkPrompt(home.innerHTML);
   assert.equal(agent.value,'codex');
+  pressEnter(prompt);
+  assert.equal(hotkeys,0);
   assert.match(controls['.promptHint'].textContent,/隔离副本.*费用/);
   prompt.value='查询杭州市明天的天气';quick.oninput();
   assert.match(controls['.promptHint'].textContent,/仅用地名查询 Open-Meteo/);
@@ -470,6 +487,8 @@ async function quickTasks(){
   prompt.value='修复重复日志';quick.oninput();
   assert.deepEqual(sent,['','codex']);
   assert.equal(send.disabled,false);
+  assert.equal(pressEnter(prompt),true);
+  assert.equal(hotkeys,1);
   // 拉取同一目录的新状态也更新范围说明，不影响已有草稿。
   const hint=controls['.promptHint'];
   hint.closest=()=>quick;
@@ -484,6 +503,11 @@ async function quickTasks(){
   run('welcome()');
   assert.equal(prompt.value,'修复重复日志');
   run("help()");
+  const guide=node('modal').innerHTML;
+  assert.equal(guide.match(/<li>/g)?.length,3);
+  assert.match(guide,/回车提交，Shift \+ 回车换行[\s\S]*双击返回架构[\s\S]*<details><summary>常见问题/);
+  assert.match(guide,/data-do="setup"[\s\S]*data-do="create"/);
+  assert.doesNotMatch(guide,/<details open|Ctrl \+ Enter|⌘|本机共享队列/);
   assert.match(node('modal').innerHTML,/仅登记[\s\S]*data-do="manual"/);
   assert.match(node('modal').innerHTML,/普通目录.*筛选.*源码.*说明/);
   run("enterProject('manual');promptDialog()");
@@ -498,9 +522,14 @@ async function quickTasks(){
   assert.equal(stored.get('agent:manual'),'codex');
   chooseAuth('key');
   assert.equal(send.disabled,false);
-  for(const keys of [{metaKey:true},{ctrlKey:true},{ctrlKey:true,isComposing:true},{}])
-    prompt.onkeydown({key:'Enter',preventDefault:noop,...keys});
+  for(const keys of [{isComposing:true},{keyCode:229},{shiftKey:true},{altKey:true},{defaultPrevented:true}])
+    assert.equal(pressEnter(prompt,keys),false);
+  assert.equal(pressEnter(prompt,{repeat:true}),true);
+  assert.equal(hotkeys,1);
+  assert.equal(pressEnter(prompt),true);
   assert.equal(hotkeys,2);
+  for(const keys of [{metaKey:true},{ctrlKey:true}])pressEnter(prompt,keys);
+  assert.equal(hotkeys,4);
   respond=()=>{throw Object.assign(Error('后台缺少密钥'),{status:400})};
   await submit();
   assert.equal(error.textContent,'后台缺少密钥');
@@ -670,7 +699,7 @@ async function quickTasks(){
   assert.equal(send.disabled,true);
   let focused=false;
   agent.focus=()=>focused=true;
-  prompt.onkeydown({key:'Enter',metaKey:true,preventDefault:noop});
+  pressEnter(prompt);
   assert.equal(focused,true);
   agent.value='codex';quick.oninput({target:agent});
   // 直接沿用原需求时没有 input 事件。若回执丢失，重新打开后仍能原样重试。
@@ -1521,10 +1550,18 @@ async function conversationsAndControl(){
   composer.onchange({target:model});
   assert.match(effort.innerHTML,/medium.*high/s);
   assert.ok(!button.disabled);
+  let steeringSends=0;
+  composer.requestSubmit=()=>steeringSends++;
+  pressEnter(message);
+  assert.equal(steeringSends,0);
   effort.value='medium';
   message.value='核对重连</textarea>';
   composer.oninput({target:message});
   assert.equal(button.textContent,'发送');
+  for(const keys of [{shiftKey:true},{isComposing:true},{keyCode:229},{repeat:true}])pressEnter(message,keys);
+  assert.equal(steeringSends,0);
+  assert.equal(pressEnter(message),true);
+  assert.equal(steeringSends,1);
   assert.match(run("steeringBox(current,current.conversations[1],'知微')"),/核对重连&lt;\/textarea&gt;/);
   panel.querySelector=lookup;
   await click('showOverview');

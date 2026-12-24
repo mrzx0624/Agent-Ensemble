@@ -681,6 +681,14 @@ function steeringBox(t,c,name){
       <button class="primary" type="submit">应用调整</button></div>
     <small role="status">仅重做当前角色的这一步，额外调用一次模型。${c.role==='开发'?'本步临时修改将丢弃。':''}</small></form>`;
 }
+function submitOnEnter(input,send){
+  input.onkeydown=e=>{
+    // WebKit 在中文选词结束时可能已清除 isComposing，仍会报告 229。
+    if(e.key!=='Enter'||e.defaultPrevented||e.shiftKey||e.altKey||e.isComposing||e.keyCode===229)return;
+    e.preventDefault();
+    if(!e.repeat&&input.value.trim())send();
+  };
+}
 function bindSteering(t,c){
   const form=$('conversations').querySelector('.steerBox');
   if(!form||form.dataset?.call!==c.id)return;
@@ -702,9 +710,7 @@ function bindSteering(t,c){
     if(changed())chatSelection.set(t.id,c.id);
     refresh();
   };
-  message.onkeydown=e=>{
-    if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.isComposing){e.preventDefault();form.requestSubmit()}
-  };
+  submitOnEnter(message,()=>{if(!submit.disabled)form.requestSubmit()});
   form.onsubmit=async e=>{
     e.preventDefault();
     if(!changed()||sending.has(c.id)||!form.isConnected||current?.id!==id||current.jobId!==jobId||current.control)return;
@@ -1842,37 +1848,30 @@ async function diagnose(){
     target.textContent='无法完成检查，请确认本机服务版本并重新检查。';
   }finally{refresh.disabled=false}
 }
+function infoPanel(title,content,tools=''){
+  modal.innerHTML=`<div class="between"><h2 id="modalTitle" tabindex="-1" autofocus>${title}</h2>
+    <div class="row">${tools}${iconBtn('cancel','关闭','close')}</div></div>${content}`;
+  modal.scrollTop=0;
+  if(!modal.open)modal.showModal();
+  else $('modalTitle').focus();
+}
 function help(){
-  popup('使用指南',`${loaded?'<p>点项目名称或「项目与接入」检查环境、复制配置命令或调整本页偏好。</p>'+button('setup','项目与接入','link','plug'):'<p>打开本机服务返回的完整私有链接。</p>'}
-    <h3>发起任务</h3><p>写下需求，点「开始执行」或按 ⌘ / Ctrl + Enter。系统会自动规划任务，打开详情即可查看预期交付和验收条件。Codex 或 DSH 工作空间会沿用对应的 Agent。手选目录时首次需选择 Agent。</p>
-    <p>普通目录也可以发起只读分析，隔离副本仅包含筛选后的源码和说明。生成补丁需选中有提交、无未提交改动的 Git 仓库根目录。</p>
-    <p>选中 Codex 后会自动检测，优先使用 Codex 的 ChatGPT 登录，其次使用已有 API Key。可在 Agent 旁手动指定，未就绪时不会切换。更新登录状态后点刷新图标重新检测。</p>
-    <p>Codex 在隔离副本中生成补丁，检查差异并独立复核，由你决定是否合入。DSH 仅支持只读分析。高影响任务需先经独立监督。客户端、认证或 Git 仓库未就绪时，任务会保留，详情中可查看原因。</p>
-    <p>只想了解原因，可写「只分析，不要修改」。在开头写「仅登记」后点「保存任务」，无需选择 Agent，也不会调用模型。</p>
-    ${loaded?`<p>需要自定义程序或手填验收条件时，可使用${button('manual','高级登记','link')}。</p>`:''}
-    <h3>角色与分工</h3><p>打开任务先看组织架构。单击图中或左侧的角色查看对话，用上方菜单切换轮次。双击角色或对话标题、点「返回架构」或按 Esc 回到全图。</p>
-    <p>名字后显示职责，下一行是模块或本步目标。沿实线从上往下看交接，悬停或按 Tab 聚焦角色可高亮直接上下游。</p>
-    <p>重做沿用原步骤编号。点「展开调整记录」可回看因调整停止的会话。「回复完成」表示该角色已给出答复，整个任务的进度看任务状态。</p>
-    <p>点「跟随进度」回到正在工作的角色。技术信息收在下方的「交接记录」中。</p>
-    <p>在进行中的角色下直接发送新方向。也可只改模型或推理强度，点「应用调整」。这会丢弃本步临时修改，另用一次调用从本步起点重做。并行角色继续执行。</p>
-    <p>点「查找对话」按角色、模块、步骤或关键词搜索已加载的会话。需要追溯更早的交接时，点「加载更早的会话」。结束后可回看或复制公开消息，无需再去 Codex 点运行。</p>
-    <p>普通独立任务由另一个会话复核，通过后直接显示最终结果。发现问题会在预算内返工。候选补丁不会自动合入。旧任务或手动协作的验收、退回和备注在「高级操作」中。</p>
-    <p>缺少关键资料时，在任务底部输入后按回车继续，按 Shift + 回车换行。任务记录和交付文件保存在当前项目的 .agent-ensemble 目录内。</p>
-    <p>如果目录内容有变化，点「按当前内容继续」可用新副本重做未完成的只读步骤。已有成果和补丁仍需核对原版本。「用原需求新建」会保留原任务，新任务单独计量。</p>
-    <p>单次会话连续 10 分钟没有进展或总计达到 30 分钟时停止。可用断点会显示剩余调用次数。预算不足时，核对原需求后可新建任务，单独计费。</p>
-    <h3>暂停与终止</h3><p>执行中可点「暂停」，再点「恢复任务」继续。没有断点时，未完成的步骤会重新执行。「终止」保留记录，无法恢复执行。子任务只支持暂停和恢复。</p>
-    <p>若后台意外退出，先确认原进程已停止且已收回写权限，再点「收回任务」。系统会检查执行锁，收回后不会自动调用模型。</p>
-    <h3>待办与追溯</h3><p>点铃铛查看待办、已归档任务和回收站。点击待办直达对应记录。点「协作脉络」按实际事件查看上下游、时间线和复核证据。已验收的整组任务可以归档，删除的独立任务可在回收站恢复。</p>
-    <h3>快速定位</h3><p>按 ⌘ K 或 Ctrl K 搜索任务。用上下方向键选择，按回车打开。点「待检查」集中查看需要监督、复核或验收的任务。</p>
-    <h3>拆分与依赖</h3><p>从执行中的任务点「拆分任务」，勾选需要先验收的同级任务。点击前置任务可查看对应的交付记录。全部前置验收后才能执行。未设置前置的任务可独立推进。</p>
-    <h3>已有任务</h3><p>打开普通待执行任务，点「开始执行」。系统按目标分工，自动安排执行与复核。有可用进度时，点「继续执行」或「继续复核」。本机发起的普通独立任务复核通过后自动完成。</p>
-    <p>需要自行处理时，展开「高级操作」选择「手动领取」。本人已领取的普通任务，停止手动操作后可点「交给 Agent」。自定义程序或校验命令可用「生成终端命令」，终端执行需有提交且干净的 Git 仓库根目录。</p>
-    <h3>分工与验收</h3><p>经纬记录前置关系，闻溪协调模块分歧，合川验证合并副本。开启严格验收后，明澈先设计验收用例，观澜在交付前互测，再由独立会话复核。手动补充职责只影响记录显示。</p>
-    <h3>协作成效</h3><p>查看本机共享队列、本项目首次通过率、各分工的方法对照与回退。队列按优先级放行，同级先到先用，等待越久越优先。</p>
-    <h3>如何自动分工</h3><p>根据任务名称、验收条件和前置依赖判断。规划发现更多依赖时会增加复核。</p>${levels.map((name,i)=>`<p><strong>${name}</strong>　${levelHints[i]}。</p>`).join('')}
-    <h3>模型与推理强度</h3><p>「当前分工」显示预估配置。展开交接记录中的模型请求，可核对调整原因、客户端回报和本次用量。未回报的配置只能确认请求值。</p>
-    <h3>交接与复核</h3><p>展开「交接记录」可追溯进度和证据。高影响或累计退回两次会触发独立监督。</p>
-    <h3>本机连接</h3><p>控制台链接含临时凭据，请勿转发。使用 API Key 可能单独计费。请勿将密钥写入任务。关闭页面后后台继续运行。</p>`);
+  if(!loaded)return infoPanel('使用指南','<p>请从 Mac 客户端打开项目，或使用本机服务提供的完整链接。</p>');
+  infoPanel('使用指南',`<div class="guide">
+    <ol>
+      <li><strong>写下需求</strong><p>回车提交，Shift + 回车换行。</p></li>
+      <li><strong>查看对话</strong><p>点角色可调整方向，双击返回架构。</p></li>
+      <li><strong>查看结果</strong><p>复核通过后自动交付，补丁不自动合入。</p></li>
+    </ol>
+    <details><summary>常见问题</summary>
+      <p><strong>只想保存？</strong> 在开头写「仅登记」，不调用模型。</p>
+      <p><strong>怎样继续？</strong> 暂停后点「恢复任务」。若提示缺少信息，直接在任务底部回复。</p>
+      <p><strong>为什么只能分析？</strong> 普通目录只分析筛选后的源码和说明。如需补丁，请用 Codex 打开干净且有提交记录的 Git 仓库根目录。</p>
+      <p><strong>记录在哪？</strong> 对话和结果保存在项目的 <code>.agent-ensemble/</code> 目录下。</p>
+      <p>需要自定义验收条件？${button('manual','高级登记','link')}</p>
+    </details>
+    <div class="between">${button('setup','项目与接入','link','plug')}${button('create','新建任务','primary','plus')}</div>
+  </div>`);
 }
 function scopeLabel(kind){
   const parts=/^(read|write)-([0-3])(-strict)?$/.exec(kind);
@@ -1881,11 +1880,17 @@ function scopeLabel(kind){
 }
 const count=n=>Number.isSafeInteger(n)?n.toLocaleString('zh-CN'):'—';
 function queueBody(q){
-  if(!q)return '';
+  if(!q||(!q.running&&!q.waiting))return '';
+  const status=`本机运行 ${count(q.running)} / ${count(q.limit)}${q.waiting?'　等待 '+count(q.waiting):''}`;
+  if(!q.waiting)return `<p class="queueStatus">${status}</p>`;
   const waits=q.by_priority||{};
-  return `<div class="between"><strong>本机共享队列</strong>${button('insights','刷新','link')}</div>
-    <p>运行 ${count(q.running)} / ${count(q.limit)}　等待 ${count(q.waiting)}
-    ${q.waiting?`<br><small>紧急 ${count(waits.urgent)}　普通 ${count(waits.normal)}　低 ${count(waits.low)}</small>`:''}</p>`;
+  return `<details><summary>${status}</summary>
+    <p>紧急 ${count(waits.urgent)}　普通 ${count(waits.normal)}　低 ${count(waits.low)}</p></details>`;
+}
+function failureLink(method){
+  const id=method.last_failure?.task_id;
+  if(!Number.isSafeInteger(id)||id<=0)return '';
+  return tasks.some(t=>t.id===id)?button('existing','最近失败 #'+id,'link','','data-id="'+id+'"'):button('archiveList','查找归档 #'+id,'link');
 }
 function experimentBody(x){
   const states={collecting:'收集样本中',quality:'候选通过率更高，已采用',cheaper:'通过率相同，候选用量更低，已采用',
@@ -1897,62 +1902,67 @@ function experimentBody(x){
     <p class="${['disabled','rollback'].includes(x.status)?'warning':'activeState'}">${esc(states[x.status]||'暂无结论')}</p>
     ${row('基准',x.baseline)}${row('候选',x.candidate)}
     <p>当前　${esc(x.active||'暂无可用方法')}${x.next_method&&x.active!==x.next_method?'<br>下次　'+esc(x.next_method):''}</p>
-    <small>采用 ${count(x.promotions)} 次 · 回退 ${count(x.rollbacks)} 次${x.disabled?.length?' · 已停用 '+esc(x.disabled.join('、')):''}</small>
+    <small>采用 ${count(x.promotions)} 次 · 回退 ${count(x.rollbacks)} 次${x.disabled?.length?' · 已停用 '+esc(x.disabled.join('、')):''}</small> ${failureLink(x)}
   </section>`;
 }
 function insightBody(data){
-  const queue=queueBody(data.queue);
-  if(!data.samples&&data.experiments?.length)return queue+'<p>暂无保留的任务样本。匿名策略统计仍在本机保留。</p>';
-  if(!data.samples)return queue+'<p>本项目还没有自主执行记录。首次运行后，这里将显示验证结果、Token 用量和各分工采用的方法。</p>';
+  const queue=queueBody(data.queue),experiments=data.experiments||[];
+  if(!data.samples){
+    const message=experiments.length?'暂无任务记录，已保留匿名策略统计。':'运行任务后，可查看首次通过率和用量。';
+    return `<div class="insightEmpty">${icon('chart')}<p>${message}</p>
+      ${!tasks.length&&loaded?button('create','新建任务','link','plus'):''}</div>${queue}`;
+  }
   const {assessed,first_pass,first_pass_rate}=data.quality;
-  const experiments=data.experiments||[];
   const rate=assessed&&Number.isFinite(first_pass_rate)?first_pass_rate.toLocaleString('zh-CN',{style:'percent',maximumFractionDigits:1}):'—';
-  const methods=(data.methods||[]).map(m=>{
-    const id=m.last_failure?.task_id;
-    const failure=Number.isSafeInteger(id)&&id>0?(tasks.some(t=>t.id===id)?button('existing','最近失败 #'+id,'link','','data-id="'+id+'"'):button('archiveList','查找归档 #'+id,'link')):'';
-    return `<section class="method">
+  const methods=(data.methods||[]).map(m=>`<section class="method">
       <h3 class="group">${esc(m.role)} <small>${scopeLabel(m.kind)}</small></h3>
       <p>${m.active?'已启用　'+esc(m.active):'暂无已启用的方法'}</p>
       ${m.candidate?`<p>候选　${esc(m.candidate)}（验证 ${count(m.trials)}/2）</p>`:''}
-      <div class="group"><small>回退 ${count(m.rollbacks)} 次${m.disabled?.length?' · 停用 '+count(m.disabled.length)+' 项':''}</small>${failure}</div>
-    </section>`;
-  }).join('');
-  return `${queue}<h3>本项目</h3><div class="metrics">
-    <div><small>首次通过率</small><strong>${rate}</strong><small>${assessed?count(first_pass)+' / '+count(assessed)+' 项已评分任务':'暂无已评分任务'}</small></div>
-    <div><small>已记录 Token</small><strong>${count(data.known_tokens)}</strong><small>${count(data.unknown_tokens)} 条样本未计量</small></div>
-    </div>
-    <p>每项任务按分工记录样本。所有已评分的分工均首次通过，任务才计为首次通过。外部故障和未验证的样本不计分。</p>
+      <div class="group"><small>回退 ${count(m.rollbacks)} 次${m.disabled?.length?' · 停用 '+count(m.disabled.length)+' 项':''}</small>${failureLink(m)}</div>
+    </section>`).join('');
+  const usage=data.known_tokens==null?'用量未回报':data.unknown_tokens?count(data.unknown_tokens)+' 条记录未计入':'';
+  return `<div class="metrics">
+    <div><small>首次通过率</small><strong>${rate}</strong><small>${assessed?count(assessed)+' 项中 '+count(first_pass)+' 项首次通过':'暂无评分'}</small></div>
+    <div><small>已记录 Token</small><strong>${count(data.known_tokens)}</strong><small>${usage}</small></div>
+    </div>${queue}
+    ${assessed?'<details><summary>同类任务对比</summary><div id="bench" role="status"></div></details>':''}
     ${experiments.length?`<details><summary>方法对照 · ${experiments.length} 组</summary>
-      <p>同类任务按分工、执行器分组，基准与候选各取 3 项。候选全通过，且通过率更高或同等通过率下节省至少 10% Token 时采用。</p>
+      <p>每种方法各验证 3 项。新方法须全部通过，且通过率更高，或通过率相同并节省至少 10% Token。</p>
       ${experiments.map(experimentBody).join('')}</details>`:''}
-    ${methods||(!experiments.length?'<p>暂无方法记录。独立验证后将按分工显示试用和回退情况。</p>':'')}`;
+    ${methods?`<details><summary>角色方法</summary>${methods}</details>`:''}`;
 }
 function benchmarkBody(data){
-  if(!data.groups.length)return '<p>暂无同类已验收任务。完成独立复核和验收后，这里将按读写方式与协作方式比较。</p>';
+  if(!data.groups.length)return '<p>暂无可对比的已完成任务。</p>';
   const labels={insufficient:'等待更多样本',quality_drop:'首次通过率下降，先复查质量',unmetered:'用量不完整，暂不比较',lower_cost:'平均用量下降',no_saving:'平均用量未下降'};
   const row=(title,x)=>x?`<p>${title} ${count(x.tasks)} 项 · 首次通过 ${count(x.first_pass)}/${count(x.tasks)} · ${x.tokens_per_task==null?'计量不全':esc(x.tokens_per_task)+' Token/项'} · ${esc(x.seconds_per_task)} 秒/项</p>`:'';
-  return `<p>每组比较最近与此前各 ${count(data.window)} 个已验收、有评分的同类任务。跨批次重新领取且无法核对用量的任务会被排除。用时按执行器累计，包含并发时间，不能代替实际交付耗时。</p>`+
+  return `<p>对比前后两批已评分的任务，每批 ${count(data.window)} 项。并行用时按角色累计。</p>`+
     data.groups.map(g=>`<section class="method"><strong>${scopeLabel(g.kind)}</strong>
        ${row('最近',g.recent)}${row('此前',g.previous)}<p class="${g.status==='quality_drop'?'warning':'activeState'}">${esc(labels[g.status]||'暂无结论')}</p></section>`).join('');
 }
 async function insights(){
-  popup('协作成效','<div id="insightBody" aria-live="polite"><p>正在读取本项目的记录…</p></div>');
+  infoPanel('协作成效','<div id="insightBody" aria-live="polite"><p>正在读取…</p></div>',iconBtn('insights','刷新协作成效','refresh'));
   const view=$('insightBody');
   try{
     const data=await api('insights');
-    if(modal.open&&modal.contains(view)){
-      view.innerHTML=insightBody(data)+'<details><summary>同类任务基准</summary><div id="bench" role="status"></div></details>';
-      const detail=$('bench').parentNode;
-      detail.ontoggle=async()=>{
-        if(!detail.open||detail.lastElementChild.textContent)return;
-        const panel=detail.lastElementChild;panel.textContent='正在比较…';
-        try{panel.innerHTML=benchmarkBody(await api('benchmark'))}
-        catch(e){if(e.status===401)return locked();panel.textContent='无法读取基准，请重新打开。'}
-      };
-    }
+    if(!modal.open||!modal.contains(view))return;
+    view.innerHTML=insightBody(data);
+    const panel=view.querySelector('#bench');
+    if(!panel)return;
+    const detail=panel.parentNode;
+    detail.ontoggle=async()=>{
+      if(!detail.open||panel.textContent)return;
+      panel.textContent='正在比较…';
+      try{panel.innerHTML=benchmarkBody(await api('benchmark'))}
+      catch(e){
+        if(!modal.open||!modal.contains(panel))return;
+        if(e.status===401)return locked();
+        panel.textContent='无法读取，请刷新后重试。';
+      }
+    };
   }catch(e){
+    if(!modal.open||!modal.contains(view))return;
     if(e.status===401)return locked();
-    view.textContent='暂时无法读取协作成效，请确认本机服务已更新并重新打开。';
+    view.textContent='暂时无法读取，请刷新后重试。';
   }
 }
 const sameRun=(a,b)=>['resumable','resume_planning','resume_mode','resume_tokens','resume_reserve','resume_rigorous','resume_verify','resume_issue','resume_refreshable','running','run_blocked','launch_issue','jobId','control','question','weather_city_needed','calls_used','calls_limit','interruption','budget_blocked']
@@ -2065,11 +2075,9 @@ function bindAnswer(t,agent,refocus){
     answers.set(t.id,{text:input.value,question:t.question,start:input.selectionStart,end:input.selectionEnd});
     send.disabled=!agent||!input.value.trim();
   };
-  input.onkeydown=e=>{
-    if(e.key!=='Enter'||e.shiftKey||e.altKey||e.isComposing||e.keyCode===229)return;
-    e.preventDefault();
-    if(!send.disabled&&!e.repeat&&current===t&&input===$('chatAnswer'))send.click();
-  };
+  submitOnEnter(input,()=>{
+    if(!send.disabled&&current===t&&input===$('chatAnswer'))send.click();
+  });
 }
 async function answerTask(id,rev){
   const t=current,input=$('chatAnswer');
@@ -2295,7 +2303,7 @@ function promptFields(){
         </select>
         ${authControls()}
       </div>
-      <button class="primary" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter" disabled>开始执行</button>
+      <button class="primary" type="submit" aria-keyshortcuts="Enter" data-hotkey="↵" title="回车提交，Shift + 回车换行" disabled>开始执行</button>
     </div>
   </div>
   <p class="promptHint" aria-live="polite"></p>
@@ -2336,8 +2344,6 @@ function bindPrompt(form,initial){
   const send=form.querySelector('[type=submit]'),error=form.querySelector('.promptError');
   const hint=form.querySelector('.promptHint');
   const options=form.querySelector('[data-run-options]');
-  const shortcut=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘':'Ctrl';
-  send.setAttribute('data-hotkey',shortcut+' ↵');
   prompt.value=initial??draft?.prompt??'';
   agent.value=tabAgent;
   // 回执与任务列表可能先后到达。仅重建仍被这次提交锁住的首页，保留其他草稿。
@@ -2362,7 +2368,6 @@ function bindPrompt(form,initial){
     if(excess>0)error.textContent='需求最多 4000 个字符，已超出 '+excess+' 个。已保留全文，请精简后再提交。';
     send.disabled=busy||!value||excess>0||(!save&&!selected);
     send.textContent=busy?'正在提交…':save?'保存任务':'开始执行';
-    send.title=shortcut+' + Enter';
     updatePromptHint(hint,selected,prompt.value);
   }
   form.oninput=e=>{
@@ -2375,13 +2380,10 @@ function bindPrompt(form,initial){
     preview();
     draft={prompt:prompt.value,limit:runLimit?.value};
   };
-  prompt.onkeydown=e=>{
-    if(!e.isComposing&&e.key==='Enter'&&(e.metaKey||e.ctrlKey)&&!e.altKey&&!e.shiftKey){
-      e.preventDefault();
-      if(!send.disabled)form.requestSubmit();
-      else if(!agent.disabled&&!agent.value&&!error.textContent&&prompt.value.trim())agent.focus();
-    }
-  };
+  submitOnEnter(prompt,()=>{
+    if(!send.disabled)form.requestSubmit();
+    else if(!agent.disabled&&!agent.value&&!error.textContent)agent.focus();
+  });
   form.onsubmit=async e=>{
     e.preventDefault();
     if(send.disabled||pendingPrompt?.busy||directoryHold)return;

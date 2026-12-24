@@ -435,10 +435,31 @@ dialog p{font-size:13px;overflow-wrap:anywhere}
 dialog details,#similar{border-radius:9px;padding:10px 12px;background:var(--bg);margin-top:12px;font-size:13px}
 dialog summary{color:var(--accent);cursor:pointer;font-weight:550}
 dialog details p{margin-top:8px}
+#modalTitle[tabindex="-1"]{outline:none}
+dialog:has(.guide,#insightBody){width:min(440px,94vw);padding:20px 24px 24px}
+.guide ol{display:grid;gap:16px;padding:0;margin:18px 0;list-style:none;counter-reset:steps}
+.guide li{position:relative;padding-left:36px;counter-increment:steps}
+.guide li::before{content:counter(steps);position:absolute;left:0;top:0;width:24px;text-align:center;font-size:12px;font-weight:600;line-height:24px;border-radius:50%;color:var(--accent);background:var(--tint)}
+.guide li p{margin-top:3px}
+.guide>.between{margin-top:18px}
+:is(.guide,#insightBody)>details{margin:0;padding:0;border-radius:0;border-top:1px solid var(--line);background:none}
+:is(.guide,#insightBody)>details>summary{display:flex;justify-content:space-between;align-items:center;padding:12px 2px;list-style:none;color:var(--ink);font-weight:500}
+:is(.guide,#insightBody) summary::-webkit-details-marker{display:none}
+:is(.guide,#insightBody) summary:hover{color:var(--accent)}
+:is(.guide,#insightBody) summary::after{content:"";width:6px;height:6px;border:solid var(--dim);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 4px 3px 8px}
+:is(.guide,#insightBody) details[open]>summary::after{transform:rotate(225deg);margin-block:3px 0}
+:is(.guide,#insightBody)>details[open]{padding-bottom:12px}
+:is(.guide,#insightBody) summary+p{margin-top:0}
+.guide details{border-bottom:1px solid var(--line)}
+.guide details strong{font-weight:550;color:var(--ink)}
 #insightBody{margin-top:14px;overflow-wrap:anywhere}
-.metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}
-.metrics div{padding:10px 12px;background:var(--bg);border-radius:10px}
-.metrics strong{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+.insightEmpty{display:grid;justify-items:center;text-align:center;gap:12px;padding:10px 0 16px}
+.insightEmpty>.ico{width:40px;height:40px;padding:10px;border-radius:12px;background:var(--tint);color:var(--accent)}
+.queueStatus{padding:10px 0;border-top:1px solid var(--line)}
+.metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:20px 0;font-variant-numeric:tabular-nums}
+.metrics div{padding:0 8px}
+.metrics div+div{border-left:1px solid var(--line);padding-left:20px}
+.metrics strong{display:block;margin:3px 0;font-size:22px;line-height:1.3}
 .method{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
 .method h3{margin:0 0 5px}
 .method small{font-weight:400}
@@ -484,7 +505,9 @@ dialog p+p,#verifyHint{margin-top:6px}
  .sidebarHead{padding-top:16px}.tabs{gap:clamp(12px,5vw,26px)}.task{margin:2px 0}.sideFoot{padding:14px 19px}.tag{font-size:11px}
  .mobileProject{display:block!important;font-size:12px;color:var(--sub);margin:0 0 9px}.avatar{width:27px;height:27px}
 }
-@media(max-width:440px){#help{display:none}#connection{font-size:11px}header{gap:6px}.brand{gap:5px}#new{font-size:12px;padding:0 8px}#actions .btn,#actions .primary{padding:0 9px}.overline{gap:7px}}
+@media(max-width:440px){#connection{font-size:11px}header{gap:6px}.brand{gap:5px}#new{font-size:12px;padding:0 8px}#actions .btn,#actions .primary{padding:0 9px}.overline{gap:7px}
+ dialog:has(.guide,#insightBody){padding:16px 18px}.metrics strong{font-size:19px}.metrics div+div{padding-left:12px}}
+@media(max-width:365px){header .brand img{display:none}}
 @media(max-width:365px){#status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
 #inbox{position:relative;flex:none}
 #inboxCount{border-radius:12px;background:var(--accent);color:white;font:600 10px/16px system-ui;padding:0 4px;position:absolute;top:-2px;left:19px;min-width:16px}
