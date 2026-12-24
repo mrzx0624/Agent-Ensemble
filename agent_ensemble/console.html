@@ -131,12 +131,14 @@ aside:has(#roleShelf:not([hidden])) .task strong{-webkit-line-clamp:1}
 #roleShelf>.between{padding:15px 19px 8px}
 #roleShelf h2{font-size:14px}
 #roleList{padding:0 10px 10px;overflow:auto;min-height:0;scrollbar-width:thin}
-.roleChoice{width:100%;gap:10px;padding:10px 9px;text-align:left;border-radius:9px;margin:1px 0}
+.roleChoice{width:100%;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 9px;padding:8px 9px;text-align:left;border-radius:9px;margin:1px 0}
 .roleChoice:hover{background:#f4f3f8}
 .roleChoice[aria-pressed=true]{background:var(--tint);color:var(--accent)}
-.roleInfo{flex:1;min-width:0;display:grid;gap:3px}
+.roleChoice .avatar{grid-row:1/3}
+.roleInfo{display:contents}
+.roleInfo small{grid-column:2/-1;grid-row:2}
 .roleInfo strong{font-size:13px;font-weight:600}
-.roleChoice .state{font-size:11px;align-self:flex-start;padding-top:2px;gap:4px}
+.roleChoice .state{font-size:11px;grid-area:1/3;gap:4px}
 .roleChoice .dot{width:5px;height:5px}
 .roleChoice:focus-visible,.topoNode:focus-visible{outline-offset:-2px}
 @media(min-width:1021px){
@@ -233,9 +235,11 @@ aside:has(#roleShelf:not([hidden])) .task strong{-webkit-line-clamp:1}
 .chatEvent.error{color:var(--red)}
 .conversation :focus-visible{outline:2px solid #ab97d2;outline-offset:1px}
 @media(max-height:820px) and (min-width:721px){
- #content:has(.steerBox){padding-block:16px}
- .details:has(.steerBox) .title{font-size:19px;margin:6px 0}
- #conversations:has(.steerBox){margin:9px 0 12px}
+ #content:has(.steerBox,.orgOverview){padding-block:16px}
+ .details:has(.steerBox,.orgOverview) .title{font-size:19px;margin:6px 0}
+ #conversations:has(.steerBox,.orgOverview){margin:9px 0 12px}
+ .details:has(.orgOverview) .resultPreview:not([open]){margin:8px 0;padding:7px 12px}
+ .orgToolbar{margin-bottom:8px}
  .roleTopology{max-height:45vh}
  .conversation:has(.steerBox) summary{padding:6px 0}
  .chatModel{display:inline-block;margin-left:5px}
@@ -291,6 +295,12 @@ aside:has(#roleShelf:not([hidden])) .task strong{-webkit-line-clamp:1}
 .record{margin:0 0 12px 11px;padding-left:20px;border-left:2px solid var(--lav);outline:none}
 .record:focus .note{background:var(--tint)}
 .avatar{display:block;width:32px;height:32px;flex:none}
+.avatar.field{display:inline-grid;place-items:center;border-radius:32%}
+.field .ico{width:67%;height:67%;stroke-width:1.7}
+.field.ui{color:#704aa5;background:#efe9fb}
+.field.server{color:#256f69;background:#e1f2ef}
+.field.data{color:#406399;background:#e7eefd}
+.field.speed{color:#985824;background:#faebdd}
 .avatar.fallback{display:inline-grid;place-items:center;font-size:13px;color:var(--accent);background:var(--tint);border-radius:10px}
 .session .avatar{width:26px;height:26px}
 .recordHead{display:flex;align-items:center;gap:9px;font-size:12px}
@@ -494,10 +504,12 @@ dialog:has(#traceBody){width:min(665px,94vw)}
 }
 @media(max-width:450px){#connection #status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}header{padding-inline:10px;gap:4px}.brand small{font-size:9px}.brand b{font-size:17px}#content .group{gap:6px}.overline{gap:4px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
-.orgChart{min-width:0;max-width:100%;max-height:clamp(240px,59vh,720px);overflow:auto;scrollbar-width:thin;padding:24px 0;border:1px solid var(--line);border-radius:14px;background:radial-gradient(#77709721 .8px,transparent 1px) center / 18px 18px #fafafd}
-.orgCanvas{position:relative;width:min(100%,calc(var(--across)*252px));min-width:calc(var(--across)*168px);margin:auto}
+.orgChart{min-width:0;max-width:100%;max-height:clamp(260px,66vh,740px);overflow:auto;scrollbar-width:thin;padding:20px 0;border:1px solid var(--line);border-radius:14px;background:radial-gradient(#77709718 .8px,transparent 1px) center / 20px 20px #fafafd}
+.orgCanvas{position:relative;width:min(100%,calc(var(--across)*274px));min-width:calc(var(--across)*168px);margin:auto}
 .orgCanvas>svg{width:100%;height:100%}
-.orgCanvas path{vector-effect:non-scaling-stroke}
+.orgCanvas>svg path{vector-effect:non-scaling-stroke}
+.orgCanvas path.orgActive{stroke:var(--accent);stroke-width:2}
+.orgNode.orgRelated{border-color:#aa99ca;background:#fbf9ff}
 .orgLevel{position:relative;height:var(--node)}
 .orgLevel+.orgLevel{margin-top:var(--gap)}
 .orgNode{container:orgNode / inline-size;width:calc(100% / var(--across) - 18px);height:var(--node);display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-content:center;gap:4px 7px;text-align:left;padding:0 9px;border:1px solid #dedbe9;border-radius:11px;background:var(--paper);box-shadow:0 2px 5px #35234408}
@@ -509,11 +521,18 @@ dialog:has(#traceBody){width:min(665px,94vw)}
 .orgCanvas.independent .orgNode{flex:1 1 180px;max-width:240px}
 .orgNode:hover,.orgNode:focus,.orgNode:has(.activeState){border-color:#b19fda;box-shadow:0 0 0 3px #7655b514}
 .orgNode:focus{outline:2px solid var(--accent);outline-offset:1px}
-.orgNode .avatar{width:25px;height:25px}
+.orgNode .avatar{width:27px;height:27px}
 .orgNode strong{font-size:14px;font-weight:600}
 .orgNode .state{font-size:12px;gap:4px}
 .orgDetail{grid-column:1/-1;display:flex;gap:8px;align-items:center;min-width:0}
 .orgStep{line-height:1.1;padding-right:8px;border-right:1px solid #d9d6e2}
+@media(max-height:820px) and (min-width:721px){
+ .orgChart{padding:12px 0}
+ .orgLevel,.orgNode{height:calc(var(--node)*.84)}
+ .orgLevel+.orgLevel{margin-top:calc(var(--gap)*.84)}
+ .orgNode{row-gap:2px}
+ .orgNode small{line-height:1.35}
+}
 @container orgNode (max-width:180px){
  .orgNode .avatar{width:20px;height:20px}
  .orgNode strong{grid-column:2/-1;font-size:13px}

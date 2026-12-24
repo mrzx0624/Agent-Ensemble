@@ -91,6 +91,8 @@ def history(db, task, *, before=None):
         # 旧记录可能指向仅在临时沙箱存在的权限配置。回看只用本地公开记录。
         item["native"] = False
         item["goal"] = _visible(item.get("goal"),1500)
+        if "module" in item:
+            item["module"] = _visible(item["module"],32)
         for event in item["events"]:
             event["text"] = _visible(event.get("text"))
         if item["status"] in ("starting","running") and pid != os.getpid():
@@ -165,7 +167,7 @@ def delivery(db_path, task):
 
 
 class Conversation:
-    def __init__(self, path, task, role, agent, goal, step, prior, inference, *, defer=False):
+    def __init__(self, path, task, role, agent, goal, step, prior, inference, *, module=None, defer=False):
         self.path, self.task = path, task
         self.last_write, self.dirty = 0, True
         self.drafts = {}
@@ -173,6 +175,9 @@ class Conversation:
         self.data = dict(id=secrets.token_hex(12), role=role, agent=agent, goal=_visible(goal,1500),
                          step=step or None, prior=prior, ref="", native=False, started=_now(), events=[],
                          status="starting", model=inference.get("model",""), effort=inference.get("effort",""))
+        # 当前分工会在步骤结束后清空。按会话保留当时的模块，跳过调度器的占位名。
+        if module and module not in ("目标", f"步骤 {step}"):
+            self.data["module"] = _visible(module,32)
         if not defer:
             self.flush(force=True)
 

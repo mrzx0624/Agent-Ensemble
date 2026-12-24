@@ -114,56 +114,134 @@ function organizationLayout(chats){
   return {columns,edges,points,paths,width,height:y(columns.length)-gap,h,gap};
 }
 
-// 全图和会话侧栏共享节点说明，只展示分工和状态，不读取消息正文。
-function topologyLabels(task,names,edges){
-  const chats=task.conversations,labels=new Map(),stopped=new Set(chats.filter(wasRedirected).map(c=>c.id));
+// 专业名称只取自本次分工。姓名、客户端和步骤仍用于识别角色，不按图标或专业合并会话。
+const developmentFields=[
+  ['前端','ui',/^(?:前端|界面|页面|front[ -]?end\b|ui\b)/i],
+  ['后端','server',/^(?:后端|服务端|back[ -]?end\b|server\b)/i],
+  ['数据','data',/^(?:数据(?:库|层|存储|$)|存储层|database\b|storage\b)/i],
+  ['性能','speed',/^(?:性能|performance\b)/i]
+];
+const responsibilities={__proto__:null,规划:'拆解目标与依赖',架构:'设计模块与接口',验收设计:'制定验收用例',分析:'核实需求与依据',
+  开发:'实现与自测',协商:'核对上游约定',互测:'交叉验证各模块',评审:'独立复核交付结果',集成:'验证合并结果'};
+function roleProfiles(task,chats=task.conversations||[]){
+  const key=m=>JSON.stringify([m.agent?.toLowerCase(),m.role,m.step]);
+  const modules=new Map();
+  // 旧记录缺少模块快照时，仅采纳分工记录里唯一的匹配，避免把重规划后的模块套到旧步骤。
+  if(chats.some(c=>c.step&&c.module==null)){
+    const remember=m=>{
+      if(!m.step||!m.module)return;
+      const k=key(m);
+      modules.set(k,modules.has(k)&&modules.get(k)!==m.module?'':m.module);
+    };
+    for(const e of task.events||[])e.team?.forEach(remember);
+    task.team?.forEach(remember);
+  }
+  return new Map(chats.map(c=>{
+    const label=c.role_label||task.events?.find(e=>c.ref&&e.ref===c.ref&&e.agent?.toLowerCase()===c.agent)?.role||c.role||'会话';
+    const base=label==='开发'&&c.step?'开发 · 步骤 '+c.step:label;
+    const raw=c.module??modules.get(key(c));
+    const module=typeof raw==='string'&&!/^(目标|步骤\s*\d+)$/.test(raw.trim())?maskChat(raw.trim()):'';
+    // 跨多个专业的分工保留完整模块名，避免把「前端与后端」只标作前端。
+    const parts=module.split(/\s*(?:[、，,/+&和与及]| and )\s*/i);
+    const fields=c.role==='开发'?developmentFields.filter(([,,pattern])=>parts.some(part=>pattern.test(part))):[];
+    const field=fields.length===1&&fields[0][2].test(module)?fields[0]:null;
+    const name=field?base.replace(/ · 开发$/,' · '+field[0]):base;
+    const goal=c.goal&&c.goal!==task.title&&!task.prompt?.startsWith(c.goal.replace(/…（已截断）$/,''))?
+      maskChat(c.goal).split('\n')[0].slice(0,80):'';
+    const summary=(field&&goal)||(module!==field?.[0]&&module)||goal||responsibilities[c.role]||chatAgent(c);
+    const group=JSON.stringify([base,c.agent,c.step||0,module]);
+    return [c.id,{name,base,group,module,summary,mark:field?.[1]}];
+  }));
+}
+
+// 仅收起同一分工内有明确接续、没有其他下游的调整历史，原始记录留给对话页。
+function organizationMembers(chats,profiles){
+  const children=new Map();
+  for(const c of chats)for(const id of new Set(c.prior||[])){
+    children.set(id,children.has(id)?null:c);
+  }
+  const hidden=new Map(),order=new Map(chats.map((c,i)=>[c.id,i]));
   for(const c of chats){
-    const name=names?.get(c.id)||c.role_label||c.role||'会话';
-    const redo=c.prior?.some(id=>stopped.has(id));
-    const module=task.team?.find(m=>m.step===c.step)?.module;
-    const goal=module&&module!=='目标'?module:c.goal;
-    const brief=goal&&goal!==task.prompt&&goal!==task.title&&!task.prompt?.startsWith(goal.replace(/…（已截断）$/,''))?
-      maskChat(goal).split('\n')[0].slice(0,48):'';
-    const step=(redo?'重做':'')+stepLabel(c,name);
-    const summary=brief||chatAgent(c);
+    const next=children.get(c.id);
+    if(wasRedirected(c)&&next&&profiles.get(c.id).group===profiles.get(next.id).group&&chats.indexOf(next)>chats.indexOf(c)){
+      hidden.set(c.id,c);
+      order.set(next.id,order.get(c.id)); // 接续会话留在原来的分支，收起历史不改变左右顺序。
+    }
+  }
+  if(!hidden.size)return chats;
+  function parents(c){
+    return [...new Set(c.prior)].flatMap(id=>hidden.has(id)?parents(hidden.get(id)):[id]);
+  }
+  return chats.filter(c=>!hidden.has(c.id)).sort((a,b)=>order.get(a.id)-order.get(b.id)).map(c=>c.prior?.some(id=>hidden.has(id))?
+    {...c,prior:[...new Set(parents(c))],redo:true}:c);
+}
+
+// 全图和会话侧栏共享节点说明，只展示分工和状态，不读取消息正文。
+function topologyLabels(task,profiles,edges,chats=task.conversations){
+  const labels=new Map(),stopped=new Set(chats.filter(wasRedirected).map(c=>c.id));
+  for(const c of chats){
+    const profile=profiles.get(c.id);
+    const {name,base,summary}=profile;
+    const redo=c.redo||c.prior?.some(id=>stopped.has(id));
+    const step=(redo?'重做':'')+stepLabel(c,base);
     const detail=[step,summary].filter(Boolean).join(' · ');
     const {tone,label}=chatState(c,needsAnswer(task,c));
-    const title=[name,detail,label].filter(Boolean).join('，');
-    labels.set(c.id,{name,detail,step,summary,title,tone,label,redirected:wasRedirected(c)});
+    const module=profile.module!==summary&&!name.endsWith(' · '+profile.module)?profile.module:'';
+    const title=[name,name!==base?'开发':'',module,detail,label].filter(Boolean).join('，');
+    labels.set(c.id,{...profile,detail,step,title,tone,label,redirected:wasRedirected(c)});
   }
   for(const {from,to} of edges){
-    const parent=labels.get(from);
-    labels.get(to).title+=(parent.redirected?'，调整后接续 ':'，承接 ')+parent.name;
+    const parent=labels.get(from),child=labels.get(to);
+    child.title+=(parent.redirected?'，调整后接续 ':'，承接 ')+parent.name;
+    parent.title+='，交给 '+child.name;
   }
   for(const c of chats)if(c.prior?.some(id=>!labels.has(id)))labels.get(c.id).title+='，上游未在当前记录中';
   return labels;
 }
 
-function organizationChart(task,names){
-  const chats=task.conversations||[];
+function organizationChart(task,profiles=roleProfiles(task),chats=task.conversations||[]){
   if(!chats.length)return '';
   const {columns,edges,points,paths,width,height,h,gap}=organizationLayout(chats);
-  const labels=topologyLabels(task,names,edges);
+  const labels=topologyLabels(task,profiles,edges,chats);
+  const wires=paths.map((d,i)=>`<path data-from="${esc(edges[i].from)}" data-to="${esc(edges[i].to)}" d="${d}"/>`).join('');
   function node(c){
-    const {name,tone,label,step,summary,title}=labels.get(c.id);
+    const {name,mark,tone,label,step,summary,title}=labels.get(c.id);
     return `<button type="button" class="orgNode" data-do="selectChat" data-id="${esc(c.id)}" data-task-id="${esc(task.id)}" aria-label="${esc(title)}" title="${esc(title)}" style="--x:${points.get(c.id).x*100/width}%">
-      ${roleIcon(name)}<strong class="clip">${esc(name)}</strong>
+      ${roleIcon(name,mark)}<strong class="clip">${esc(name)}</strong>
       <small class="state ${tone}"><i class="dot"></i>${esc(label)}</small>
       <small class="orgDetail">${step?`<span class="orgStep">${esc(step)}</span>`:''}<span class="clip">${esc(summary||'')}</span></small>
     </button>`;
   }
   return `<div class="orgChart" role="group" aria-label="角色分工与交接">
     <div class="orgCanvas${edges.length?'':' independent'}" style="--across:${width/200};--node:${h}px;--gap:${gap}px">
-      ${paths.length?`<svg aria-hidden="true" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none"><path d="${paths.join('')}"/></svg>`:''}
+      ${paths.length?`<svg aria-hidden="true" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">${wires}</svg>`:''}
       ${columns.map(level=>`<div class="orgLevel">${level.map(node).join('')}</div>`).join('')}
     </div></div>`;
 }
 
-function roleTopology(task,selectedId,names){
+// 键盘和鼠标都可追踪直接上下游，不改变正在查看的会话。
+function bindOrganization(chart){
+  let last;
+  function trace(node){
+    if(node===last)return;
+    last=node;
+    const id=node?.dataset.id,related=new Set();
+    for(const path of chart.querySelectorAll('path[data-from]')){
+      const {from,to}=path.dataset,active=from===id||to===id;
+      path.classList.toggle('orgActive',active);
+      if(active)related.add(from===id?to:from);
+    }
+    for(const card of chart.querySelectorAll('.orgNode'))card.classList.toggle('orgRelated',related.has(card.dataset.id));
+  }
+  chart.onpointerover=chart.onfocusin=e=>trace(e.target.closest('.orgNode'));
+  chart.onpointerleave=chart.onfocusout=()=>trace(null);
+}
+
+function roleTopology(task,selectedId,profiles=roleProfiles(task)){
   const chats=task.conversations||[];
   if(!chats.length)return '';
   const {columns,edges,width,height,row,focused}=topologyLayout(chats,selectedId);
-  const labels=topologyLabels(task,names,edges);
+  const labels=topologyLabels(task,profiles,edges);
   const lines=[],highlights=[];
   for(const {from,to,d} of edges){
     if(!d)continue;

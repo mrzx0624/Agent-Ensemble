@@ -644,6 +644,7 @@ class Run:
     def _call(self, agent, path, prompt, write, role, context):
         after = context.pop("after", ())
         handoff = context.pop("handoff", "")
+        module = context.pop("module", None)
         index = context.get("index") or 0
         target = f"{agent}/{role}/{index}"
         # 先占用调用预算。并行分支、检验不通过的答复和重试都不能绕过限额。
@@ -707,7 +708,7 @@ class Run:
         if not goal or goal == SINGLE_GOAL:
             goal = self.task.get("prompt") or self.task["title"] if self.task else self.a.goal
         conversation = Conversation(self.board.path, self.task and self.task["id"], role, agent,
-                                    goal, index, prior, inference, defer=True)
+                                    goal, index, prior, inference, module=module, defer=True)
         ident = conversation.data["id"]
         if followup:
             conversation.add("handoff", "用户补充 · "+followup)
@@ -1090,7 +1091,8 @@ class Run:
                             prompt += ('\n接口不明时，可在动工前向一个直接上游提问一次。本轮副本将丢弃。'
                                        '只返回 {"status":"consult","peer":上游步骤编号,"question":"具体问题"}。')
                         role, agent = team[i]["role"], team[i]["agent"]
-                        job = pool.submit(self.call, agent, path, prompt, bool(files), role, after=step["after"], **ready[i])
+                        job = pool.submit(self.call, agent, path, prompt, bool(files), role,
+                                          after=step["after"], module=step["module"], **ready[i])
                         running[job] = i, step, path, batch
                     if not running and blocked:
                         break

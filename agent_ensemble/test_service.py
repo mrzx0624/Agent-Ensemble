@@ -94,6 +94,8 @@ class ServiceTest(unittest.TestCase):
             key = f"{n:024x}"
             chat = dict(id=key,agent="codex",ref=key,role="开发",step=1 if n in (1,35) else 2,
                         goal="目标",status="completed",native=True,events=[dict(kind="message",text="password=hidden")])
+            if n in (1,35):
+                chat["module"] = "接口 password=hidden"
             db.execute("INSERT INTO role_sessions VALUES(?,?,?,?)",(task,key,json.dumps(chat),os.getpid()))
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS role_sessions(
@@ -104,6 +106,8 @@ class ServiceTest(unittest.TestCase):
         task = json.load(self.request("/api/tasks/1"))
         self.assertEqual((task["conversationCount"],len(task["conversations"])),(35,32))
         self.assertEqual(task["conversations"][0]["role_label"],"修远 · 开发")
+        self.assertNotIn("module",task["conversations"][0])
+        self.assertEqual(task["conversations"][-1]["module"],"接口 [已遮盖]")
         first = task["conversations"][0]["id"]
         earlier = "/api/tasks/1/conversations/"+first
         self.request(earlier, status=401, Authorization="")
@@ -115,6 +119,7 @@ class ServiceTest(unittest.TestCase):
         page = json.load(self.request(earlier))
         self.assertEqual([int(c["id"],16) for c in page["conversations"]],[1,2,3])
         self.assertEqual(page["conversations"][0]["role_label"],task["conversations"][-1]["role_label"])
+        self.assertEqual(page["conversations"][0]["module"],"接口 [已遮盖]")
         self.assertFalse(page["hasEarlier"])
         self.assertNotIn("hidden",str(page))
         self.assertFalse(any(c["native"] for c in page["conversations"]))

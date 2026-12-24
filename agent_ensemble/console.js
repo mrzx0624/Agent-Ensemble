@@ -2,6 +2,10 @@
 const $ = id => document.getElementById(id);
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+  ui:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M3 9h18 M9 9v11 M6 6.5h.1',
+  server:'M5 4h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M5 13h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2Z M6.5 7.5h.1 M6.5 16.5h.1 M14 7.5h3 M14 16.5h3',
+  data:'M4 6a8 3 0 1 0 16 0 8 3 0 0 0-16 0 M4 6v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0',
+  speed:'M4 18a9 9 0 1 1 16 0H4Z M12 14l4-5 M6 13h1 M12 6v1 M18 13h-1',
   bell:'M6 10a6 6 0 1 1 12 0c0 4 1 5 2 7H4c1-2 2-3 2-7 M10 20h4',
   archive:'M3 4h18v4H3z M5 8v12h14V8 M10 12h4',
   folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M3 10h18',
@@ -191,7 +195,7 @@ async function api(name,data){
 function taskRoles(t,detail){
   const active=detail?.conversations?.filter(inProgress)||[];
   if(!active.length)return {label:t.role,title:t.actor};
-  const names=chatNames(detail),roles=active.map(c=>names.get(c.id));
+  const profiles=roleProfiles(detail,active),roles=active.map(c=>profiles.get(c.id).name);
   return {label:roles.length>1?roles.length+' 个会话进行中':roles[0],title:roles.join('、')};
 }
 function index(detail=current){
@@ -316,7 +320,8 @@ function interrupted(t){
   const title=t.state==='review'?'复核中断':'执行中断';
   return `<p class="interrupted body" role="status"><strong>${title}${t.state==='ready'&&!t.deliveryResult?' · 尚未交付':''}</strong>　${esc(summary)}</p>`;
 }
-function roleIcon(role){
+function roleIcon(role,mark){
+  if(mark)return `<span class="avatar field ${mark}" aria-hidden="true">${icon(mark)}</span>`;
   const name=role.split(' · ')[0];
   if(/^[\u4e00-\u9fff]{2}$/.test(name)&&document.getElementById('mark-'+name)){
     return `<svg class="avatar" viewBox="0 0 36 36" aria-hidden="true"><use href="#mark-${name}"/></svg>`;
@@ -422,11 +427,12 @@ function chatState(c,asking=false){
   return {tone,label};
 }
 const chatAgent=c=>({__proto__:null,codex:'Codex',dsh:'DSH',external:'自定义程序'})[c.agent]||c.agent;
-function chatHeading(c,name,asking=false){
+function chatHeading(c,name,asking=false,profile){
   const agent=chatAgent(c),{tone,label}=chatState(c,asking);
   const model=(name,level)=>[name,level&&'推理 '+(effortNames[level]||level)].filter(Boolean).join(' · ');
   const request=model(c.model,c.effort),actual=model(c.actual_model,c.actual_effort);
-  return `${roleIcon(name)}<span class="grow"><strong>${esc(name)}</strong> <small>${esc([agent,stepLabel(c,name)].filter(Boolean).join(' · '))}</small>
+  const info=[profile&&profile.base!==name?'开发':'',agent,stepLabel(c,profile?.base||name)];
+  return `${roleIcon(name,profile?.mark)}<span class="grow"><strong>${esc(name)}</strong> <small>${esc(info.filter(Boolean).join(' · '))}</small>
     <small class="chatModel">${actual?'回报 '+esc(actual):request?'请求 '+esc(request):'由客户端选模'}</small></span>
     <span class="chatState"><span class="state ${tone}"><i class="dot"></i>${label}</span>${chatTime(c.updated||c.started)}</span>`;
 }
@@ -439,12 +445,13 @@ function chatLinks(c){
 function readChat(t,id,back){
   const c=t?.conversations?.find(item=>item.id===id);
   if(!c||inProgress(c))return;
+  const profile=roleProfiles(t,[c]).get(id);
   const events=c.events.map(e=>chatEvent(e,c)).join('');
   popup('回看对话',`<div class="between group">${back?button('backToChats','返回列表','link','back','id="backToChats"'):''}
     <small>本机记录 · 只读${c.truncated?' · 仅保留部分内容':''}</small>
     ${button('copyChat','复制对话','link','copy')}</div>
     <div id="chatTranscript" data-task-id="${esc(t.id)}">${userRequest(t)}
-    <h3>${esc(c.role_label||c.role)}${c.step?' · 步骤 '+esc(c.step):''}</h3>
+    <h3>${esc([profile.name,stepLabel(c,profile.base)].filter(Boolean).join(' · '))}</h3>
     ${c.goal?'<p class="body">'+esc(maskChat(c.goal))+'</p>':''}
     ${events||'<p>这次会话没有可回看的公开回复。</p>'}</div>`);
   if(back)$('backToChats').onclick=back;
@@ -455,18 +462,21 @@ function chatIndex(t,view){
   const origin=instance,key=rootKey;
   view??={chats:t.conversations.slice(),more:t.hasEarlier,query:'',scroll:0};
   popup('查找对话',`<div id="chatIndex" data-task-id="${esc(t.id)}">
-    <input id="chatQuery" type="search" aria-label="搜索已加载的会话" placeholder="搜索角色、步骤或回复" autocomplete="off" autofocus>
+    <input id="chatQuery" type="search" aria-label="搜索已加载的会话" placeholder="搜索角色、模块、步骤或回复" autocomplete="off" autofocus>
     <p id="chatCount" class="small" role="status"></p><div id="chatMatches"></div>
     ${button('earlierChats','加载更早的会话','link','','id="earlierChats"')}</div>`);
   const host=$('chatIndex'),input=$('chatQuery'),list=$('chatMatches'),older=$('earlierChats');
   const valid=()=>modal.open&&modal.contains(list)&&instance===origin&&rootKey===key&&current?.id===t.id;
-  const index=chats=>chats.map(c=>{
-    const lines=c.events.map(e=>chatLine(e,c)).filter(Boolean);
-    const text=[maskChat(c.goal||''),...lines.map(line=>line.text)].filter(Boolean);
-    const name=c.role_label||c.role;
-    const label=[name,c.agent,c.step?'步骤 '+c.step:'',c.actual_model||c.model].filter(Boolean).join(' · ');
-    return {c,label,text,summary:lines.filter(line=>line.kind==='message').at(-1)?.text||text[0]||''};
-  }).reverse();
+  const index=chats=>{
+    const profiles=roleProfiles(t,chats);
+    return chats.map(c=>{
+      const lines=c.events.map(e=>chatLine(e,c)).filter(Boolean);
+      const {name,base,module}=profiles.get(c.id);
+      const text=[maskChat(c.goal||''),...lines.map(line=>line.text),module,base].filter(Boolean);
+      const label=[name,c.agent,stepLabel(c,base),c.actual_model||c.model].filter(Boolean).join(' · ');
+      return {c,label,text,summary:lines.filter(line=>line.kind==='message').at(-1)?.text||text[0]||''};
+    }).reverse();
+  };
   let entries=[];
   input.value=view.query;
   function render(){
@@ -659,8 +669,9 @@ function bindSteering(t,c){
 const chatFocusable='summary,button,a,[tabindex],textarea,select';
 // 只有原本在末尾时才跟随新事件。
 const readingOffsets=new Map();
-let chartPosition=null,lastRoleClick=null;
+let chartPosition=null,lastRoleClick=null,showAdjusted=false;
 function clearRoleShelf(){
+  showAdjusted=false;
   chartPosition=lastRoleClick=null;
   chatSelection.clear();
   readingOffsets.clear();
@@ -669,29 +680,26 @@ function clearRoleShelf(){
   $('roleList').renderedRoles=null;
   $('roleCount').textContent='';
 }
-function chatNames(t){
-  return new Map(t.conversations.map(c=>{
-    const label=c.role_label||t.events.find(e=>c.ref&&e.ref===c.ref&&e.agent.toLowerCase()===c.agent)?.role||c.role;
-    return [c.id,label==='开发'&&c.step?'开发 · 步骤 '+c.step:label];
-  }));
-}
-// 左侧按角色聚合，右侧按会话区分。点击角色默认定位正在工作的会话或最近一轮。
-function roleGroups(chats,names){
+// 同一分工的调整记录留在轮次菜单，同名角色并行负责不同步骤时单独展示。
+function roleGroups(chats,profiles){
   const groups=new Map();
   for(const c of chats){
-    const name=names.get(c.id);
-    if(!groups.has(name))groups.set(name,[]);
-    groups.get(name).push(c);
+    const key=profiles.get(c.id).group;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(c);
   }
   return groups;
 }
-function roleButtons(t,groups,chosen){
-  return [...groups].map(([name,rounds])=>{
-    const c=rounds.filter(inProgress).at(-1)||rounds.at(-1);
+function roleButtons(t,groups,chosen,profiles){
+  return [...groups.values()].map(rounds=>{
+    const selected=rounds.includes(chosen);
+    const c=selected?chosen:rounds.filter(inProgress).at(-1)||rounds.at(-1);
+    const {name,base,mark,summary}=profiles.get(c.id);
     const {tone,label}=chatState(c,needsAnswer(t,c));
-    const detail=[chatAgent(c),stepLabel(c,name)].filter(Boolean).join(' · ');
-    return `<button type="button" data-do="selectChat" class="roleChoice" data-task-id="${esc(t.id)}" data-id="${esc(c.id)}" aria-pressed="${rounds.includes(chosen)}" aria-controls="conversations">
-      ${roleIcon(name)}<span class="roleInfo"><strong class="clip">${esc(name)}</strong>
+    const detail=[stepLabel(c,base),summary].filter(Boolean).join(' · ');
+    const title=[name,detail,label,chatAgent(c)].filter(Boolean).join('，');
+    return `<button type="button" data-do="selectChat" class="roleChoice" data-task-id="${esc(t.id)}" data-id="${esc(c.id)}" aria-pressed="${selected}" aria-controls="conversations" title="${esc(title)}">
+      ${roleIcon(name,mark)}<span class="roleInfo"><strong class="clip">${esc(name)}</strong>
       <small class="clip">${esc(detail)}</small></span>
       <span class="state ${tone}"><i class="dot"></i>${esc(label)}</span></button>`;
   }).join('');
@@ -699,7 +707,7 @@ function roleButtons(t,groups,chosen){
 function showRoleShelf(t,groups,html){
   const list=$('roleList'),count=groups.size;
   $('roleShelf').hidden=false;
-  $('roleCount').textContent=(t.hasEarlier?'最近 ':'')+count+' 位 · 任务 #'+t.id;
+  $('roleCount').textContent=(t.hasEarlier?'最近 ':'')+count+' 项分工 · 任务 #'+t.id;
   if(list.renderedRoles===html)return;
   const focus=list.contains?.(document.activeElement)?document.activeElement.dataset.id:null;
   const scroll=list.scrollTop;
@@ -776,20 +784,24 @@ function rememberChart(t){
   if(chart)chartPosition={left:chart.scrollWidth>chart.clientWidth?chart.scrollLeft:null,top:chart.scrollTop,located:chart.dataset?.located,
     focus:chart.contains?.(document.activeElement)?document.activeElement.dataset.id:null};
 }
-function renderOrganization(panel,t,names,groups){
+function renderOrganization(panel,t,profiles,groups){
   const chats=t.conversations;
+  const members=organizationMembers(chats,profiles);
+  const collapsed=members.length<chats.length;
   const live=chats.filter(inProgress).length;
   rememberChart(t);
   panel.innerHTML=`<section class="orgOverview" aria-label="组织架构">
     <div class="between orgToolbar"><h2>组织架构</h2>
-      <div class="group small"><span>${t.hasEarlier?'最近 ':''}${groups.size} 位角色 · 共 ${t.conversationCount||chats.length} 个会话</span>
+      <div class="group small"><span>${t.hasEarlier?'最近 ':''}${groups.size} 项分工 · 共 ${t.conversationCount||chats.length} 个会话</span>
+        ${collapsed?button('toggleAdjusted',showAdjusted?'收起调整记录':'展开调整记录','link','',`aria-expanded="${showAdjusted}" data-task-id="${esc(t.id)}"`):''}
         ${live&&chats.length>1?button('locateWork',live>1?'逐个定位 · '+live+' 个进行中':'定位进行中','link','', 'title="在图中定位正在执行的角色"'):''}
         ${chats.length>1||t.hasEarlier?button('chatIndex','查找对话','link','search'):''}</div></div>
-    ${organizationChart(t,names)}
-    <small>单击角色查看对话，双击返回组织架构。${t.hasEarlier?'已显示最近 '+chats.length+' 个会话，可在「查找对话」中加载更早记录。':''}</small>
+    ${organizationChart(t,profiles,showAdjusted?chats:members)}
+    <small>单击角色查看对话，双击返回组织架构。${t.hasEarlier?'当前仅含最近 '+chats.length+' 个会话，可在「查找对话」中加载更早记录。':''}</small>
   </section>`;
   const chart=panel.querySelector('.orgChart');
   if(!chart)return;
+  bindOrganization(chart);
   if(chartPosition?.located)chart.dataset.located=chartPosition.located;
   chart.scrollTop=chartPosition?.top??0;
   chart.scrollLeft=chartPosition?.left??Math.max(0,(chart.scrollWidth-chart.clientWidth)/2);
@@ -819,7 +831,7 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
     panel.innerHTML=runBusy(t)?`<div class="small" role="status">${wait}</div>`:'';
     return;
   }
-  const names=chatNames(t),groups=roleGroups(chats,names);
+  const profiles=roleProfiles(t),groups=roleGroups(chats,profiles);
   const active=chats.filter(inProgress);
   const row=tasks.find(x=>x.id===t.id);
   const listRole=$('taskList').querySelector(`[data-task-role="${t.id}"]`);
@@ -832,38 +844,38 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
   }
   const pinned=chats.find(c=>c.id===chatSelection.get(t.id));
   const c=chatSelection.has(t.id)?pinned||active.at(-1)||chats.at(-1):null;
-  showRoleShelf(t,groups,roleButtons(t,groups,c));
+  showRoleShelf(t,groups,roleButtons(t,groups,c,profiles));
   for(const chat of chats)if(!inProgress(chat)){
     sending.delete(chat.id);
     directions.delete(chat.id);
   }
-  const graphKey=list=>JSON.stringify(list.map(x=>[x.id,x.status,chatState(x).label,x.redirected,x.role_label,x.prior,x.step,x.goal,x.agent]));
+  const graphKey=list=>JSON.stringify(list.map(x=>[x.id,x.status,chatState(x).label,x.redirected,x.role_label,x.prior,x.step,x.goal,x.module,x.agent]));
   if(!c){
     if(!previous.length||!panel.querySelector('.orgOverview')||graphKey(previous)!==graphKey(chats))
-      renderOrganization(panel,t,names,groups);
+      renderOrganization(panel,t,profiles,groups);
     return;
   }
-  const name=names.get(c.id);
+  const profile=profiles.get(c.id),name=profile.name;
   const asking=needsAnswer(t,c);
   const renderEvent=e=>chatEvent(e,c,asking?t.question:'');
   const body=()=>userRequest(t)+c.events.map(renderEvent).join('');
   const old=previous.find(x=>x.id===c.id),saved=positions.get(c.id);
   const card=panel.querySelectorAll('details.conversation')[0];
-  const stable=old&&card?.dataset.call===c.id&&old.role_label===c.role_label&&old.goal===c.goal&&old.truncated===c.truncated&&
+  const stable=old&&card?.dataset.call===c.id&&old.role_label===c.role_label&&old.goal===c.goal&&old.module===c.module&&old.truncated===c.truncated&&
     JSON.stringify(old.adjust)===JSON.stringify(c.adjust)&&JSON.stringify(old.prior)===JSON.stringify(c.prior);
   function overview(){
     const follow=pinned&&chats.length>1&&(active.length||pinned!==chats.at(-1))?
       button('followChat',active.length?'跟随进度':'查看最新回复','link'):'';
     return `<div class="chatToolbar">
         ${button('showOverview','返回架构','link','back','title="双击角色或按 Esc 返回组织架构"')}
-        ${roundMenu(t,groups.get(name),c)}
+        ${roundMenu(t,groups.get(profile.group),c)}
         <div class="group small">${follow}
           ${chats.length>1?button('chatIndex','查找对话','link','search'):''}
           ${button('toggleGraph','切换角色','link graphToggle','branch','aria-controls="roleGraph" aria-expanded="false"')}</div>
       </div>
       <section id="roleGraph" aria-label="分工架构">
         <div class="between"><h2>分工架构</h2><small>共 ${t.conversationCount||chats.length} 个会话</small></div>
-        ${roleTopology(t,c.id,names)}
+        ${roleTopology(t,c.id,profiles)}
         ${t.hasEarlier?`<small>已显示最近 ${chats.length} 个会话，可在「查找对话」中加载更早记录。</small>`:''}
       </section>`;
   }
@@ -876,7 +888,7 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
       reflectGraphState(panel);
     }
     if(JSON.stringify(old)===JSON.stringify(c))return;
-    card.querySelector('summary').innerHTML=chatHeading(c,name,asking);
+    card.querySelector('summary').innerHTML=chatHeading(c,name,asking,profile);
     if(c.ref!==old.ref||inProgress(c)!==inProgress(old))card.querySelector('.chatLinks').innerHTML=chatLinks(c);
     const log=card.querySelector('.chatLog');
     if(old.events.every((e,j)=>e.at===c.events[j]?.at&&e.kind===c.events[j]?.kind&&e.text===c.events[j]?.text&&
@@ -884,8 +896,8 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
       log.insertAdjacentHTML('beforeend',c.events.slice(old.events.length).map(renderEvent).join(''));
     else log.innerHTML=body();
   }else{
-    const earlier=(c.prior||[]).filter(id=>names.has(id)).map(id=>{
-      const link=wasRedirected(chats.find(item=>item.id===id))?'查看调整前的对话':'承接 '+esc(names.get(id));
+    const earlier=(c.prior||[]).filter(id=>profiles.has(id)).map(id=>{
+      const link=wasRedirected(chats.find(item=>item.id===id))?'查看调整前的对话':'承接 '+esc(profiles.get(id).name);
       return button('previousChat',link,'link','branch',`data-id="${esc(id)}"`);
     }).join('');
     const open=saved?.open??true;
@@ -893,7 +905,7 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
       `<p class="body chatGoal"><strong>目标</strong>　${esc(maskChat(c.goal))}</p>`:'';
     panel.innerHTML=`<div class="chatOverview">${overview()}</div>
       <details class="conversation" data-call="${esc(c.id)}"${open?' open':''}>
-        <summary title="双击返回组织架构">${chatHeading(c,name,asking)}</summary>
+        <summary title="双击返回组织架构">${chatHeading(c,name,asking,profile)}</summary>
         ${earlier?`<div class="group chatPrior">${earlier}</div>`:''}${goal}
         ${c.truncated?'<small>会话较长，仅显示最近的活动。</small>':''}
         <div class="chatViewport"><div class="chatLog" role="log" aria-label="${esc(name)}会话内容" tabindex="0">${body()}</div>
@@ -1769,10 +1781,11 @@ function help(){
     <p>只想了解原因，可写「只分析，不要修改」。在开头写「仅登记」后点「保存任务」，无需选择 Agent，也不会调用模型。</p>
     ${loaded?`<p>需要自定义程序或手填验收条件时，可使用${button('manual','高级登记','link')}。</p>`:''}
     <h3>角色与分工</h3><p>打开任务先看组织架构。单击图中或左侧的角色查看对话，用上方菜单切换轮次。双击角色或对话标题、点「返回架构」或按 Esc 回到全图。</p>
-    <p>从上往下看交接。步骤编号沿用任务计划，重做时保持不变。「因调整停止」标记旧会话，「重做」标记接续的会话。「回复完成」表示该角色已给出答复，整个任务的进度看任务状态。</p>
+    <p>名字后显示职责，下一行是模块或本步目标。沿实线从上往下看交接，悬停或按 Tab 聚焦角色可高亮直接上下游。</p>
+    <p>重做沿用原步骤编号。点「展开调整记录」可回看因调整停止的会话。「回复完成」表示该角色已给出答复，整个任务的进度看任务状态。</p>
     <p>点「跟随进度」回到正在工作的角色。技术信息收在下方的「交接记录」中。</p>
     <p>在进行中的角色下直接发送新方向。也可只改模型或推理强度，点「应用调整」。这会丢弃本步临时修改，另用一次调用从本步起点重做。并行角色继续执行。</p>
-    <p>点「查找对话」按角色、步骤或关键词搜索已加载的会话。需要追溯更早的交接时，点「加载更早的会话」。结束后可回看或复制公开消息，无需再去 Codex 点运行。</p>
+    <p>点「查找对话」按角色、模块、步骤或关键词搜索已加载的会话。需要追溯更早的交接时，点「加载更早的会话」。结束后可回看或复制公开消息，无需再去 Codex 点运行。</p>
     <p>需要你确认的信息会出现在任务底部。输入后按回车即可继续，按 Shift + 回车换行。普通交接记录不会发送给模型。出现「待验收」后，点「查看结果」核对报告或补丁。</p>
     <p>如果目录内容有变化，点「按当前内容继续」可用新副本重做未完成的只读步骤。已有成果和补丁仍需核对原版本。「用原需求新建」会保留原任务，新任务单独计量。</p>
     <p>单次会话连续 10 分钟没有进展或总计达到 30 分钟时停止。可用断点会显示剩余调用次数。预算不足时，核对原需求后可新建任务，单独计费。</p>
@@ -2658,6 +2671,13 @@ document.addEventListener('click',async e=>{
         }
         break;
       case 'showOverview':showOverview();break;
+      case 'toggleAdjusted':{
+        if(d.taskId!==String(current?.id)||chatSelection.has(current.id))break;
+        showAdjusted=!showAdjusted;
+        renderConversations(current);
+        $('conversations').querySelector('[data-do="toggleAdjusted"]')?.focus?.({preventScroll:true});
+        break;
+      }
       case 'locateWork':locateWork();break;
       case 'followChat':selectChat(null);break;
       case 'locate':

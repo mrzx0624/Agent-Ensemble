@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cli import database_path
-from workflow import Board, ROUTE_RULES, TOOLS, prompt_plan
+from workflow import Board, ROUTE_RULES, TOOLS, display_events, prompt_plan
 
 
 class WorkflowTest(unittest.TestCase):
@@ -515,6 +515,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertIsNone(g["recent"]["tokens_per_task"])
         with self.assertRaises(ValueError):
             compare(self.board, 0)
+
+    def test_distinct_development_names_across_plan_and_retries(self):
+        events = [dict(role="开发", agent="Codex", ref=f"step-{n}") for n in range(12)]
+        events.append(events[8].copy())
+        roles = [e["role"] for e in display_events(dict(events=events))]
+        self.assertEqual(len(set(roles[:12])), 12)
+        self.assertTrue(all(role.endswith(" · 开发") for role in roles))
+        self.assertEqual(roles[8], roles[-1])
 
     def test_display_names_preserve_history_and_session_identity(self):
         self.create(level=2)

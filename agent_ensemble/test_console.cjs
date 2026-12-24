@@ -1102,9 +1102,9 @@ for(const graph of [side,org]){
   for(const [,path] of wires.matchAll(/ d="([^"]*)"/g))assert.match(path,/^[MHV0-9. ]*$/);
 }
 const retryFlow=`[{id:'p',role:'规划',status:'completed'},
-  {id:'a',role:'开发',step:1,prior:['p'],status:'cancelled',redirected:true},
-  {id:'b',role:'开发',step:2,prior:['p'],status:'completed'},
-  {id:'c',role:'开发',step:1,prior:['a'],status:'completed'},
+  {id:'a',role:'开发',role_label:'行简 · 开发',step:1,prior:['p'],status:'cancelled',redirected:true},
+  {id:'b',role:'开发',role_label:'修远 · 开发',step:2,prior:['p'],status:'completed'},
+  {id:'c',role:'开发',role_label:'行简 · 开发',step:1,prior:['a'],status:'completed'},
   {id:'d',role:'互测',prior:['c','b'],status:'completed'}]`;
 const retryMap=run(`organizationLayout(${retryFlow})`);
 assert.equal(retryMap.points.get('a').x,retryMap.points.get('c').x);
@@ -1123,7 +1123,7 @@ assert.ok(dense.focused&&dense.width<=36);
 assert.equal(dense.columns.flat().length,32);
 assert.equal(dense.edges.filter(e=>e.d).map(e=>e.to).join(','),'19');
 for(const graph of [run(`organizationChart({conversations:${retryFlow}})`),run(`roleTopology({conversations:${retryFlow}},'c')`)]){
-  assert.match(graph,/步骤 1，因调整停止.*步骤 2，回复完成.*重做步骤 1，回复完成/s);
+  assert.match(graph,/步骤 1 · 实现与自测，因调整停止.*步骤 2 · 实现与自测，回复完成.*重做步骤 1 · 实现与自测，回复完成/s);
   assert.doesNotMatch(graph,/第 \d+ [轮次]|已调整|已恢复|已回复|重做步骤 2/);
 }
 assert.doesNotMatch(run("organizationChart({conversations:[{id:1,redirected:true},{id:2,prior:['unknown']}]})"),/重做/);
@@ -1136,6 +1136,45 @@ assert.equal(run("stepLabel({step:2},'开发 · 步骤 2')"),'');
 const olderMenu=run(`roundMenu({hasEarlier:true},${retryFlow}.slice(1,3),null)`);
 assert.match(olderMenu,/最近一轮.*倒数第 2 轮/s);
 assert.doesNotMatch(olderMenu,/步骤|第 1 轮/);
+// 专业随分工变化，身份不靠专业名；旧任务的冲突记录不能把角色改成错误的专业。
+const roleTest=run(`(()=>{
+  const dev={agent:'codex',step:1,id:'x',role:'开发',role_label:'行简 · 开发',goal:'修复日志重复'};
+  const read=(module,history=[])=>roleProfiles({conversations:[{...dev,module}],
+    events:history.map(text=>({team:[{...dev,module:text}]}))}).get('x');
+  const cases=['前端','后端','数据库','性能优化','步骤 1','目标','日志推送'].map(m=>read(m));
+  const chats=${retryFlow};
+  const profiles=roleProfiles({conversations:chats});
+  const members=organizationMembers(chats,profiles);
+  const visual=organizationChart({conversations:chats},profiles,members);
+  const separate=[{...dev,role:'分析',role_label:'知微 · 分析'},{...dev,role:'分析',role_label:'知微 · 分析',step:2,id:'y'}];
+  const sameName=roleGroups(separate,roleProfiles({},separate)).size;
+  const reassigned=[{...dev,module:'前端'},{...dev,module:'后端',id:'z'}];
+  const byModule=roleGroups(reassigned,roleProfiles({},reassigned)).size;
+  const branch=[...chats,{...dev,prior:['a'],step:3}];
+  const unmerged=organizationMembers(branch,roleProfiles({},branch));
+  const old=roleButtons({conversations:chats},roleGroups(chats,profiles),chats[1],profiles);
+  const unsafe=organizationChart({conversations:[{...dev,module:'<b>password=hidden'}]});
+  return {cases,visual,sameName,byModule,mixed:read('前端与后端'),old,unsafe,unmerged:unmerged.length,original:chats[3].prior.join(),
+    history:read(undefined,['前端','前端']),conflict:read(undefined,['前端','数据库']),direct:read('后端',['前端'])};
+})()`);
+assert.equal(roleTest.cases.map(c=>c.name).join('/'),'行简 · 前端/行简 · 后端/行简 · 数据/行简 · 性能/行简 · 开发/行简 · 开发/行简 · 开发');
+assert.equal(roleTest.cases.slice(0,4).map(c=>c.mark).join('/'),'ui/server/data/speed');
+assert.equal(roleTest.cases[4].summary,'修复日志重复');
+assert.equal(roleTest.cases[6].summary,'日志推送');
+assert.equal(roleTest.history.name,'行简 · 前端');
+assert.equal(roleTest.conflict.name,'行简 · 开发');
+assert.equal(roleTest.direct.name,'行简 · 后端');
+assert.equal(roleTest.sameName,2);
+assert.equal(roleTest.byModule,2);
+assert.equal(roleTest.mixed.name,'行简 · 开发');
+assert.equal(roleTest.mixed.summary,'前端与后端');
+assert.equal(roleTest.original,'a');
+assert.equal(roleTest.unmerged,6);
+assert.match(roleTest.visual,/data-from="p" data-to="c".*data-id="c".*重做步骤 1.*data-id="b"/s);
+assert.doesNotMatch(roleTest.visual,/data-id="a"|因调整停止/);
+assert.match(roleTest.old,/data-id="a" aria-pressed="true".*因调整停止/s);
+assert.doesNotMatch(roleTest.unsafe,/<b>|hidden["< ]*，|password=hidden/);
+assert.match(roleTest.unsafe,/&lt;b&gt;\[已遮盖\]/);
 assert.match(run("organizationChart({id:41,conversations:[{id:'a',role:'分析'}]})"),/orgCanvas independent/);
 assert.match(run("publicReply(JSON.stringify({steps:[{module:'视图',goal:'复现',after:[]}]}),'规划')"),/1. 视图 · 复现/);
 assert.equal(run("publicReply('{invalid','规划')"),'{invalid');

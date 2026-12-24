@@ -263,6 +263,7 @@ class RunTest(unittest.TestCase):
         def client(agent, path, prompt, timeout, conversation, role, **kwargs):
             ident = conversation.data["id"]
             prior = conversation.data["prior"]
+            self.assertEqual(conversation.data.get("module"), {"分析": "协议", "开发": "客户端"}.get(role))
             if role not in first:
                 first[role] = ident
                 steering.adjust(ident, "仅本轮核对"+role)
@@ -275,7 +276,7 @@ class RunTest(unittest.TestCase):
                 self.assertNotIn("仅本轮核对"+role, prompt)
             completed[role] = ident
             if role == "规划":
-                return plan(step("接口"), step("消费", ["sample"], [1]))
+                return plan(dict(step("接口"), module="协议"), dict(step("消费", ["sample"], [1]), module="客户端"))
             if role == "验收设计":
                 self.assertIn(completed["规划"], prior)
                 return answer('{"cases":[{"id":1,"method":"读取 sample 内容","expected":"fixed"}]}')
@@ -1114,7 +1115,7 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         attempts = []
         def worker(agent, path, prompt, timeout, **flags):
             if "只读规划" in prompt:
-                return plan(step("修改", ["sample"]))
+                return plan(dict(step("修改", ["sample"]), module="视图"))
             if "独立只读复核" in prompt:
                 return review(prompt, "reject" if len(attempts) == 2 else "pass")
             attempts.append(prompt)
@@ -1125,6 +1126,9 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
             self.start(*self.edit, "--retries", "2")
         self.assertIn("验证失败", attempts[1])
         self.assertIn("独立复验记录", attempts[2])
+        with closing(sqlite3.connect(self.board.path)) as db:
+            sessions = [json.loads(row[0]) for row in db.execute("SELECT data FROM role_sessions WHERE task=1")]
+        self.assertEqual([c.get("module") for c in sessions if c["role"] == "开发"], ["视图"] * 3)
         work = [c.kwargs["inference"] for c in self.call.call_args_list if c.kwargs["write"]]
         self.assertEqual([x["effort"] for x in work],["high","xhigh","max"])
         self.assertEqual(self.info()["state"], "ready")
