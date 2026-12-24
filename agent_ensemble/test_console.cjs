@@ -1082,18 +1082,60 @@ assert.ok(fan.width<=36);
 assert.equal(fan.height,fan.row*32);
 assert.equal(run("topologyLayout([{id:'1'},{id:'2',prior:['gone']}]).edges.length"),0);
 const parallel=run("topologyLayout([{id:1},{id:2,prior:[1]},{id:3,prior:[1]},{id:4,prior:[2]},{id:5,prior:[3]}])");
-const tracks=parallel.edges.filter(e=>e.to-e.from===2).map(e=>e.d.match(/Q(\d+)/)[1]);
+const tracks=parallel.edges.filter(e=>e.to-e.from===2).map(e=>e.d.match(/H(\d+)/)[1]);
 assert.equal(new Set(tracks).size,3);
-assert.match(run("roleTopology({conversations:[{id:'a',role:'上游',redirected:true},{id:'b',role:'<script>',prior:['a']}]},'b')"),
-  /stroke-dasharray=.*已调整.*&lt;script&gt;/s);
+const side=run("roleTopology({conversations:[{id:'a',role:'上游',redirected:true},{id:'b',role:'<script>',prior:['a']}]},'b')");
+assert.match(side,/因调整停止.*&lt;script&gt;.*调整后接续 上游/s);
 const org=run(`organizationChart({id:41,title:'原题',conversations:[
   {id:'a',role:'上游',goal:'原题',redirected:true},
   {id:'b',role:'分析',prior:['a']},{id:'c',role:'<script>',prior:['a']},
   {id:'d',role:'评审',prior:['b','c','gone']}]})`);
 assert.equal((org.match(/class="orgLevel"/g)||[]).length,3);
 assert.equal((org.match(/class="orgNode"/g)||[]).length,4);
-assert.match(org,/stroke-dasharray=.*调整后接续 上游.*&lt;script&gt;.*承接 分析.*上游未在当前记录中/s);
+assert.match(org,/因调整停止.*调整后接续 上游.*&lt;script&gt;.*承接 分析.*上游未在当前记录中/s);
 assert.doesNotMatch(org,/NaN|<script>|原题/);
+// 两个视图均只用正交实线。检查交接图，不限制角色图标内部的绘制方式。
+for(const graph of [side,org]){
+  const wires=graph.match(/<svg aria-hidden="true"[^>]*>.*?<\/svg>/s)[0];
+  assert.doesNotMatch(wires,/stroke-dasharray/);
+  assert.match(wires,/d="M[0-9]/);
+  for(const [,path] of wires.matchAll(/ d="([^"]*)"/g))assert.match(path,/^[MHV0-9. ]*$/);
+}
+const retryFlow=`[{id:'p',role:'规划',status:'completed'},
+  {id:'a',role:'开发',step:1,prior:['p'],status:'cancelled',redirected:true},
+  {id:'b',role:'开发',step:2,prior:['p'],status:'completed'},
+  {id:'c',role:'开发',step:1,prior:['a'],status:'completed'},
+  {id:'d',role:'互测',prior:['c','b'],status:'completed'}]`;
+const retryMap=run(`organizationLayout(${retryFlow})`);
+assert.equal(retryMap.points.get('a').x,retryMap.points.get('c').x);
+assert.equal(retryMap.points.get('p').x,retryMap.points.get('d').x);
+assert.ok(retryMap.paths.every(d=>/^M[\d.]+ [\d.]+(V[\d.]+H[\d.]+)*V[\d.]+$/.test(d)));
+const bypass=run("organizationLayout([{id:0},{id:1,prior:[0]},{id:2,prior:[0,1]}])");
+assert.match(bypass.paths[1],/^M100 \d+V\d+H(?!100V)\d+V\d+H100V\d+$/);
+const reversed=run("organizationLayout([{id:0},{id:1},{id:2,prior:[1]},{id:3,prior:[0]}])");
+assert.equal(reversed.points.get(2).x,reversed.points.get(1).x);
+assert.equal(reversed.points.get(3).x,reversed.points.get(0).x);
+assert.ok(reversed.paths.every(d=>!d.includes('H')));
+const cross=run("organizationLayout([{id:0},{id:1},{id:2,prior:[0]},{id:3,prior:[0]},{id:4,prior:[1,2]}])");
+assert.ok(cross.edges[2].bends[0].track<cross.edges[1].bends[0].track);
+const dense=run("topologyLayout(Array.from({length:32},(_,id)=>({id,prior:id<16?[]:[id-16]})),3)");
+assert.ok(dense.focused&&dense.width<=36);
+assert.equal(dense.columns.flat().length,32);
+assert.equal(dense.edges.filter(e=>e.d).map(e=>e.to).join(','),'19');
+for(const graph of [run(`organizationChart({conversations:${retryFlow}})`),run(`roleTopology({conversations:${retryFlow}},'c')`)]){
+  assert.match(graph,/步骤 1，因调整停止.*步骤 2，回复完成.*重做步骤 1，回复完成/s);
+  assert.doesNotMatch(graph,/第 \d+ [轮次]|已调整|已恢复|已回复|重做步骤 2/);
+}
+assert.doesNotMatch(run("organizationChart({conversations:[{id:1,redirected:true},{id:2,prior:['unknown']}]})"),/重做/);
+assert.equal(run("chatState({status:'redirected'}).label"),'因调整停止');
+assert.equal(run("chatState({status:'running',reconnecting:true}).label"),'正在重连');
+assert.equal(run("chatState({status:'completed'},true).label"),'待你回复');
+assert.equal(run("chatState({status:'cancelled'}).label"),'已取消');
+assert.equal(run("chatState({status:'interrupted'}).label"),'已中断');
+assert.equal(run("stepLabel({step:2},'开发 · 步骤 2')"),'');
+const olderMenu=run(`roundMenu({hasEarlier:true},${retryFlow}.slice(1,3),null)`);
+assert.match(olderMenu,/最近一轮.*倒数第 2 轮/s);
+assert.doesNotMatch(olderMenu,/步骤|第 1 轮/);
 assert.match(run("organizationChart({id:41,conversations:[{id:'a',role:'分析'}]})"),/orgCanvas independent/);
 assert.match(run("publicReply(JSON.stringify({steps:[{module:'视图',goal:'复现',after:[]}]}),'规划')"),/1. 视图 · 复现/);
 assert.equal(run("publicReply('{invalid','规划')"),'{invalid');
@@ -1308,9 +1350,11 @@ async function conversationsAndControl(){
   assert.match(panel.innerHTML,/承接/);
   assert.doesNotMatch(panel.innerHTML,/codex:\/\/|<unsafe>/);
   assert.equal((node('roleList').innerHTML.match(/class="roleChoice"/g)||[]).length,1);
-  assert.match(node('roleList').innerHTML,/data-id="two".*2 次/s);
+  assert.match(node('roleList').innerHTML,/data-id="two"/);
+  assert.doesNotMatch(node('roleList').innerHTML,/\d+ [轮次]/);
   assert.equal((panel.innerHTML.match(/class="topoNode"/g)||[]).length,2);
-  assert.match(panel.innerHTML,/第 1 次.*第 2 次/s);
+  assert.match(panel.innerHTML,/<select class="roundMenu".*第 2 轮.*第 1 轮 · 回复完成.*<\/select>/s);
+  assert.doesNotMatch(panel.innerHTML.split('</select>').at(-1),/第 \d+ [次轮]/);
   const queryPanel=panel.querySelector;
   panel.querySelector=selector=>selector==='details.conversation'?{querySelector:()=>({focus:noop})}:null;
   await click('selectChat',{id:'one',taskId:'40'});
@@ -1674,7 +1718,7 @@ async function conversationsAndControl(){
     assert.doesNotMatch(content.innerHTML,/执行中断/);
   }
   run(`openTask({state:'accept',deliveryResult:{kind:'report',text:'结论<unsafe>',truncated:false}})`);
-  assert.match(run("chatHeading({status:'completed',agent:'codex'},'知微')"),/已回复/);
+  assert.match(run("chatHeading({status:'completed',agent:'codex'},'知微')"),/回复完成/);
   assert.match(content.innerHTML,/交付报告.*结论&lt;unsafe&gt;/s);
   assert.doesNotMatch(content.innerHTML,/<unsafe>/);
   await click('copyResult');

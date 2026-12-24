@@ -403,16 +403,20 @@ function sessions(t){
   }
   return [...groups.values()];
 }
-const chatStatus={__proto__:null,starting:'连接中',running:'进行中',completed:'已回复',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
+const chatStatus={__proto__:null,starting:'连接中',running:'进行中',completed:'回复完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
 const chatKinds={__proto__:null,message:'回复',tool:'工具',status:'动态',error:'异常',handoff:'交接',user:'你'};
 const effortNames={__proto__:null,low:'低',medium:'中',high:'高',xhigh:'超高',max:'最高'};
 const inProgress=c=>c.status==='running'||c.status==='starting';
 const chatTime=iso=>iso?`<time datetime="${esc(iso)}" title="${esc(new Date(iso).toLocaleString())}">${esc(new Date(iso).toLocaleTimeString('zh-CN',{hour12:false}))}</time>`:'';
+const wasRedirected=c=>c?.redirected||c?.status==='redirected';
+const needsAnswer=(t,c)=>!!t.question&&c.status==='completed'&&c.id===t.conversations.at(-1)?.id;
+const stepLabel=(c,name)=>c.step&&name!=='开发 · 步骤 '+c.step?'步骤 '+c.step:'';
 function chatState(c,asking=false){
+  if(wasRedirected(c))return {tone:'stopped',label:'因调整停止'};
   const events=c.events||[];
   const reconnecting=inProgress(c)&&c.reconnecting;
   const tone=reconnecting||asking?'warning':inProgress(c)?'activeState':c.status==='completed'?'done':'warning';
-  const label=c.redirected||c.status==='redirected'?'已调整':asking?'待你回复':reconnecting?'正在重连':
+  const label=asking?'待你回复':reconnecting?'正在重连':
     inProgress(c)&&events.some(e=>e.kind==='message'&&e.partial&&!e.interrupted)?'正在回复':
     c.status==='running'&&!events.some(e=>e.kind==='message'||e.kind==='tool')?'等待回复':chatStatus[c.status]||'待确认';
   return {tone,label};
@@ -422,7 +426,7 @@ function chatHeading(c,name,asking=false){
   const agent=chatAgent(c),{tone,label}=chatState(c,asking);
   const model=(name,level)=>[name,level&&'推理 '+(effortNames[level]||level)].filter(Boolean).join(' · ');
   const request=model(c.model,c.effort),actual=model(c.actual_model,c.actual_effort);
-  return `${roleIcon(name)}<span class="grow"><strong>${esc(name)}</strong> <small>${esc(agent)}${c.step?' · 步骤 '+esc(c.step):''}</small>
+  return `${roleIcon(name)}<span class="grow"><strong>${esc(name)}</strong> <small>${esc([agent,stepLabel(c,name)].filter(Boolean).join(' · '))}</small>
     <small class="chatModel">${actual?'回报 '+esc(actual):request?'请求 '+esc(request):'由客户端选模'}</small></span>
     <span class="chatState"><span class="state ${tone}"><i class="dot"></i>${label}</span>${chatTime(c.updated||c.started)}</span>`;
 }
@@ -476,7 +480,7 @@ function chatIndex(t,view){
         const start=Math.max(0,found.toLowerCase().indexOf(needle)-22);
         snippet=(start?'…':'')+found.slice(start);
       }
-      const state=inProgress(c)?'查看实时会话':c.redirected?'已调整':chatStatus[c.status]||'待确认';
+      const state=inProgress(c)?'查看实时会话':chatState(c,needsAnswer(t,c)).label;
       hits.push(`<button type="button" class="chatHit" data-chat="${esc(c.id)}">
         <span class="between"><strong>${esc(label)}</strong><small>${esc(state)}</small></span>
         <span class="clip">${esc(snippet.slice(0,150))}</span></button>`);
@@ -684,11 +688,10 @@ function roleGroups(chats,names){
 function roleButtons(t,groups,chosen){
   return [...groups].map(([name,rounds])=>{
     const c=rounds.filter(inProgress).at(-1)||rounds.at(-1);
-    const {tone,label}=chatState(c,t.question&&c===t.conversations.at(-1));
-    const detail=[chatAgent(c),c.step?'步骤 '+c.step:''].filter(Boolean).join(' · ');
-    const badge=rounds.length>1?`<small class="roleRounds">${rounds.length} 次</small>`:'';
+    const {tone,label}=chatState(c,needsAnswer(t,c));
+    const detail=[chatAgent(c),stepLabel(c,name)].filter(Boolean).join(' · ');
     return `<button type="button" data-do="selectChat" class="roleChoice" data-task-id="${esc(t.id)}" data-id="${esc(c.id)}" aria-pressed="${rounds.includes(chosen)}" aria-controls="conversations">
-      ${roleIcon(name)}<span class="roleInfo"><strong class="clip">${esc(name)}</strong>${badge}
+      ${roleIcon(name)}<span class="roleInfo"><strong class="clip">${esc(name)}</strong>
       <small class="clip">${esc(detail)}</small></span>
       <span class="state ${tone}"><i class="dot"></i>${esc(label)}</span></button>`;
   }).join('');
@@ -708,8 +711,8 @@ function showRoleShelf(t,groups,html){
 function roundMenu(t,rounds,c){
   if(rounds.length<2)return '';
   return `<select class="roundMenu" data-round data-task-id="${esc(t.id)}" aria-label="切换当前角色的会话">${rounds.map((item,i)=>{
-    const turn=roundName(t,rounds,item);
-    const detail=[turn,item.step?'步骤 '+item.step:'',chatAgent(item),chatState(item).label].filter(Boolean);
+    const turn=!t.hasEarlier?'第 '+(i+1)+' 轮':i===rounds.length-1?'最近一轮':'倒数第 '+(rounds.length-i)+' 轮';
+    const detail=[turn,chatState(item,needsAnswer(t,item)).label];
     return `<option value="${esc(item.id)}"${item===c?' selected':''}>${esc(detail.join(' · '))}</option>`;
   }).reverse().join('')}</select>`;
 }
@@ -782,7 +785,7 @@ function renderOrganization(panel,t,names,groups){
       <div class="group small"><span>${t.hasEarlier?'最近 ':''}${groups.size} 位角色 · 共 ${t.conversationCount||chats.length} 个会话</span>
         ${live&&chats.length>1?button('locateWork',live>1?'逐个定位 · '+live+' 个进行中':'定位进行中','link','', 'title="在图中定位正在执行的角色"'):''}
         ${chats.length>1||t.hasEarlier?button('chatIndex','查找对话','link','search'):''}</div></div>
-    ${organizationChart(t,names,groups)}
+    ${organizationChart(t,names)}
     <small>单击角色查看对话，双击返回组织架构。${t.hasEarlier?'已显示最近 '+chats.length+' 个会话，可在「查找对话」中加载更早记录。':''}</small>
   </section>`;
   const chart=panel.querySelector('.orgChart');
@@ -841,7 +844,7 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
     return;
   }
   const name=names.get(c.id);
-  const asking=c===chats.at(-1)&&canReply(t)&&c.status==='completed';
+  const asking=needsAnswer(t,c);
   const renderEvent=e=>chatEvent(e,c,asking?t.question:'');
   const body=()=>userRequest(t)+c.events.map(renderEvent).join('');
   const old=previous.find(x=>x.id===c.id),saved=positions.get(c.id);
@@ -860,7 +863,7 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
       </div>
       <section id="roleGraph" aria-label="分工架构">
         <div class="between"><h2>分工架构</h2><small>共 ${t.conversationCount||chats.length} 个会话</small></div>
-        ${roleTopology(t,c.id,names,groups)}
+        ${roleTopology(t,c.id,names)}
         ${t.hasEarlier?`<small>已显示最近 ${chats.length} 个会话，可在「查找对话」中加载更早记录。</small>`:''}
       </section>`;
   }
@@ -881,8 +884,10 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
       log.insertAdjacentHTML('beforeend',c.events.slice(old.events.length).map(renderEvent).join(''));
     else log.innerHTML=body();
   }else{
-    const earlier=(c.prior||[]).filter(id=>names.has(id)).map(id=>
-      button('previousChat','承接 '+esc(names.get(id)),'link','branch',`data-id="${esc(id)}"`)).join('');
+    const earlier=(c.prior||[]).filter(id=>names.has(id)).map(id=>{
+      const link=wasRedirected(chats.find(item=>item.id===id))?'查看调整前的对话':'承接 '+esc(names.get(id));
+      return button('previousChat',link,'link','branch',`data-id="${esc(id)}"`);
+    }).join('');
     const open=saved?.open??true;
     const goal=c.goal&&c.goal!==t.title&&c.goal!==t.prompt&&!t.prompt?.startsWith(c.goal.replace(/…（已截断）$/,''))?
       `<p class="body chatGoal"><strong>目标</strong>　${esc(maskChat(c.goal))}</p>`:'';
@@ -1764,7 +1769,8 @@ function help(){
     <p>只想了解原因，可写「只分析，不要修改」。在开头写「仅登记」后点「保存任务」，无需选择 Agent，也不会调用模型。</p>
     ${loaded?`<p>需要自定义程序或手填验收条件时，可使用${button('manual','高级登记','link')}。</p>`:''}
     <h3>角色与分工</h3><p>打开任务先看组织架构。单击图中或左侧的角色查看对话，用上方菜单切换轮次。双击角色或对话标题、点「返回架构」或按 Esc 回到全图。</p>
-    <p>实线表示已记录的交接，虚线表示调整后接续。点「跟随进度」回到正在工作的角色。技术信息收在下方的「交接记录」中。</p>
+    <p>从上往下看交接。步骤编号沿用任务计划，重做时保持不变。「因调整停止」标记旧会话，「重做」标记接续的会话。「回复完成」表示该角色已给出答复，整个任务的进度看任务状态。</p>
+    <p>点「跟随进度」回到正在工作的角色。技术信息收在下方的「交接记录」中。</p>
     <p>在进行中的角色下直接发送新方向。也可只改模型或推理强度，点「应用调整」。这会丢弃本步临时修改，另用一次调用从本步起点重做。并行角色继续执行。</p>
     <p>点「查找对话」按角色、步骤或关键词搜索已加载的会话。需要追溯更早的交接时，点「加载更早的会话」。结束后可回看或复制公开消息，无需再去 Codex 点运行。</p>
     <p>需要你确认的信息会出现在任务底部。输入后按回车即可继续，按 Shift + 回车换行。普通交接记录不会发送给模型。出现「待验收」后，点「查看结果」核对报告或补丁。</p>

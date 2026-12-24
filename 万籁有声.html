@@ -114,11 +114,7 @@ header{background:white;border-bottom:1px solid var(--line)}
 .wire{stroke:#b5b1c2;stroke-width:1.4;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .wire.live{stroke:#7b65a9;stroke-width:1.85}
 .wire.problem{stroke:#be5225}
-.wire.future{stroke-dasharray:5 5}
-@media(prefers-reduced-motion:no-preference){
- .wire.travel{animation:travel 2s linear infinite;stroke-dasharray:3 26;stroke:#e1d8fc}
- @keyframes travel{to{stroke-dashoffset:-58}}
-}
+.wire.future{stroke:#ccc8d7}
 #panel{border-left:1px solid var(--line);display:flex;flex-direction:column;min-width:0;padding:23px var(--pad) 17px}
 .panelHead{margin-bottom:17px}
 .panelHead h2,.mapHead h2{font-size:16px;letter-spacing:.015em}
@@ -853,7 +849,8 @@ function drawMap(){
   const at=focus===5?0:task.asker??0;
   $('nodes').innerHTML=[at,focus].map((i,j)=>`<button class="node ${j?'live':''}" data-member="${i}" style="--x:${w<460?50:j?73:27}%;--y:${w<460?j?75:25:50}%">
    ${roleIcon(i)}<span class="who">${graphName(i)}<small>${members[kind(i)].focus}</small></span><i class="spot ${j?'':'wait'}"></i></button>`).join('');
-  $('links').innerHTML=`<path class="wire live" d="M${w<460?w/2:w*.27} ${w<460?h/4:h/2} L${w<460?w/2:w*.73} ${w<460?h*.75:h/2}"/>`;
+  const route=w<460?`M${w/2} ${h/4}V${h*.75}`:`M${w*.27} ${h/2}H${w*.73}`;
+  $('links').innerHTML=`<path class="wire live" d="${route}"/>`;
   $('edges').innerHTML=`<button class="edge live" data-act="next" style="--x:50%;--y:50%">${waiting[gate][1]}</button>`;
   return;
  }
@@ -901,30 +898,21 @@ function drawMap(){
    const [u,v]=pts[1],q=center?pts[0]:pts[2];
    x=u+(q[0]-u)*(narrow?.035:.41);y=v;
   }
-  const route=rounded(pts);
+  let route='M'+pts[0].join(' ');
+  for(let i=1;i<pts.length;i++){
+   const [u,v]=pts[i];
+   route+=u===pts[i-1][0]?'V'+v:'H'+u;
+  }
   const name=actor(from)+(both?' ↔ ':' → ')+actor(to);
   wires.push(`<path class="wire ${state}" d="${route}"/>`);
-  if(live&&!fail&&!both)wires.push(`<path class="wire travel" d="${route}"/>`);
   function arrow([u,v],[a,b]){
-   return `<path class="wire ${fail?'problem':live?'live':''}" d="M-5 -3.7 0 0-5 3.7" transform="translate(${u} ${v}) rotate(${Math.atan2(v-b,u-a)*180/Math.PI})"/>`;
+   return `<path class="wire ${state}" d="M-5 -3.7 0 0-5 3.7" transform="translate(${u} ${v}) rotate(${Math.atan2(v-b,u-a)*180/Math.PI})"/>`;
   }
   wires.push(arrow(pts.at(-1),pts.at(-2)));
   if(both)wires.push(arrow(pts[0],pts[1]));
   tags.push(`<button class="edge ${state}" data-relay="${j}" style="${loc(x,y)}" title="${name}" aria-label="${label}，${name}">${label}</button>`);
  });
  $('links').innerHTML=wires.join('');$('edges').innerHTML=tags.join('');
-}
-function rounded(points){
- let path='M'+points[0].join(' ');
- for(let i=1;i<points.length-1;i++){
-  const [x,y]=points[i];
-  const towards=([u,v])=>{
-   const r=Math.min(16,Math.hypot(u-x,v-y)*.42);
-   return [x+r*Math.sign(u-x),y+r*Math.sign(v-y)].join(' ');
-  };
-  path+=' L'+towards(points[i-1])+' Q'+x+' '+y+' '+towards(points[i+1]);
- }
- return path+' L'+points.at(-1).join(' ');
 }
 function details(step,k){
  const g=checkpoint();
