@@ -209,19 +209,31 @@ aside:has(#roleShelf:not([hidden])) .task strong{-webkit-line-clamp:1}
 .conversation:has(.steerBox) .chatLog{max-height:clamp(132px,26vh,345px)}
 .chatLog:empty{display:none}
 .chatEvent{display:grid;grid-template-columns:55px auto minmax(0,1fr);gap:10px;align-items:baseline;margin-top:10px;color:var(--sub);font-size:12px}
-.chatEvent p{color:inherit;font-size:13px}
-.chatEvent.message,.chatEvent.user{grid-template-columns:max-content auto;justify-content:start;gap:1px 8px}
+.chatEvent>.body{color:inherit;font-size:13px;min-width:0}
+.chatEvent.message,.chatEvent.user{grid-template-columns:max-content minmax(0,1fr);gap:1px 8px}
 .chatEvent.user{justify-content:end;grid-template-columns:auto max-content;margin-left:8%}
-.chatEvent.message p,.chatEvent.user p{grid-column:1/-1;font-size:14px;color:var(--ink)}
+.chatEvent.message>.body,.chatEvent.user p{grid-column:1/-1;font-size:14px;color:var(--ink)}
 .chatEvent.message span{grid-area:1/1}
 .chatEvent.message time{grid-area:1/2}
 .chatEvent.user span{justify-self:end}
 .chatEvent.user time{justify-self:end}
-.chatEvent.message p{padding:2px 0 4px}
+.chatEvent.message>.body{padding:2px 0 4px}
 .chatEvent.message span,.chatEvent.handoff span,.chatEvent.user span{color:var(--accent);font-weight:550}
 .chatEvent.user p{justify-self:end;border-radius:11px 3px 11px 11px;padding:7px 12px;background:var(--tint)}
 .chatEvent.handoff p{padding-left:10px;border-left:2px solid var(--lav)}
-.chatEvent.handoff p,.chatEvent.message p{white-space:pre-wrap}
+.prose{min-width:0;white-space:normal}
+.prose p{font:inherit;color:inherit;white-space:pre-wrap}
+.prose>*+*{margin-top:9px}
+.prose h4{font-size:15px;line-height:1.5;margin:16px 0 0}
+.prose h4:first-child{margin:0}
+.prose code{font: .92em/1.6 ui-monospace,monospace;white-space:pre-wrap}
+.prose :not(pre)>code{background:#71689010;padding:1px 3px;border-radius:4px}
+.prose pre{margin:9px 0 0;white-space:pre-wrap;padding:10px 12px;border-radius:8px;background:#7168900e}
+.reportTable{max-width:100%;overflow:auto;border:1px solid var(--line);border-radius:8px;scrollbar-width:thin}
+.reportTable table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.6;text-align:left}
+.reportTable :is(th,td){padding:6px 10px;min-width:7em;vertical-align:top}
+.reportTable th{background:#7168900a;font-weight:600}
+.reportTable td{border-top:1px solid var(--line)}
 .steerBox,.steerHint{margin-top:14px}
 .steerBox{padding:9px 11px;border:1px solid var(--line);border-radius:11px}
 .steerBox:focus-within{border-color:#a18acc;box-shadow:0 0 0 3px #a085d41a}

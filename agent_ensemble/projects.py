@@ -144,7 +144,7 @@ def _undo_creation(parent, name, info):
 
 def create_project(parent, name, key, *, directory_only=False):
     """只在所选父目录内独占新建一个子目录，不初始化已有目录。"""
-    from stdio_mcp import database_path
+    from stdio_mcp import control_path
     if os.name != "posix":
         raise ValueError("创建项目需要 macOS 或 Linux")
     if (not isinstance(name, str) or not name or name.strip() != name or not name.isprintable()
@@ -154,12 +154,12 @@ def create_project(parent, name, key, *, directory_only=False):
         raise ValueError("目录名过长，请缩短到 255 个 UTF-8 字节以内")
     parent, key = creation_parent(parent, key)
     project = parent/name
-    # 任务库按路径定位。原目录已移走也不能把其交接记录直接交给同名新项目。
-    store = database_path(project)
+    # 避免新建的同名项目误连旧后台。
+    store = control_path(project)
     if os.path.lexists(store) or os.path.lexists(store.with_suffix(".service.json")):
         raise ValueError("这个路径已有任务记录或后台，请更换名称或直接打开已有目录")
     if store.is_relative_to(project):
-        raise ValueError("请将任务数据目录设在项目之外")
+        raise ValueError("后台服务配置目录与新项目路径冲突，请更换项目名称")
     with ExitStack() as handles, ExitStack() as rollback:
         def open_dir(path, fd=None):
             result = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
@@ -245,7 +245,7 @@ def checked_project(data, ident, stamp):
 
 
 def _overview(root):
-    from stdio_mcp import database_path
+    from progress import database_path, task_db
     from workflow import visible_tasks, has_table, run_status
     tasks, counts, usage = [], {}, dict(known_tokens=0, unknown=0, passed=0, failed=0)
     result = dict(root, tasks=tasks, counts=counts, usage=usage)
@@ -259,7 +259,7 @@ def _overview(root):
             raise ValueError
         if not store.exists():
             return result
-        with closing(sqlite3.connect(store.absolute().as_uri()+"?mode=ro", uri=True, timeout=1)) as db:
+        with closing(task_db(store.absolute().as_uri()+"?mode=ro", uri=True, timeout=1)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("BEGIN")
             for (raw,) in visible_tasks(db, newest=True):

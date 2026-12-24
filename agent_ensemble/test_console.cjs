@@ -855,7 +855,7 @@ async function existingRuns(){
   assert.equal(requests.length,1);
   const {requestId,...payload}=requests[0];
   assert.match(requestId,/^[0-9a-f]{32}$/);
-  assert.deepEqual(payload,{name:'run',id:41,rev:1,agent:'codex',rootKey:'c'.repeat(24),calls:7});
+  assert.deepEqual(payload,{name:'run',id:41,rev:1,agent:'codex',ref:'local',rootKey:'c'.repeat(24),calls:7});
   assert.equal(refreshes,1);
   assert.doesNotMatch(actions.innerHTML,/data-do="run"/);
   assert.match(actions.innerHTML,/正在同步运行状态.*刷新状态/s);
@@ -889,7 +889,8 @@ async function existingRuns(){
   assert.equal(requests.length,2);
   assert.equal(requests[1].codexAuth,'login');
   assert.match(actions.innerHTML,/正在核对断点.*暂停.*终止/s);
-  assert.deepEqual(Object.keys(requests[1]).sort(),['agent','codexAuth','id','name','requestId','rev','rootKey']);
+  assert.deepEqual(Object.keys(requests[1]).sort(),['agent','codexAuth','id','name','ref','requestId','rev','rootKey']);
+  assert.equal(requests[1].ref,'local');
   run(`openTask({state:'review',resumable:true,next:['approve','reject']})`);
   assert.match(actions.innerHTML,/继续复核/);
   run(`openTask({resumable:true,resume_mode:'write',run_blocked:'请核对原命令'})`);
@@ -1714,7 +1715,7 @@ async function conversationsAndControl(){
   await click('run',{id:41,rev:2});
   assert.equal(requests.length,1);
   const {requestId:runId,...readAgain}=requests.pop();
-  assert.deepEqual(readAgain,{name:'run',agent:'codex',id:41,rev:2,rootKey:'e'.repeat(24)});
+  assert.deepEqual(readAgain,{name:'run',agent:'codex',ref:'local',id:41,rev:2,rootKey:'e'.repeat(24)});
   run("openTask(missingTask)");
   assert.match(actions.innerHTML,/哪个城市？&lt;unsafe&gt;.*name="answer"/s);
   assert.doesNotMatch(content.innerHTML,/交付报告|执行中断/);
@@ -1743,7 +1744,7 @@ async function conversationsAndControl(){
   await posted;
   assert.equal(requests.length,1);
   const {requestId,...sent}=requests.pop();
-  assert.deepEqual(sent,{name:'run',agent:'codex',id:41,rev:2,rootKey:'e'.repeat(24),answer:'杭州'});
+  assert.deepEqual(sent,{name:'run',agent:'codex',ref:'local',id:41,rev:2,rootKey:'e'.repeat(24),answer:'杭州'});
   assert.equal(run('answers.size'),0);
   run("openTask({...missingTask,run_blocked:'调用不足',budget_blocked:true,prompt:'原始需求'})");
   assert.match(actions.innerHTML,/调用不足.*用原需求新建/s);
@@ -1756,7 +1757,13 @@ async function conversationsAndControl(){
     run(`openTask({...stoppedTask,${extra}})`);
     assert.doesNotMatch(content.innerHTML,/执行中断/);
   }
-  run(`openTask({state:'accept',deliveryResult:{kind:'report',text:'结论<unsafe>',truncated:false}})`);
+  run(`openTask({state:'done',next:[],delivery:2,artifact:'f1',deliveryResult:{kind:'report',text:'## 最终报告'},
+      events:[...weather.events,{...weather.events[0],action:'finish',automatic:true,delivery:2,artifact:'f1',seq:2}]})`);
+  assert.match(content.innerHTML,/resultPreview[^>]* open><summary>最终结果 · 独立复核通过.*<h4>最终报告/s);
+  assert.doesNotMatch(actions.innerHTML,/完成验收|退回|补充记录/);
+  run(`openTask({state:'accept',next:['finish','reject'],deliveryResult:{kind:'report',text:'结论<unsafe>',truncated:false}})`);
+  assert.doesNotMatch(actions.innerHTML,/完成验收|退回|补充记录/);
+  assert.match(content.innerHTML,/高级操作.*完成验收.*退回.*补充记录/s);
   assert.match(run("chatHeading({status:'completed',agent:'codex'},'知微')"),/回复完成/);
   assert.match(content.innerHTML,/交付报告.*结论&lt;unsafe&gt;/s);
   assert.doesNotMatch(content.innerHTML,/<unsafe>/);
@@ -1814,3 +1821,25 @@ async function conversationsAndControl(){
   assert.equal(modal.innerHTML,'');
 }
 newProject().then(submitFields).then(quickTasks).then(existingRuns).then(codexAccess).then(conversationsAndControl).then(directoryRecovery).then(()=>console.log('PASS console · live sessions, task controls, new project, workspace agent, Codex auth, prompt, existing task, handover, retry, directory recovery, state directory, budgets, search, timeline, escaping, external, inbox, trace, benchmark, dependencies, integration, queue, strict, team, inference, experiments'));
+
+// 已完成的回复和报告共用安全排版，流式片段、用户输入与补丁保留原文。
+{
+  const markdown=['## 分析结论','','**9 项测试通过**，状态为 `done`。','',
+    '| 源码位置 | 核查结果 |','|:---|---:|','| `app.py:10` | <img src=x> |',
+    '表格后的正文','```html','<script>**示例代码**</script>','```'].join('\n');
+  const text=JSON.stringify(markdown);
+  const report=run(`deliveryPreview({deliveryResult:{kind:"report",text:${text}}})`);
+  const message=run(`chatEvent({kind:"message",text:${text}})`);
+  for(const html of [report,message]){
+    assert.match(html,/<h4>分析结论<\/h4>.*<strong>9 项测试通过<\/strong>.*<code>done<\/code>/s);
+    assert.match(html,/<table>.*<th>源码位置<\/th>.*<td><code>app.py:10<\/code><\/td>.*&lt;img src=x&gt;.*<\/table>.*表格后的正文/s);
+    assert.match(html,/<pre><code>&lt;script&gt;\*\*示例代码\*\*&lt;\/script&gt;<\/code><\/pre>/);
+    assert.doesNotMatch(html,/<img|<script|## 分析结论/);
+  }
+  for(const html of [run(`deliveryPreview({deliveryResult:{kind:"patch",text:${text}}})`),
+    run(`chatEvent({kind:"message",partial:true,text:${text}})`),run(`chatEvent({kind:"user",text:${text}})`)]){
+    assert.match(html,/## 分析结论.*\*\*9 项测试通过\*\*.*&lt;img src=x&gt;/s);
+    assert.doesNotMatch(html,/<table>|<img|<script/);
+  }
+  assert.doesNotMatch(run("formattedReply('A | B\\n---|---|---\\nX | Y')"),/<table>/);
+}

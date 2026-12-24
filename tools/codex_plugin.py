@@ -81,9 +81,6 @@ def bind(root, project):
         sys.path.pop(0)
     server = {"command": sys.executable, "cwd": ".",
               "args": ["-B", "./" + APP, "--project", str(project), "mcp", "--root-key", key]}
-    state = os.environ.get("AGENT_ENSEMBLE_HOME") or os.environ.get("WANLAI_HOME")
-    if state:
-        server["env"] = {"AGENT_ENSEMBLE_HOME": str(Path(state).expanduser().resolve())}
     write_json(root / PLUGIN / ".mcp.json", {"mcpServers": {NAME: server}})
     with (root / SKILL).open("a", encoding="utf-8") as f:
         f.write("""

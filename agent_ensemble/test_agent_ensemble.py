@@ -875,18 +875,45 @@ class WorkflowTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.create(**options)
 
-    def test_prior_project_keeps_its_history(self):
+    def test_project_store_parallel_initialization_and_in_memory_temp_tables(self):
+        from progress import project_dir, task_db
+        project = self.root.resolve()
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            folders = list(pool.map(project_dir, [project]*24))
+        self.assertEqual(set(folders), {project/".agent-ensemble"})
+        self.assertFalse(list(project.glob(".agent-ensemble-init-*")))
+        db = task_db(database_path(project))
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("PRAGMA temp_store").fetchone(), (2,))
+
+    def test_project_store_cannot_be_redirected_outside_the_project(self):
+        from stdio_mcp import control_path
         with patch("cli.Path.home", return_value=self.root), patch.dict("os.environ", {}, clear=True):
-            target = database_path(self.root)
-            self.assertEqual(target.parent.name, "agent-ensemble")
+            target = control_path(self.root)
             previous = target.parent.with_name("wanlai") / target.name
             self.board = Board(previous)
             self.create()
-            self.assertEqual(database_path(self.root), previous)
+            self.assertEqual(control_path(self.root), previous)
             self.assertFalse(target.exists())
-            self.assertNotEqual(database_path(self.root / "other"), previous)
+            data = database_path(self.root)
+            self.assertEqual(data, self.root/".agent-ensemble"/"tasks.sqlite3")
             with patch.dict("os.environ", WANLAI_HOME="old", AGENT_ENSEMBLE_HOME="current"):
-                self.assertEqual(database_path(self.root), Path("current") / target.name)
+                self.assertEqual(database_path(self.root), data)
+                self.assertEqual(control_path(self.root), Path("current") / target.name)
+            before = previous.read_bytes()
+            self.board = Board(data)
+            data.parent.symlink_to(previous.parent)
+            with self.assertRaises(ValueError):
+                self.create()
+            data.parent.unlink()
+            self.create()
+            self.assertTrue(data.is_file())
+            self.assertEqual(previous.read_bytes(), before)
+            data.rename(data.with_name("original"))
+            data.symlink_to(previous)
+            with self.assertRaises(ValueError):
+                self.create()
+            self.assertEqual(previous.read_bytes(), before)
 
     def test_dsh_config_keeps_selected_store_when_client_environment_changes(self):
         project = self.root.resolve()
@@ -909,7 +936,8 @@ class WorkflowTest(unittest.TestCase):
             reply = subprocess.check_output([server["command"], *server["args"]], input=data, text=True)
             task = json.loads(json.loads(reply.splitlines()[-1])["result"]["content"][0]["text"])
             self.assertEqual(task["state"], "hold")
-            self.assertEqual(self.detail()["state"], "ready")
+            self.assertEqual(self.detail()["state"], "hold")
+            self.assertEqual(self.detail(2)["state"], "ready")
 
     def test_mcp_only_is_reproducible_and_shares_the_project_guards(self):
         script = Path(__file__).resolve().parents[1] / "tools/codex_plugin.py"

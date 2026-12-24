@@ -24,10 +24,11 @@ from conversations import ClientBlocked, Conversation
 from inference import Router, complexity
 from practice import Practice
 from scheduler import PRIORITIES, slot
-from progress import PROMPT_VERIFY, SINGLE_GOAL, Progress, command_id, refreshable_read, remaining_calls
+from progress import PROMPT_VERIFY, SINGLE_GOAL, Progress, command_id, refreshable_read, remaining_calls, task_folder
 from workflow import TOOL_PREFIX, execution_goal, infer_route, pending, require
 from workspace import Workspace
 from projects import canonical, root_key
+from stdio_mcp import control_path, database_path, project_dir
 
 
 def options(cmd):
@@ -219,7 +220,7 @@ def plan(data, write, *, correction=False):
 
 def verify(argv, cwd, timeout, cancel):
     from process_scope import scoped_command
-    with tempfile.TemporaryDirectory(prefix="ensemble-verify-") as tmp, tempfile.TemporaryFile() as output:
+    with tempfile.TemporaryDirectory(dir=cwd.parent, prefix="ensemble-verify-") as tmp, tempfile.TemporaryFile(dir=tmp) as output:
         argv, env = scoped_command(argv, cwd, tmp, write=True)
         with subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                               stdout=output, stderr=subprocess.STDOUT) as proc:
@@ -416,7 +417,8 @@ class Run:
         self.output, self.events, self.stats = {}, {}, {}
         self.failed = set()
         self.repairs = {}
-        self.independent = bool(args.write or args.reviewer or args.auto_finish or args.rigorous)
+        self.finish_ref = getattr(args, "finish_ref", None)
+        self.independent = bool(args.write or args.reviewer or args.auto_finish or args.rigorous or self.finish_ref)
         self.cases, self.consults, self.cross_methods = [], {}, []
         self.inflight = self.peak = 0
         self.pending_roles = {}
@@ -446,7 +448,7 @@ class Run:
                      criteria=self.criteria, steps=steps, runner=self.claim_ref,
                      allowed=self.allowed, repairs=self.repairs, correction=self.correction, title=self.task["title"],
                      output=self.output, events=self.events, threads=self.thread_ids.copy(), verify=command_id(self.a.argv),
-                     calls=self.a.max_calls, tokens=self.a.max_tokens, independent=self.independent,
+                     calls=self.a.max_calls, tokens=self.a.max_tokens, independent=self.independent, auto_review=bool(self.finish_ref),
                      failed=list(self.failed), artifact=self.artifact, file=self.path.name if self.path else None,
                      question=self.question, place=self.place, recheck=self.recheck)
         phase = "review" if self.task["state"] == "review" else "work" if steps else "plan"
@@ -596,7 +598,7 @@ class Run:
         require(not self.stop.is_set(), "任务已停止")
 
     def step(self, action, note, actor=None, **options):
-        flags = {k: options.pop(k) for k in ("independent", "contributor", "review_detail", "team", "cross", "planned_level", "launch") if k in options}
+        flags = {k: options.pop(k) for k in ("independent", "contributor", "review_detail", "team", "cross", "planned_level", "launch", "completion") if k in options}
         current = self.task
         args = dict(id=current["id"], rev=current["rev"], action=action,
                     note=short(note, 700), **(actor or self.actor), **options)
@@ -633,7 +635,7 @@ class Run:
 
     def call(self, agent, path, prompt, write=False, role="规划", **context):
         while True:
-            with slot(self.board.path, self.a.priority, self.stop, self.a.timeout):
+            with slot(control_path(self.ws.project), self.a.priority, self.stop, self.a.timeout):
                 result = self._call(agent, path, prompt, write, role, context.copy())
             if result is not None:
                 return result
@@ -830,6 +832,9 @@ class Run:
             if getattr(a, "quick", False):
                 require(t["rev"] == a.expected_rev, "任务已有其他操作，已取消自动启动")
                 require(bool(t.get("resumable")) == a.resume, "断点状态已变化，请刷新后重试")
+            if self.finish_ref:
+                require(a.quick and t["lead"] == ["local", self.finish_ref.casefold()] and not t["parent"]
+                        and not t["high"] and not t["children"], "仅本机原统筹可自动完成普通独立任务")
             require(not t.get("waiting_for"), "前置任务尚未完成验收")
             if (getattr(a, "quick", False) and a.launch and not a.write and t["level"] <= 1
                     and not t.get("parent") and not t.get("returns") and not t.get("depends_on")):
@@ -1260,12 +1265,14 @@ class Run:
             except ValueError:
                 self.failed.add(role)
                 self.note(role, "复核记录无效，未通过检查。", actor)
+                if self.finish_ref and self.left and self.calls + 1 + (self.reserve if cross else 0) <= self.a.max_calls:
+                    self.retry("上一份复核缺少有效证据，重新核实本次交付。")
+                    continue
                 raise
 
     def publish(self, content):
         digest = hashlib.sha256(content).hexdigest()
-        folder = self.board.path.with_suffix(".runs") / str(self.task["id"])
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder = task_folder(self.board.path, self.task["id"])
         path = folder / (self.actor["ref"]+"-"+digest[:16]+(".patch" if self.a.write else ".md"))
         require(not path.exists(), "返工没有进展，拒绝重复交付")
         with path.open("xb") as f:
@@ -1365,6 +1372,9 @@ class Run:
                         raise ValueError("独立复核退回，已停止。请查阅反例与任务状态")
                     self.repair(steps, "独立复核退回，处理独立复核的反例", evidence, failed)
                     continue
+                if self.finish_ref:
+                    result_type = "候选补丁已生成，未合入项目" if self.a.write else "报告已交付"
+                    binding["completion"] = (self.finish_ref, f"独立复核通过，{result_type} · {self.usage()}")
                 self.step("approve", evidence+" · "+self.usage(), actor, **binding)
                 binding.pop("review_detail", None)
             if self.a.auto_finish:
@@ -1449,7 +1459,7 @@ def project_lock(project, key, write):
 
 
 def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=False, rev=1, resume=False, launch=None,
-               codex_auth=None, transition_lock=None, answer=None, steering=None):
+               codex_auth=None, transition_lock=None, answer=None, steering=None, finish_ref=None):
     """只运行服务端确定的内置流程，不接受网页提供的命令或程序路径。"""
     parser = argparse.ArgumentParser()
     options(parser)
@@ -1462,6 +1472,7 @@ def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=F
         argv += ["--write", "--verify", PROMPT_VERIFY]
     args = parser.parse_args(argv)
     args.quick = True
+    args.finish_ref = finish_ref
     # 交互任务按真实进展续等，保留绝对上限。终端显式超时和独立验证保持原样。
     args.session_timeout = 1800
     args.plain = plain
@@ -1482,7 +1493,6 @@ def run(args, project, board, *, stop=None):
 def collaborate(args):
     """不同目录独立运行，共享总预算，仅传递经独立复核的版本回执。"""
     from projects import catalog, checked_project
-    from stdio_mcp import database_path
     from workflow import Board
     from workspace import baseline
 
@@ -1577,10 +1587,10 @@ def _run_locked(args, project, board, *, stop=None):
         require(args.executor is None, "仅 external 可以指定 --executor")
     args.argv = shlex.split(args.verify or "")
     require(bool(args.argv) == args.write, "补丁模式须同时指定 --write 和可信的 --verify 命令")
-    require(not board.path.resolve().is_relative_to(project), "自主执行请使用项目外的状态目录")
+    require(board.path == database_path(project), "任务记录只能保存在当前项目的 .agent-ensemble 目录")
     stop = stop or threading.Event()
     require(not stop.is_set(), "任务已取消")
-    with tempfile.TemporaryDirectory(prefix="ensemble-run-") as root:
+    with tempfile.TemporaryDirectory(dir=project_dir(project), prefix="ensemble-run-") as root:
         allow_plain = not args.write and (getattr(args, "plain", False) or args.resume)
         ws = Workspace(project, Path(root), allow_plain=allow_plain)
         if getattr(args, "quick", False):

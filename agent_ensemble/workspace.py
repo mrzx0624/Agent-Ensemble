@@ -14,7 +14,8 @@ from pathlib import Path
 
 
 _LIMIT = 5 * 1024 * 1024
-_DENY = {".git", ".gitmodules", ".codex", ".claude", ".dsh", ".mcp.json", ".env"}
+_STATE = ".agent-ensemble"
+_DENY = {".git", ".gitmodules", ".codex", ".claude", ".dsh", ".mcp.json", ".env", _STATE}
 
 
 def _guard(fn):
@@ -32,14 +33,17 @@ def _git(cwd, *args, data=None, source=None, output=subprocess.PIPE, probe=None)
     env = dict(PATH=os.defpath, HOME=str(cwd), GIT_CEILING_DIRECTORIES=str(Path(cwd).parent),
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
                GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
-               GIT_TERMINAL_PROMPT="0", TMPDIR=tempfile.gettempdir())
+               GIT_TERMINAL_PROMPT="0")
     if probe:
         env.update(probe)
     cmd = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
            "-c", "core.logAllRefUpdates=false", "-c", "protocol.allow=never",
            "-c", "core.attributesFile=" + os.devnull, *args]
-    proc = subprocess.run(cmd, cwd=cwd, env=env, input=data, stdin=source, stdout=output,
-                          stderr=subprocess.DEVNULL, timeout=90 if probe is None else 10)
+    # macOS 的 Git 启动器会在 TMPDIR 写入缓存，不能把缓存写进补丁来源。
+    with tempfile.TemporaryDirectory(dir=cwd.parent, prefix="git-") as tmp:
+        env["TMPDIR"] = tmp
+        proc = subprocess.run(cmd, cwd=cwd, env=env, input=data, stdin=source, stdout=output,
+                              stderr=subprocess.DEVNULL, timeout=90 if probe is None else 10)
     if proc.returncode and not (args[0] == "check-ignore" and proc.returncode == 1):
         raise ValueError(f"Git {args[0]} 失败，请检查仓库、提交或隔离目录")
     return proc.stdout
@@ -138,7 +142,8 @@ def _status(project, tmp, *, initial=False):
         _objects(meta/"objects")
         env["GIT_OBJECT_DIRECTORY"] = str(meta/"objects")
     checked = set()
-    for row in _git(tmp, "ls-files", "--stage", "-vz", probe=env).split(b"\0")[:-1]:
+    # 预检目录位于原项目下，必须显式枚举整个工作树，避免只检查当前子目录。
+    for row in _git(tmp, "ls-files", "--stage", "-vz", "--full-name", "--", ":/", probe=env).split(b"\0")[:-1]:
         if not row.startswith(b"H "):
             raise ValueError("请使用完整索引，先处理冲突、稀疏检出或跳过检查的文件")
         if not row.startswith((b"H 100644 ", b"H 100755 ")):
@@ -192,6 +197,8 @@ def plain_directory(project):
     root = canonical(project)
     if any(part.casefold() == ".git" for part in root.parts):
         raise ValueError("不能将 Git 元数据目录用作分析范围")
+    if any(part.casefold() == _STATE for part in root.parts):
+        raise ValueError("不能将任务数据目录用作项目")
     try:
         (root/".git").lstat()
     except FileNotFoundError:
@@ -251,6 +258,8 @@ def _plain_snapshot(project, target=None):
             entries = set()
             with os.scandir(fd) as listing:
                 for entry in listing:
+                    if entry.name.casefold() == _STATE:
+                        continue
                     remaining -= 1
                     if remaining < 0:
                         raise ValueError("普通目录超过 4096 个条目，请选择更小的目录")
@@ -323,24 +332,39 @@ def _plain_snapshot(project, target=None):
     return "plain:"+digest.hexdigest(), stamps
 
 
+def _check_external(project, directory):
+    # 不区分大小写的卷上，词法路径不同也可能指向同一项目。
+    if any(p.samefile(project) for p in (directory, *directory.parents)):
+        raise ValueError("不能通过别名把任务数据写入项目源码目录")
+
+
 def baseline(project, store, *, allow_plain=False):
-    """只读预检。仅向外返回固定提示，避免泄露文件名和命令输出。"""
+    """预检不改源码或原索引。Git 临时数据只落在受管目录。"""
+    from projects import canonical
     if os.name != "posix":
         return "自主执行需要 macOS 或 Linux"
     try:
+        project, store = canonical(project), store.absolute()
         plain = plain_directory(project)
         if plain and not allow_plain:
             return "请选择包含 .git 的仓库根目录"
-        if store.resolve().is_relative_to(project):
-            return "请将任务数据目录设在项目之外"
-        if Path(tempfile.gettempdir()).resolve().is_relative_to(project):
-            return "请将临时目录设在项目之外"
+        if store.is_relative_to(project):
+            from stdio_mcp import database_path, project_dir
+            if store != database_path(project):
+                return "任务数据只能存放在项目的 .agent-ensemble 目录"
+            private = project_dir(project)
+        else:
+            # 独立调用允许传入已有私有目录，不从全局临时目录推断位置。
+            if store.is_symlink():
+                return "请使用真实的任务数据目录"
+            private = canonical(store if store.is_dir() else store.parent)
+            _check_external(project, private)
         if plain:
             _plain_snapshot(project)
             return None
         if not shutil.which("git", path=os.defpath):
             return "请先安装 Git 2.29 或更高版本"
-        with tempfile.TemporaryDirectory(prefix="ensemble-check-") as tmp:
+        with tempfile.TemporaryDirectory(dir=private, prefix="ensemble-check-") as tmp:
             _prepare(project, Path(tmp))
     except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError):
         return "预检未完成，请检查目录权限和运行环境，或稍后重试"
@@ -381,7 +405,7 @@ def _scan(root, *, plain=False):
 
 def _patch(repo):
     _git(repo, "add", "-A")
-    with tempfile.TemporaryFile() as output:
+    with tempfile.TemporaryFile(dir=repo.parent) as output:
         _git(repo, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--", output=output)
         if output.tell() > _LIMIT:
             raise ValueError("补丁超过 5 MiB，请拆分任务")
@@ -392,14 +416,20 @@ def _patch(repo):
 class Workspace:
     @_guard
     def __init__(self, project: Path, root: Path, *, allow_plain=False):
-        self.project = project.resolve(strict=True)
-        self.root = root.resolve(strict=True)
-        if self.project != project.absolute():
-            raise ValueError("请选择项目真实目录，不要通过软链接进入")
+        from projects import canonical, root_key
+        self.project, self.root = canonical(project), canonical(root)
+        self._roots = {path: root_key(path) for path in (self.project, self.root)}
+        plain = plain_directory(self.project)
         if self.root.is_relative_to(self.project):
-            raise ValueError("隔离目录必须在项目之外")
+            from stdio_mcp import project_dir
+            if (self.root.parent != self.project/_STATE or not re.fullmatch(r"ensemble-run-[a-zA-Z0-9_-]+", self.root.name)
+                    or project_dir(self.project) != self.root.parent):
+                raise ValueError("隔离副本只能位于项目的专用运行目录")
+            self._roots[self.root.parent] = root_key(self.root.parent)
+        else:
+            _check_external(self.project, self.root)
         self.base = Path(tempfile.mkdtemp(dir=self.root, prefix="base-"))
-        self.plain = allow_plain and plain_directory(self.project)
+        self.plain = allow_plain and plain
         if self.plain:
             self.head, self._source = _plain_snapshot(self.project, self.base)
         else:
@@ -422,7 +452,16 @@ class Workspace:
             raise ValueError("原项目 HEAD 已变化")
         _status(self.project, self.base)
 
+    def _check_roots(self):
+        from projects import root_key
+        for path, expected in self._roots.items():
+            root_key(path, expected)
+        if self.root.is_relative_to(self.project):
+            from stdio_mcp import database_path
+            database_path(self.project)  # 同时核对受管目录权限、忽略规则与链接。
+
     def _check_base(self):
+        self._check_roots()
         if _scan(self.base, plain=self.plain) != self._files:
             raise ValueError("集成副本在合并之外被修改")
 
@@ -445,6 +484,7 @@ class Workspace:
     def restart(self, path):
         """重新创建同一隔离目录，保留最初分配的文件范围与当时的基线。"""
         with self._merge_lock:
+            self._check_roots()
             if path not in self._copies:
                 raise ValueError("执行副本基线已失效")
             original, _ = self._copies[path]

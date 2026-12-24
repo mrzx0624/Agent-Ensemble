@@ -11,7 +11,7 @@ import zipfile
 
 sys.dont_write_bytecode = True
 import adapters
-from stdio_mcp import database_path, serve_project
+from stdio_mcp import control_path, database_path, project_dir, serve_project
 from projects import canonical, project_path, root_key
 from workflow import Board, SERVER_ID, TITLE, TOOL_PREFIX, TOOLS
 
@@ -111,7 +111,7 @@ def cli():
     commands.add_parser("stop", help="停止本项目后台").add_argument("--instance", help="只停止指定实例")
     mcp = commands.add_parser("mcp", help="启动 stdio MCP 服务")
     mcp.add_argument("--root-key", help="仅连接已核对过的真实目录")
-    mcp.add_argument("--state-dir", type=Path, help="固定任务库目录，避免不同启动环境连接到同号任务")
+    mcp.add_argument("--state-dir", type=Path, help="兼容旧配置，仅接受当前项目内的 .agent-ensemble 目录")
     commands.add_parser("skill", help="输出内置协作技能")
     commands.add_parser("ui", help="输出离线工作台 HTML")
     commands.add_parser("guide", help="输出操作手册")
@@ -186,9 +186,10 @@ def cli():
         project = project_path(project)
     if existing and not project.is_dir():
         p.error("项目目录不存在")
-    store = database_path(project)
+    store = database_path(project) if existing else project/".agent-ensemble"/"tasks.sqlite3"
     if a.cmd == "mcp" and a.state_dir is not None:
-        store = a.state_dir.expanduser().resolve()/store.name
+        if a.state_dir.expanduser().absolute() != store.parent:
+            p.error("任务库已固定在所选项目内，请更新 MCP 配置")
     board = Board(store)
     if a.cmd == "archive":
         return board.archive(a.id, restore=a.restore)
@@ -199,7 +200,7 @@ def cli():
         return runner.run(a, project, board)
     if a.cmd == "queue":
         from scheduler import snapshot
-        return snapshot(board.path)
+        return snapshot(control_path(project))
     if a.cmd == "insights":
         from practice import Practice
         return Practice(board.path).summary()
@@ -229,8 +230,8 @@ def cli():
         from scheduler import slot
         from workspace import Workspace
         prompt = sys.stdin.read()
-        with runner.project_lock(project, None, False), slot(board.path, "normal", threading.Event(), a.timeout):
-            with tempfile.TemporaryDirectory(prefix="ensemble-ask-") as tmp:
+        with runner.project_lock(project, None, False), slot(control_path(project), "normal", threading.Event(), a.timeout):
+            with tempfile.TemporaryDirectory(dir=project_dir(project), prefix="ensemble-run-") as tmp:
                 isolated = Workspace(project, Path(tmp)).fork(scope=[])
                 return adapters.ask(a.client, isolated, prompt, a.timeout, sources=(project,))
     if a.cmd in ("export", "report"):

@@ -60,7 +60,10 @@ class RunTest(unittest.TestCase):
         self.cache.write_text(json.dumps(dict(models=items)))
         self.project = root / "演示"
         self.project.mkdir()
-        self.board = Board(root / "state/tasks.sqlite3")
+        self.board = Board(runner.database_path(self.project))
+        runtime = patch.dict(os.environ, AGENT_ENSEMBLE_HOME=str(root / "state"))
+        runtime.start()
+        self.addCleanup(runtime.stop)
         self.git("init", "-q", "--template=")
         (self.project / "sample").write_text("old")
         self.git("add", "sample")
@@ -89,6 +92,59 @@ class RunTest(unittest.TestCase):
 
     def info(self, task=1):
         return self.board.invoke("agent_ensemble_list", dict(id=task))
+
+    def test_console_review_repairs_then_finishes_only_the_verified_report(self):
+        from service import _snapshot
+        self.board.invoke("agent_ensemble_create", dict(ref="MyDesk", agent="Local", prompt="只读分析 sample"))
+        def worker(agent, path, prompt, timeout, **flags):
+            if flags["role"] == "评审":
+                return review(prompt, "reject" if "遗漏依据" in prompt else "pass")
+            return answer("遗漏依据" if self.call.call_count == 1 else "sample 第 1 行内容为 old。")
+        self.call.side_effect = worker
+        out = runner.run_prompt(self.project, self.board, 1, runner.root_key(self.project),
+                                "codex", 4, False, threading.Event(), finish_ref="MyDesk")
+        self.assertEqual((out["state"], out["calls"], out["returns"]), ("done", 4, 1))
+        actions = [e for e in _snapshot(self.board, 1)["events"] if e["action"] in ("submit","reject","approve","finish")]
+        self.assertEqual([e["action"] for e in actions], ["submit","reject","submit","approve","finish"])
+        self.assertNotEqual(actions[0]["artifact"], actions[-1]["artifact"])
+        self.assertEqual(actions[-1]["ref"], "MyDesk")
+        self.assertTrue(actions[-1]["automatic"])
+        for e in actions[-2:]:
+            self.assertEqual((e["artifact"],e["delivery"]), (out["artifact"],actions[2]["seq"]))
+
+    def test_console_completion_rechecks_authority_and_file_inside_commit(self):
+        self.board.invoke("agent_ensemble_create", dict(ref="team", agent="Local", prompt="只读分析 sample"))
+        def run(ref):
+            runner.run_prompt(self.project, self.board, 1, runner.root_key(self.project),
+                              "codex", 4, False, threading.Event(), finish_ref=ref)
+        with self.assertRaisesRegex(ValueError, "原统筹"):
+            run("guest")
+        self.call.assert_not_called()
+        self.call.side_effect = lambda a,p,q,timeout,**kw: review(q) if kw["role"] == "评审" else answer("sample 第一行 old")
+        invoke = self.board.invoke
+        def alter(name, args, **flags):
+            if flags.get("completion"):
+                file, = self.board.path.with_suffix(".runs").glob("1/*.md")
+                file.write_text("不同版本")
+            return invoke(name, args, **flags)
+        with patch.object(self.board, "invoke", side_effect=alter), self.assertRaisesRegex(ValueError, "交付文件"):
+            run("team")
+        task = self.info()
+        self.assertEqual(task["state"], "review")
+        self.assertFalse(any(e["action"] in ("approve","finish") for e in task["events"]))
+
+    def test_console_retries_bad_evidence_without_repeating_the_report(self):
+        self.board.invoke("agent_ensemble_create", dict(ref="desk", agent="Local", prompt="只读分析 sample"))
+        def worker(a, path, prompt, timeout, **flags):
+            if flags["role"] == "分析":
+                return answer("sample 第 1 行 old")
+            return answer("检查通过") if self.call.call_count == 2 else review(prompt)
+        self.call.side_effect = worker
+        out = runner.run_prompt(self.project, self.board, 1, runner.root_key(self.project),
+                                "codex", 3, False, threading.Event(), finish_ref="desk")
+        self.assertEqual((out["state"],out["calls"]), ("done",3))
+        self.assertEqual([c.kwargs["role"] for c in self.call.call_args_list], ["分析","评审","评审"])
+        self.assertEqual(sum(e["action"] == "submit" for e in self.info()["events"]), 1)
 
     def test_live_direction_keeps_inputs_budget_and_discards_stale_answer(self):
         steering = runner.Steering()

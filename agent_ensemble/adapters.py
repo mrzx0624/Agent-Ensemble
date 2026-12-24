@@ -440,7 +440,15 @@ def run_agent(agent: str, project: Path, prompt: str, timeout: int, *, write=Fal
     exe = _executable(agent, project, prompt, timeout, executor, sources, client=auth.client if auth else None)
     engine = ENGINES[agent]
     try:
-        with tempfile.TemporaryDirectory(prefix="ensemble-cli-") as tmp:
+        # 每个调用独享与副本平级的临时 HOME。任务和咨询均限定在本次项目的私有运行目录，
+        # 不改进程级临时目录，否则并行任务可能把会话和缓存写入对方项目。
+        parent = project.parent.resolve(strict=True)
+        if project.is_symlink() or sources and (
+                parent != project.parent.absolute() or not parent.name.startswith("ensemble-run-")
+                or not any(parent.parent == root/".agent-ensemble" for root in sources)
+                or parent.stat().st_mode & 0o077):
+            raise ValueError("会话目录须位于项目内的私有运行目录")
+        with tempfile.TemporaryDirectory(prefix="ensemble-cli-", dir=parent) as tmp:
             opts = {"auth": auth} if auth else {}
             args, client_env, data = engine.prepare(project, write, tmp, prompt, role, inference, **opts)
             if auth and auth.client:

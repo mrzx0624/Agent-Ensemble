@@ -8,18 +8,20 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from workflow import SERVER_ID, TITLE, TOOL_PREFIX
+from progress import database_path, project_dir
 
 _VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
 
-def database_path(project):
+def control_path(project):
+    """仅供服务发现、跨项目排队和识别旧库使用，不存新任务。"""
     key = hashlib.sha256(os.fsencode(project)).hexdigest()[:24] + ".sqlite3"
     home = os.environ.get("AGENT_ENSEMBLE_HOME") or os.environ.get("WANLAI_HOME")
     if home:
         return Path(home).expanduser()/key
     state = Path.home()/".local/state"
     current, previous = state/SERVER_ID/key, state/"wanlai"/key
-    # 若项目已有旧库，继续读写同一份记录，不搬迁也不复制。
+    # 沿用旧服务发现路径，便于用户先停止原后台。这里不读写旧任务库。
     return previous if not current.exists() and previous.is_file() else current
 
 

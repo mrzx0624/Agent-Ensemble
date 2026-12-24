@@ -45,8 +45,9 @@ def _identity(path):
     return path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _status(client, path):
-    with tempfile.TemporaryDirectory(prefix="ensemble-status-") as work:
+def _status(client, path, project):
+    from progress import project_dir
+    with tempfile.TemporaryDirectory(dir=project_dir(project), prefix="ensemble-status-") as work:
         root, scratch = Path(work).resolve()/"empty", Path(work).resolve()/"home"
         root.mkdir()
         scratch.mkdir()
@@ -92,7 +93,7 @@ def detect(project, executable, preference="auto"):
                         client, native = bundled, True
                 if native and not (preference == "key" and variable):
                     saved = _identity(path)
-                    kind = _status(client, path)
+                    kind = _status(client, path, project)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             pass
     login, key = kind == "login", bool(variable or kind == "key")
@@ -120,14 +121,19 @@ def permissions(choice, scratch, write):
 
 def native_command(client, args, project, tmp, write, choice):
     """官方客户端用自身的系统沙箱隔离工具。macOS 不允许重复套用 sandbox-exec。"""
-    scratch = Path(tmp).resolve()
+    scratch = Path(tmp).resolve(strict=True)
     if Path(client) != choice.client or not _trusted(client):
         raise ValueError("Codex 客户端已变化，请重新检测")
+    info = scratch.stat()
+    copy = project.resolve(strict=True)
+    if (Path(tmp).is_symlink() or scratch == copy or scratch.parent != copy.parent
+            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError("Codex 会话需要独立的私有临时目录")
     env = isolated_env(scratch, "/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin", "codex")
     env["CODEX_HOME"] = str(scratch)
     # 先在没有凭据的临时环境验证同一权限配置。旧 CLI 忽略权限或系统拒绝沙箱时必须停下。
     try:
-        with tempfile.TemporaryDirectory(prefix="ensemble-boundary-") as outside:
+        with tempfile.TemporaryDirectory(prefix="ensemble-boundary-", dir=scratch.parent) as outside:
             checks = [scratch/"scope-check", Path(outside).resolve()/"scope-check"]
             for canary in checks:
                 canary.write_bytes(b"check")
@@ -141,7 +147,7 @@ def native_command(client, args, project, tmp, write, choice):
         source = choice.saved[0]
         if source.resolve() != source or _identity(source) != choice.saved:
             raise ValueError("Codex 登录已变化，请重新检测后再继续")
-        # 多个临时会话共用官方客户端的刷新锁，避免同时改写同一份登录。
+        # 仅在隔离探针通过后提供临时登录链接，不读取或复制凭据。调用结束后整个 HOME 由调用方清理。
         lock = source.with_name("auth.lock")
         if lock.is_symlink() or lock.exists():
             _identity(lock)

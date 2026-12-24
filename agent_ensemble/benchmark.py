@@ -3,8 +3,8 @@ from collections import defaultdict
 from contextlib import closing
 import json
 import re
-import sqlite3
 
+from progress import task_db
 from workflow import has_table, require
 
 
@@ -24,7 +24,7 @@ def compare(board, window=5):
     if not board.path.is_file():
         return result
     by_kind = defaultdict(list)
-    with closing(sqlite3.connect(board.path.absolute().as_uri()+"?mode=ro", uri=True)) as db:
+    with closing(task_db(board.path.absolute().as_uri()+"?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
         if not all(has_table(db, name) for name in ("tasks", "practice_samples")):
             return result

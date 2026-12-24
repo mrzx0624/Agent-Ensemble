@@ -56,7 +56,9 @@ assert args[-1] == "-" and os.environ["AGENT_ENSEMBLE_ASK_ACTIVE"] == "1"
 prompt = sys.stdin.read()
 ref = str(uuid.uuid4())
 if prompt == "boundary":
-    assert Path(os.environ["TMPDIR"]).is_relative_to(Path(os.environ["HOME"]))
+    home = Path(os.environ["HOME"])
+    assert home.parent == Path.cwd().parent and home.name.startswith("ensemble-cli-")
+    assert all(Path(os.environ[key]).is_relative_to(home) for key in ("TMPDIR","TMP","TEMP"))
     assert "AGENT_ENSEMBLE_HOME" not in os.environ and "PRIVATE_FIXTURE" not in os.environ
     assert os.environ.get("CODEX_HOME",os.environ.get("DSH_HOME")) == os.environ["HOME"]
     for filename in ("../outside", "alias"):
@@ -152,7 +154,7 @@ class CodexAuthTest(unittest.TestCase):
             self.assertEqual((login.login,login.key,login.selected),(True,True,"login"))
             key = self.detect("key")
             self.assertEqual(key.selected, "key")
-            status.assert_called_once_with(self.exe,self.source)
+            status.assert_called_once_with(self.exe,self.source,self.app)
         for choice, expected in ((login,None),(key,"fixture")):
             with tempfile.TemporaryDirectory() as tmp:
                 args, env, _ = adapters._native_request("codex",self.app,False,tmp,"fixture","分析",auth=choice)
@@ -182,6 +184,9 @@ class CodexAuthTest(unittest.TestCase):
                 self.assertNotIn("test-value",str(choice))
                 self.assertNotIn("network-outbound",str(run.call_args.args[0]))
                 self.assertNotIn("OPENAI_API_KEY",run.call_args.kwargs["env"])
+                scratch = Path(run.call_args.kwargs["env"]["CODEX_HOME"])
+                self.assertEqual(scratch.parent.parent, self.app/".agent-ensemble")
+                self.assertFalse(scratch.parent.exists())
             run.side_effect = subprocess.TimeoutExpired("status",5)
             self.assertIsNone(self.detect().selected)
         with patch("codex_auth._status") as status:
@@ -198,28 +203,43 @@ class CodexAuthTest(unittest.TestCase):
             choice = self.detect()
         def prepare(tmp):
             return codex_auth.native_command(str(self.exe),["exec"],self.app,tmp,True,choice)
-        with tempfile.TemporaryDirectory() as tmp, patch("codex_auth._trusted",return_value=False):
+        with tempfile.TemporaryDirectory(dir=self.home) as tmp, patch("codex_auth._trusted",return_value=False):
             with self.assertRaisesRegex(ValueError,"客户端已变化"):
                 prepare(tmp)
-        with tempfile.TemporaryDirectory() as tmp, patch("codex_auth.subprocess.run",side_effect=PermissionError):
+        with tempfile.TemporaryDirectory(dir=self.home) as tmp, patch("codex_auth.subprocess.run",side_effect=PermissionError):
             with self.assertRaisesRegex(ValueError,"项目隔离"):
                 prepare(tmp)
             self.assertFalse((Path(tmp)/"auth.json").exists())
-        with tempfile.TemporaryDirectory() as tmp, patch("codex_auth.subprocess.run") as probe:
+        with tempfile.TemporaryDirectory(dir=self.home) as tmp, patch("codex_auth.subprocess.run") as probe:
             cmd, env = prepare(tmp)
             self.assertEqual(cmd,[str(self.exe),"exec"])
             self.assertNotIn("CODEX_API_KEY",env)
             self.assertIn('":workspace_roots"="write"',str(probe.call_args.args[0]))
+            first, second = probe.call_args.args[0][-2:]
+            self.assertEqual(first.parent,Path(tmp))
+            self.assertEqual(second.parent.parent,self.home)
+            self.assertNotEqual(second.parent,first.parent)
+            self.assertFalse(second.parent.exists())
             self.assertEqual((Path(tmp)/"auth.json").resolve(),self.source)
             self.assertEqual((Path(tmp)/"auth.lock").resolve(),self.home/"auth.lock")
+        with tempfile.TemporaryDirectory(dir=self.home) as tmp, patch("codex_auth.subprocess.run") as probe:
+            Path(tmp).chmod(0o755)
+            with self.assertRaisesRegex(ValueError,"私有"):
+                prepare(tmp)
+            probe.assert_not_called()
         self.source.write_bytes(b"changed login")
-        with tempfile.TemporaryDirectory() as tmp, patch("codex_auth.subprocess.run"):
+        with tempfile.TemporaryDirectory(dir=self.home) as tmp, patch("codex_auth.subprocess.run"):
             with self.assertRaisesRegex(ValueError,"登录已变化"):
                 prepare(tmp)
             self.assertFalse((Path(tmp)/"auth.json").exists())
 
     def test_login_records_only_local_public_history(self):
-        store = self.home/"board.sqlite"
+        from stdio_mcp import database_path, project_dir
+        root = project_dir(self.app)/"ensemble-run-fixture"
+        root.mkdir(mode=0o700)
+        store = database_path(self.app)
+        work = root/"session-unit"
+        work.mkdir(mode=0o700)
         store.touch()
         call = conversations.Conversation(store,1,"分析","codex","只读分析",1,[],{})
         self.exe.write_text("#!"+sys.executable+"\n"+r"""
@@ -227,6 +247,7 @@ import os, sys
 from pathlib import Path
 home = Path(os.environ["CODEX_HOME"])
 assert home == Path(os.environ["HOME"])
+assert home.parent == Path.cwd().parent and home.stat().st_mode & 0o777 == 0o700
 assert (home/"auth.json").is_symlink()
 assert "--ephemeral" in sys.argv and not any("sqlite_home" in arg for arg in sys.argv)
 assert "memories.generate_memories=false" in sys.argv and "memories.use_memories=false" in sys.argv
@@ -239,9 +260,11 @@ print('{"type":"turn.completed","usage":{"input_tokens":2,"output_tokens":3}}')
 """)
         self.exe.chmod(0o700)
         with patch("codex_auth._status",return_value="login"), patch("codex_auth.subprocess.run") as probe:
-            result = adapters.run_agent("codex",self.app,"问题",5,auth=self.detect(),conversation=call)
+            result = adapters.run_agent("codex",work,"问题",5,auth=self.detect(),conversation=call,sources=(self.app,))
         call.finish(result,False,None)
         self.assertFalse(Path(probe.call_args.kwargs["env"]["CODEX_HOME"]).exists())
+        self.assertEqual(list(work.parent.iterdir()),[work])
+        self.assertEqual(store,self.app/".agent-ensemble"/"tasks.sqlite3")
         self.assertFalse(store.with_suffix(".runs").exists())
         self.assertEqual(self.source.read_bytes(),b"synthetic")
         self.assertFalse(call.data["native"])
@@ -586,6 +609,28 @@ class AdapterTest(unittest.TestCase):
                 self.assertEqual(result["text"], "boundary")
         self.assertEqual(outside.read_text(), "private")
         self.assertEqual((self.path / "inside").read_text(), "source")
+
+    def test_task_client_home_stays_in_project_and_is_removed_on_failure(self):
+        from stdio_mcp import project_dir
+        with self.assertRaisesRegex(ValueError,"私有运行目录"):
+            adapters.ask("codex",self.path,"scope",5,sources=(self.path,))
+        parent = project_dir(self.path.resolve())
+        outside = self.path.parent/"elsewhere"
+        (outside/"session-test").mkdir(parents=True)
+        (parent/"ensemble-run-alias").symlink_to(outside)
+        with self.assertRaisesRegex(ValueError,"私有运行目录"):
+            adapters.ask("codex",parent/"ensemble-run-alias"/"session-test","scope",5,sources=(self.path,))
+        for agent in ("codex","dsh"):
+            copy = parent/("ensemble-run-"+agent)/"session-unit"
+            copy.parent.mkdir(mode=0o700)
+            copy.mkdir()
+            (copy/"inside").write_text("source")
+            (copy.parent/"outside").write_text("private")
+            expected = set(copy.parent.iterdir())
+            adapters.ask(agent,copy,"boundary",10,sources=(self.path.resolve(),))
+            with self.assertRaisesRegex(ValueError,"无效"):
+                adapters.run_agent(agent,copy,"infer",5,sources=(self.path.resolve(),),inference=dict(model="--bad",effort="max"))
+            self.assertEqual(set(copy.parent.iterdir()),expected)
 
     def test_scoped_verification_rejects_outside_files_and_programs(self):
         outside = self.path.parent / "outside"

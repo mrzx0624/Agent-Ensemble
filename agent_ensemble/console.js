@@ -201,7 +201,7 @@ function taskRoles(t,detail){
 function index(detail=current){
   const focused=document.activeElement?.dataset||{};
   $('total').textContent=tasks.length;
-  const review=t=>!t.control&&checks.includes(t.state),pending=tasks.filter(review).length;
+  const review=t=>!t.control&&checks.includes(t.state)&&!(t.running&&t.state==='review'),pending=tasks.filter(review).length;
   const tabs=[['all','全部',()=>true],['live','未完成',t=>t.state!=='done'&&t.control!=='terminated'],['review','待检查'+(pending?' <span class="countCheck">'+pending+'</span>':''),review],['done','已完成',t=>t.state==='done']];
   const choices=tabs.map(([id,title])=>button('filter',title,filter===id?'current':'','','data-key="'+id+'" aria-pressed="'+(filter===id)+'"')).join('');
   if($('tabs').innerHTML!==choices)$('tabs').innerHTML=choices;
@@ -247,7 +247,7 @@ function progress(t){
   if(t.high)route.unshift(['hold','开工核验']);
   if(t.high||t.level>=2||t.returns||t.independent)route.push(['review','复核']);
   if(t.high)route.push(['audit','终验核验']);
-  route.push(['accept','验收']);
+  route.push(['accept',automaticallyDone(t)?'交付':'验收']);
   const active=t.state==='done'?route.length:route.findIndex(x=>x[0]===(t.state==='stopping'?'active':t.state));
   return '<ol class="steps">'+route.map(([s,title],i)=>`<li class="${i===active?'now':i<active?'past':''}" ${i===active?'aria-current="step"':''}><b>${i<active?icon('check'):i+1}</b>${title}</li>`).join('')+'</ol>';
 }
@@ -262,16 +262,68 @@ function missingDelivery(t){
   return !t.deliveryResult&&['accept','done'].includes(t.state)&&submission?.action==='submit'&&
     refLabel(submission)==='调度 ID'&&/^sha256:[a-f0-9]{64}$/.test(t.artifact);
 }
+// 只生成固定的排版标签。所有正文先转义，链接、图片和 HTML 均作文本处理。
+function formattedReply(text){
+  const inline=s=>esc(s).replace(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g,(_,code,bold)=>
+    code?`<code>${code}</code>`:`<strong>${bold}</strong>`);
+  const cells=s=>s.trim().replace(/^\||\|$/g,'').split('|').map(v=>v.trim());
+  const row=(values,tag)=>'<tr>'+values.map(v=>`<${tag}>${inline(v)}</${tag}>`).join('')+'</tr>';
+  const lines=text.split(/\r?\n/),blocks=[],paragraph=[];
+  function flush(){
+    if(paragraph.length)blocks.push('<p>'+inline(paragraph.join('\n'))+'</p>');
+    paragraph.length=0;
+  }
+  for(let i=0;i<lines.length;i++){
+    const line=lines[i],heading=line.match(/^ {0,3}#{1,6}\s+(.+)$/);
+    if(!line.trim()){flush();continue}
+    if(/^ {0,3}```[^`]*$/.test(line)){
+      flush();
+      const start=++i;
+      while(i<lines.length&&!/^ {0,3}```\s*$/.test(lines[i]))i++;
+      blocks.push('<pre><code>'+esc(lines.slice(start,i).join('\n'))+'</code></pre>');
+      continue;
+    }
+    if(heading){flush();blocks.push('<h4>'+inline(heading[1])+'</h4>');continue}
+    if(line.includes('|')&&lines[i+1]?.includes('|')){
+      const header=cells(line),divider=cells(lines[i+1]);
+      if(header.length===divider.length&&divider.every(v=>/^:?-{3,}:?$/.test(v))){
+        flush();
+        i++;
+        const rows=[];
+        while(lines[i+1]?.includes('|')){
+          const values=cells(lines[i+1]);
+          if(values.length!==header.length)break;
+          rows.push(row(values,'td'));i++;
+        }
+        blocks.push('<div class="reportTable"><table><thead>'+row(header,'th')+'</thead><tbody>'+rows.join('')+'</tbody></table></div>');
+        continue;
+      }
+    }
+    paragraph.push(line);
+  }
+  flush();
+  return blocks.join('');
+}
+function reportBody(text,patch=false){
+  return `<div class="body ${patch?'diff':'prose'}" tabindex="0">${patch?esc(text):formattedReply(text)}</div>`;
+}
+function automaticallyDone(t){
+  const last=t.events?.at(-1);
+  return t.state==='done'&&last?.action==='finish'&&last.automatic===true&&
+    last.delivery===t.delivery&&last.artifact===t.artifact;
+}
 function deliveryPreview(t){
   if(missingDelivery(t))return '<p class="interrupted body" role="alert">交付文件无法读取或内容已变化。请核对交付记录中的文件，恢复原文件后刷新。</p>';
   const result=t.deliveryResult;
   if(!['report','patch'].includes(result?.kind)||!result.text)return '';
-  const patch=result.kind==='patch';
+  const patch=result.kind==='patch',verified=automaticallyDone(t);
+  const show=verified?!chatSelection.has(t.id):!patch&&!t.conversations?.length;
+  const title=verified?(patch?'候选补丁 · 复核通过，未合入':'最终结果 · 独立复核通过'):(patch?'补丁预览':'交付报告');
   const path=result.path?button('copyArtifactPath','复制原文件路径','link','folder'):'';
-  return `<details class="resultPreview" data-task-id="${esc(t.id)}" data-delivery="${esc(t.delivery)}"${patch||t.conversations?.length?'':' open'}><summary>${patch?'补丁预览':'交付报告'}${result.truncated?' · 仅显示部分内容':''}</summary>
+  return `<details class="resultPreview" data-task-id="${esc(t.id)}" data-delivery="${esc(t.delivery)}"${show?' open':''}><summary>${title}${result.truncated?' · 仅显示部分内容':''}</summary>
     <div class="between group"><small>${patch?'预览仅供阅读。应用补丁请使用原文件。':'预览可能遮盖敏感信息。'}</small>
       <div class="group">${path}${button('copyResult','复制预览','link','copy')}</div></div>
-    <div class="body${patch?' diff':''}" tabindex="0">${esc(result.text)}</div></details>`;
+    ${reportBody(result.text,patch)}</details>`;
 }
 async function copyArtifactPath(t){
   if(!t?.deliveryResult?.path||!t.artifact)return;
@@ -412,7 +464,8 @@ const chatStatus={__proto__:null,starting:'连接中',running:'进行中',comple
 const chatKinds={__proto__:null,message:'回复',tool:'工具',status:'动态',error:'异常',handoff:'交接',user:'你'};
 const effortNames={__proto__:null,low:'低',medium:'中',high:'高',xhigh:'超高',max:'最高'};
 const inProgress=c=>c.status==='running'||c.status==='starting';
-const chatTime=iso=>iso?`<time datetime="${esc(iso)}" title="${esc(new Date(iso).toLocaleString())}">${esc(new Date(iso).toLocaleTimeString('zh-CN',{hour12:false}))}</time>`:'';
+const chatClock=iso=>iso?new Date(iso).toLocaleTimeString('zh-CN',{hour12:false}):'';
+const chatTime=iso=>iso?`<time datetime="${esc(iso)}" title="${esc(new Date(iso).toLocaleString())}">${esc(chatClock(iso))}</time>`:'';
 const wasRedirected=c=>c?.redirected||c?.status==='redirected';
 const needsAnswer=(t,c)=>!!t.question&&c.status==='completed'&&c.id===t.conversations.at(-1)?.id;
 const stepLabel=(c,name)=>c.step&&name!=='开发 · 步骤 '+c.step?'步骤 '+c.step:'';
@@ -446,14 +499,23 @@ function readChat(t,id,back){
   const c=t?.conversations?.find(item=>item.id===id);
   if(!c||inProgress(c))return;
   const profile=roleProfiles(t,[c]).get(id);
+  const title=[profile.name,stepLabel(c,profile.base)].filter(Boolean).join(' · ');
   const events=c.events.map(e=>chatEvent(e,c)).join('');
   popup('回看对话',`<div class="between group">${back?button('backToChats','返回列表','link','back','id="backToChats"'):''}
     <small>本机记录 · 只读${c.truncated?' · 仅保留部分内容':''}</small>
     ${button('copyChat','复制对话','link','copy')}</div>
     <div id="chatTranscript" data-task-id="${esc(t.id)}">${userRequest(t)}
-    <h3>${esc([profile.name,stepLabel(c,profile.base)].filter(Boolean).join(' · '))}</h3>
+    <h3>${esc(title)}</h3>
     ${c.goal?'<p class="body">'+esc(maskChat(c.goal))+'</p>':''}
     ${events||'<p>这次会话没有可回看的公开回复。</p>'}</div>`);
+  // 从同一组已遮盖的公开消息复制，保留表格、代码等原始标记。
+  $('chatTranscript').copyText=()=>{
+    const plain=e=>{
+      const line=chatLine(e,c);
+      return line&&[chatClock(e.at),line.byline,line.text].filter(Boolean).join('　');
+    };
+    return [plain(requestEvent(t)),title,maskChat(c.goal||''),...c.events.map(plain)].filter(Boolean).join('\n\n');
+  };
   if(back)$('backToChats').onclick=back;
 }
 // 只索引已经可见的内容。关键词留在窗口内，翻页只发送当前任务和最早一条会话的编号。
@@ -591,12 +653,13 @@ function chatLine(e,c,question){
 }
 function chatEvent(e,c,question){
   const line=chatLine(e,c,question);
-  return line?`<div class="chatEvent ${line.kind}">${chatTime(e.at)}<span>${esc(line.byline)}</span><p class="body">${esc(line.text)}</p></div>`:'';
+  if(!line)return '';
+  const body=line.kind==='message'&&!e.partial&&!e.interrupted?
+    `<div class="body prose">${formattedReply(line.text)}</div>`:`<p class="body">${esc(line.text)}</p>`;
+  return `<div class="chatEvent ${line.kind}">${chatTime(e.at)}<span>${esc(line.byline)}</span>${body}</div>`;
 }
-function userRequest(t){
-  const text=t.prompt||t.title||'';
-  return chatEvent({kind:'user',text,at:t.events[0]?.at});
-}
+const requestEvent=t=>({kind:'user',text:t.prompt||t.title||'',at:t.events[0]?.at});
+function userRequest(t){return chatEvent(requestEvent(t))}
 // 草稿只保留在当前窗口，按调用分开。会话切换和任务刷新不能误投给另一位角色。
 // 未选角色时看组织架构。选中会话后锁定该轮，只有显式跟随才用 null。
 const chatSelection=new Map(),directions=new Map(),answers=new Map(),sending=new Set();
@@ -1338,16 +1401,23 @@ function draw(t){
       ${step('note','link')}${flag}
     </div></details>`;
     runBar(t);
-  }else footer.innerHTML=`<div class="between">
+  }else{
+    // 已有交付只保留阅读入口。旧流程的署名验收和人工纠错仍可在高级操作中使用。
+    const legacy=t.state==='accept'&&t.deliveryResult&&!t.high&&!t.parent&&!children.length;
+    const visible=permitted.filter(k=>k!=='reject'&&!legacy);
+    if(open)advanced=`<details class="advanced"><summary>高级操作</summary><div class="group">
+      ${permitted.filter(k=>!visible.includes(k)).map(k=>step(k,'link')).join('')}
+      ${step('note','link')}${flag}
+    </div></details>`;
+    footer.innerHTML=`<div class="between">
     ${t.deliveryResult?button('viewResult','查看结果','btn','note'):missingDelivery(t)?button('refresh','重新检查交付文件','link','refresh'):
       `<div class="mainHint">${open?'<strong>本机 · '+esc(signer)+'</strong>'+nextHint(t,children):'已验收 · 记录只读'}</div>`}
     <div class="group">
-     ${flag}
      ${!open&&!t.parent?button('archive','归档任务','btn','archive'):''}
-     ${open?step('note','btn','note'):''}
-     ${permitted.reverse().map((k,i)=>step(k,i===permitted.length-1&&k!=='reject'?'primary':k==='reject'?'btn danger':'btn')).join('')}
-     ${open&&!permitted.length?button('handoff','复制交接','primary','copy'):''}
+     ${visible.reverse().map((k,i)=>step(k,i===visible.length-1?'primary':'btn')).join('')}
+     ${open&&!permitted.length&&!legacy?button('handoff','复制交接','primary','copy'):''}
     </div></div>`;
+  }
   const detail=$('content');
   const split=t.state==='active'&&!t.control&&!runBusy(t)&&(mine(t.lead)||mine(t.owner));
   const issue=!runBusy(t)&&!runErrors.has(t.id)&&t.rev===1&&(t.launch_issue||(launchNotice?.id===t.id&&launchNotice.state===t.state&&launchNotice.reason));
@@ -1497,7 +1567,7 @@ async function sync(focus,seq,source){
       }catch{}
     }
     project=s.project;tasks=s.tasks;loaded=true;
-    entryPath=s.entry||'';storeDir=s.storeDir||'';rootKey=s.rootKey||'';
+    entryPath=s.entry||'';storeDir=s.controlDir||'';rootKey=s.rootKey||'';
     if(plainDirectory!==plain){
       plainDirectory=plain;
       document.querySelectorAll('.promptHint').forEach(hint=>updatePromptHint(hint,hint.closest('form').elements.agent.value));
@@ -1786,7 +1856,8 @@ function help(){
     <p>点「跟随进度」回到正在工作的角色。技术信息收在下方的「交接记录」中。</p>
     <p>在进行中的角色下直接发送新方向。也可只改模型或推理强度，点「应用调整」。这会丢弃本步临时修改，另用一次调用从本步起点重做。并行角色继续执行。</p>
     <p>点「查找对话」按角色、模块、步骤或关键词搜索已加载的会话。需要追溯更早的交接时，点「加载更早的会话」。结束后可回看或复制公开消息，无需再去 Codex 点运行。</p>
-    <p>需要你确认的信息会出现在任务底部。输入后按回车即可继续，按 Shift + 回车换行。普通交接记录不会发送给模型。出现「待验收」后，点「查看结果」核对报告或补丁。</p>
+    <p>普通独立任务由另一个会话复核，通过后直接显示最终结果。发现问题会在预算内返工。候选补丁不会自动合入。旧任务或手动协作的验收、退回和备注在「高级操作」中。</p>
+    <p>缺少关键资料时，在任务底部输入后按回车继续，按 Shift + 回车换行。任务记录和交付文件保存在当前项目的 .agent-ensemble 目录内。</p>
     <p>如果目录内容有变化，点「按当前内容继续」可用新副本重做未完成的只读步骤。已有成果和补丁仍需核对原版本。「用原需求新建」会保留原任务，新任务单独计量。</p>
     <p>单次会话连续 10 分钟没有进展或总计达到 30 分钟时停止。可用断点会显示剩余调用次数。预算不足时，核对原需求后可新建任务，单独计费。</p>
     <h3>暂停与终止</h3><p>执行中可点「暂停」，再点「恢复任务」继续。没有断点时，未完成的步骤会重新执行。「终止」保留记录，无法恢复执行。子任务只支持暂停和恢复。</p>
@@ -1794,7 +1865,7 @@ function help(){
     <h3>待办与追溯</h3><p>点铃铛查看待办、已归档任务和回收站。点击待办直达对应记录。点「协作脉络」按实际事件查看上下游、时间线和复核证据。已验收的整组任务可以归档，删除的独立任务可在回收站恢复。</p>
     <h3>快速定位</h3><p>按 ⌘ K 或 Ctrl K 搜索任务。用上下方向键选择，按回车打开。点「待检查」集中查看需要监督、复核或验收的任务。</p>
     <h3>拆分与依赖</h3><p>从执行中的任务点「拆分任务」，勾选需要先验收的同级任务。点击前置任务可查看对应的交付记录。全部前置验收后才能执行。未设置前置的任务可独立推进。</p>
-    <h3>已有任务</h3><p>打开普通待执行任务，点「开始执行」。系统按目标分工，自动安排执行与复核。有可用进度时，点「继续执行」或「继续复核」。最后由你验收。</p>
+    <h3>已有任务</h3><p>打开普通待执行任务，点「开始执行」。系统按目标分工，自动安排执行与复核。有可用进度时，点「继续执行」或「继续复核」。本机发起的普通独立任务复核通过后自动完成。</p>
     <p>需要自行处理时，展开「高级操作」选择「手动领取」。本人已领取的普通任务，停止手动操作后可点「交给 Agent」。自定义程序或校验命令可用「生成终端命令」，终端执行需有提交且干净的 Git 仓库根目录。</p>
     <h3>分工与验收</h3><p>经纬记录前置关系，闻溪协调模块分歧，合川验证合并副本。开启严格验收后，明澈先设计验收用例，观澜在交付前互测，再由独立会话复核。手动补充职责只影响记录显示。</p>
     <h3>协作成效</h3><p>查看本机共享队列、本项目首次通过率、各分工的方法对照与回退。队列按优先级放行，同级先到先用，等待越久越优先。</p>
@@ -2029,7 +2100,7 @@ async function startRun(id,rev,transfer=false,answer='',restored=false){
         throw Error('未确认停写后的任务状态，请核对最新记录。');
       rev=released.rev;
     }
-    const data={id,rev,rootKey:key,agent,...auth};
+    const data={id,rev,rootKey:key,agent,ref:signer,...auth};
     if(answer)data.answer=answer;
     if(!t.resumable&&calls)data.calls=Number(calls);
     attempt.body=JSON.stringify(data);
@@ -2154,7 +2225,7 @@ function runDialog(chosen=tabAgent){
       <p>仅使用已核实且支持 agent-ensemble/1 协议的本机程序。程序只读访问当前目录副本，禁止联网。本页不保存路径。</p></div>
     <label>终端命令<textarea class="helpCode" readonly id="runPreview" rows="4" spellcheck="false"></textarea></label>
     <p>在 macOS 或 Linux 终端中运行。请核对项目路径，确保它是 Git 仓库根目录，且没有未提交的改动。</p>
-    <p>仅授权当前目录的隔离副本。隔离不可用时停止。结果保存在本机应用数据目录。</p>
+    <p>会话、隔离副本和交付结果仅存放在当前项目的 .agent-ensemble 目录内。隔离不可用时停止。</p>
     <p>终端命令使用独立的执行环境，不沿用本页的认证选择。请在终端配置所需的 API 密钥，勿在此粘贴。调用模型可能产生费用。</p>`,'复制命令',async data=>{
       if(current?.id!==t.id||current.rev!==t.rev||project!==path||!canUseTerminal(current)||!sameRun(current,t))throw Error('任务已更新，请关闭窗口并核对最新记录。');
       await copy(runCommand(t,path,data));
@@ -2256,7 +2327,7 @@ function updatePromptHint(hint,selected,value=hint.closest?.('form')?.elements.p
     selected==='dsh'?'DSH 只读分析隔离副本。':selected?'在隔离副本中分析或生成补丁，不会自动合入。':'';
   const budget=preferences.calls&&!hint.closest?.('form')?.elements.runLimit?'最多调用 '+Number(preferences.calls)+' 次。':'';
   const forecast=value.length<=4000&&/明[天日].*天气/.test(value.replace(/\s/g,''))&&!/离线|联网|数据|示例|代码/.test(value)?weatherHint:'';
-  const text=(selected?'':'请选择执行任务的 Agent。')+forecast+scope+budget+(selected==='codex'?authHint():'调用模型可能产生费用。')+'请勿输入密钥。';
+  const text=(selected?'独立复核通过后直接交付。':'请选择执行任务的 Agent。')+forecast+scope+budget+(selected==='codex'?authHint():'调用模型可能产生费用。')+'请勿输入密钥。';
   if(hint.textContent!==text)hint.textContent=text;
 }
 function bindPrompt(form,initial){
@@ -2457,7 +2528,7 @@ function step(action,seq){
     const patch=t.deliveryResult.kind==='patch',session=instance;
     popup('确认验收',`<h3>#${t.id}　${esc(t.title)}</h3><p class="body">${esc(t.check)}</p>
       <section class="resultPreview"><strong>交付 #${t.delivery} · ${patch?'候选补丁':'报告'}</strong>
-        <div class="body${patch?' diff':''}" tabindex="0">${esc(t.deliveryResult.text)}</div></section>
+        ${reportBody(t.deliveryResult.text,patch)}</section>
       ${t.deliveryResult.truncated?'<p class="warning">预览已截断，请先核对原文件全文。</p>':''}
       <p>确认后任务将标为已完成。${patch?'补丁不会自动合入项目。':''}</p>`,
       '已核对，完成验收',async()=>{
@@ -2650,7 +2721,7 @@ document.addEventListener('click',async e=>{
       case 'sessions':showSessions(current);break;
       case 'readChat':readChat(current,d.id);break;
       case 'chatIndex':chatIndex(current);break;
-      case 'copyChat':if($('chatTranscript'))await copy($('chatTranscript').innerText);break;
+      case 'copyChat':if($('chatTranscript'))await copy($('chatTranscript').copyText());break;
       case 'copySession':{
         const chat=current?.conversations?.find(c=>c.id===d.id);
         if(chat?.ref)await copy(chat.ref);

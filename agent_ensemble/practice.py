@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from progress import task_removed
+from progress import task_db, check_store, task_removed
 
 
 def forget_tasks(db, removed):
@@ -188,7 +188,7 @@ class Practice:
         if not self.path.is_file():
             yield None
             return
-        with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=ro", uri=True)) as db:
+        with closing(task_db(self.path.absolute().as_uri()+"?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             ready = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='practice_samples'")
@@ -202,8 +202,10 @@ class Practice:
                 and type(seconds) in (float, int) and math.isfinite(seconds) and seconds >= 0
                 and type(cumulative) is bool):
             raise ValueError("无效的任务反馈或用量")
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.path)) as db, db:
+        check_store(self.path)
+        if self.path.parent.name != ".agent-ensemble":
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with closing(task_db(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if task_removed(db, task_id):
                 return

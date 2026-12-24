@@ -22,6 +22,27 @@ class PlainWorkspaceTest(unittest.TestCase):
     def workspace(self):
         return Workspace(self.source, self.area, allow_plain=True)
 
+    def test_managed_history_and_sessions_are_not_plain_input(self):
+        from stdio_mcp import database_path, project_dir
+        (self.source/"notes.md").write_text("ok")
+        head = self.workspace().head
+        store = database_path(self.source)
+        self.assertIsNone(baseline(self.source, store, allow_plain=True))
+        private = project_dir(self.source)
+        self.assertEqual(private, self.source/".agent-ensemble")
+        (private/"chat.md").write_text("history")
+        with tempfile.TemporaryDirectory(dir=private, prefix="ensemble-run-") as root:
+            with patch("workspace._ENTRY_LIMIT", 1):
+                work = Workspace(self.source, Path(root), allow_plain=True)
+                self.assertEqual(work.head, head)
+                self.assertEqual([p.name for p in work.fork().iterdir()], ["notes.md"])
+                (private/"message.md").write_text("more")
+                work.check()
+            with self.assertRaises(ValueError):
+                plain_directory(work.base)
+            with self.assertRaises(ValueError):
+                Workspace(self.source, private, allow_plain=True)
+
     def test_empty_source_needs_opt_in_and_never_writes_or_discovers_git(self):
         (self.root/".git").mkdir()
         (self.root/"other.py").write_text("outside")
@@ -249,7 +270,7 @@ class WorkspaceTest(unittest.TestCase):
         def check():
             return baseline(self.repo, self.area)
         self.assertIn("根目录", baseline(self.area, self.repo))
-        self.assertIn("项目之外", baseline(self.repo, self.repo / "state"))
+        self.assertIn(".agent-ensemble", baseline(self.repo, self.repo / "state"))
         (self.repo / ".git/info/exclude").parent.mkdir(exist_ok=True)
         (self.repo / ".git/info/exclude").write_text("local\n")
         (self.repo / "local").write_text("ignored")
@@ -268,6 +289,83 @@ class WorkspaceTest(unittest.TestCase):
         (self.repo / "shortcut").symlink_to("code")
         self.commit()
         self.assertIn("软链接", check())
+
+    def test_managed_git_checks_isolation_and_patch_never_use_system_temp(self):
+        from stdio_mcp import database_path, project_dir
+        store = database_path(self.repo)
+        private = project_dir(self.repo)
+        self.assertEqual(private, self.repo/".agent-ensemble")
+        self.assertEqual((private/".gitignore").read_bytes(), b"*\n")
+        (private/"answer.md").write_text("history")
+        run = subprocess.run
+        def check_git(cmd, **kwargs):
+            self.assertTrue(Path(kwargs["env"]["TMPDIR"]).is_relative_to(private))
+            self.assertTrue(Path(kwargs["cwd"]).is_relative_to(private))
+            return run(cmd, **kwargs)
+        with patch("workspace.tempfile.gettempdir", side_effect=AssertionError), \
+                patch("workspace.subprocess.run", side_effect=check_git):
+            self.assertIsNone(baseline(self.repo, store))
+            with tempfile.TemporaryDirectory(dir=private, prefix="ensemble-run-") as root:
+                work = Workspace(self.repo, Path(root))
+                session = work.fork(scope=["code"])
+                self.assertFalse((session/".agent-ensemble").exists())
+                self.assertFalse((session/"xcrun_db").exists())
+                (session/"code").write_text("new")
+                work.merge([(session, ["code"])])
+                work.check()
+                self.assertIn(b"+new", work.patch())
+                self.assertNotIn(b".agent-ensemble", work.patch())
+                self.assertIsNone(baseline(self.repo, store))
+        self.assertEqual((self.repo/".gitignore").read_bytes(), b"cache/\n")
+        self.assertEqual(self.git("status", "--porcelain"), b"")
+        self.assertFalse(list(private.glob("ensemble-*")))
+
+    def test_managed_state_is_reserved_even_if_ignored_or_tracked(self):
+        from stdio_mcp import database_path, project_dir
+        private = project_dir(self.repo)
+        with tempfile.TemporaryDirectory(dir=private, prefix="ensemble-run-") as root:
+            work = Workspace(self.repo, Path(root))
+            for name in (".agent-ensemble/chat.md", "sub/.AGENT-ENSEMBLE/a.py"):
+                with self.assertRaises(ValueError):
+                    work.fork(scope=[name])
+                copy = work.fork()
+                (copy/name).parent.mkdir(parents=True)
+                (copy/name).write_text("no")
+                with self.assertRaises(ValueError):
+                    work.merge([(copy, None)])
+        self.git("add", "-f", ".agent-ensemble/.gitignore")
+        self.git("commit", "-qm", "tracked state")
+        self.assertIn("受保护", baseline(self.repo, database_path(self.repo)))
+
+    def test_run_location_rejects_aliases_and_replacements(self):
+        from stdio_mcp import project_dir
+        private = project_dir(self.repo)
+        run = private/"ensemble-run-test"
+        run.mkdir(mode=0o700)
+        alias = private/"ensemble-run-other"
+        alias.symlink_to(self.area)
+        paths = [private, private/".."/private.name/run.name, alias, self.repo]
+        alternate = self.repo.parent.with_name(self.repo.parent.name.upper())/self.repo.name
+        if alternate.exists() and alternate.samefile(self.repo):
+            paths.append(alternate)
+            self.assertIsNotNone(baseline(self.repo, alternate))
+        for path in paths:
+            with self.assertRaises(ValueError):
+                Workspace(self.repo, path)
+        self.assertFalse(list(self.area.iterdir()))
+        work = Workspace(self.repo, run)
+        child = work.fork()
+        marker = private/".gitignore"
+        marker.write_text("changed\n")
+        with self.assertRaises(ValueError):
+            work.fork()
+        marker.write_text("*\n")
+        run.rename(private/"saved")
+        run.mkdir(mode=0o700)
+        for op in (work.check, work.fork, lambda: work.restart(child), lambda: work.merge([(child, [])])):
+            with self.assertRaises(ValueError):
+                op()
+        self.assertFalse(list(run.iterdir()))
 
     def test_patch(self):
         (self.repo / "cache").mkdir()

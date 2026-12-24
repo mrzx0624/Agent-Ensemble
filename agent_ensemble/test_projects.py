@@ -256,9 +256,10 @@ class NewProjectTest(unittest.TestCase):
         self.assertFalse((self.area/"new").exists())
 
     def test_path_bound_state_cannot_be_inherited(self):
+        from stdio_mcp import control_path
         key = root_key(self.parent)
         path = self.parent/"new"
-        store = database_path(path)
+        store = control_path(path)
         store.parent.mkdir()
         for marker in (store, store.with_suffix(".service.json")):
             marker.write_text("keep")

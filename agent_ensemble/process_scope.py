@@ -79,7 +79,7 @@ def isolated_env(scratch, path, agent):
     if agent == "codex":
         temp = scratch / "tmp"
         temp.mkdir(mode=0o700)
-    return dict(HOME=str(scratch), TMPDIR=str(temp), PATH=path, LANG="en_US.UTF-8",
+    return dict(HOME=str(scratch), TMPDIR=str(temp), TMP=str(temp), TEMP=str(temp), PATH=path, LANG="en_US.UTF-8",
                 PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", GIT_OPTIONAL_LOCKS="0",
                 GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                 AGENT_ENSEMBLE_ASK_ACTIVE="1", WANLAI_ASK_ACTIVE="1")

@@ -4,11 +4,13 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from urllib.parse import parse_qs, urlsplit
 
@@ -47,6 +49,13 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(urlsplit(result["url"]).hostname, "127.0.0.1")
         return result
 
+    def task_db(self, project):
+        path = project/".agent-ensemble/tasks.sqlite3"
+        self.assertEqual(path.resolve(strict=True), path)
+        for pattern in ("*.sqlite3*", "*.runs"):
+            self.assertFalse(list((self.root/"state").rglob(pattern)))
+        return path
+
     def request(self, path, data=None, status=200, **headers):
         conn = http.client.HTTPConnection("127.0.0.1", self.url.port, timeout=3)
         self.addCleanup(conn.close)
@@ -84,12 +93,9 @@ class ServiceTest(unittest.TestCase):
         self.request("/api/stop", {}, status=401)  # 控制台凭据无停服权限
 
     def test_older_chats_keep_identity_and_use_a_task_scoped_cursor(self):
-        import sqlite3
-        from contextlib import closing
-
         for title in ("长任务", "其他任务"):
             self.cli("create",json.dumps(dict(title=title,check="核对对话",agent="Local",ref="lead")))
-        path, = (self.root/"state").glob("*.sqlite3")
+        path = self.task_db(self.root)
         def insert(db, task, n):
             key = f"{n:024x}"
             chat = dict(id=key,agent="codex",ref=key,role="开发",step=1 if n in (1,35) else 2,
@@ -129,7 +135,6 @@ class ServiceTest(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "进程锁依赖 POSIX")
     def test_reclaim_requires_confirmation_lead_revision_and_idle_locks(self):
         import fcntl
-        import sqlite3
         from contextlib import contextmanager
 
         @contextmanager
@@ -147,7 +152,7 @@ class ServiceTest(unittest.TestCase):
         data = dict(action="reclaim",id=1,rev=2,ref="lead",owner=owner,rootKey=self.first["root_key"],confirmedStopped=True)
         # 外部手动冒用同格式的署名，不能当作已落盘的调度记录。
         self.request("/api/control",data,status=400)
-        db, = (self.root/"state").glob("*.sqlite3")
+        db = self.task_db(self.root)
         def mark_automatic():
             with sqlite3.connect(db) as conn:
                 value = json.loads(conn.execute("SELECT data FROM tasks WHERE id=1").fetchone()[0])
@@ -255,8 +260,10 @@ class ServiceTest(unittest.TestCase):
     def test_small_call_limit_returns_minimum_without_creating_task(self):
         request = dict(agent="codex", ref="lead", mode="patch", prompt="修复重连回归",
                        requestId="a"*32, rootKey=self.first["root_key"], calls=1)
-        error = json.load(self.request("/api/prompt", request, status=400))
-        self.assertEqual(error["minimumCalls"], 3)
+        for payload, minimum in ((request, 3), (dict(request, mode="auto"), 3),
+                                 (dict(request, mode="auto", prompt="分析 sample"), 2)):
+            error = json.load(self.request("/api/prompt", payload, status=400))
+            self.assertEqual(error["minimumCalls"], minimum)
         self.assertFalse(self.cli("list")["tasks"])
 
     def test_prompt_replay_after_cache_eviction(self):
@@ -307,7 +314,14 @@ class ServiceTest(unittest.TestCase):
         script = r'''
 import json,os,re,sys,uuid
 from pathlib import Path
+store=Path(__file__).parent/"app/.agent-ensemble"
+assert store in Path.cwd().parents and not Path(".agent-ensemble").exists()
+for key in ("HOME","TMPDIR","CODEX_HOME"):
+    if key!="CODEX_HOME" or sys.argv[1]!="headless":
+        scratch=Path(os.environ[key])
+        assert store in scratch.parents and not scratch.is_relative_to(Path.cwd())
 prompt=sys.stdin.read()
+review="独立只读复核" in prompt
 weather="预测一下明天的天气怎么样，请使用多种算法" in prompt
 plain=weather or "如何继续优化当前使用的客户端？" in prompt
 if plain:
@@ -315,7 +329,25 @@ if plain:
     assert not Path(".env").exists() and not Path(".git").exists()
 else:
     assert "尾部标记" in prompt
-if "核对第二处输入" in prompt:
+path=Path("app.py" if plain else "sample")
+if review:
+    assert "workspace-write" not in sys.argv
+    digest=re.search(r"交付标识：(sha256:[a-f0-9]{64})",prompt)[1]
+    if "独立对照仓库核实这份交付报告" in prompt:
+        if weather:
+            assert "用户补充资料" in prompt and "三日均值为 18℃" in prompt
+            observed="杭州三日均值为 18℃"
+        else:
+            observed=path.read_text().strip() if path.exists() else "没有可见源码"
+            assert observed in prompt
+    else:
+        observed=path.read_text().strip()
+        assert observed=="fixed"
+    checks=[dict(id=1,method="在只读副本独立核对报告或文件内容",expected=observed,observed=observed,passed=True)]
+    if "模拟缺证" in prompt:
+        checks=[]
+    text=json.dumps(dict(decision="pass",artifact=digest,gaps=[],checks=checks))
+elif "核对第二处输入" in prompt:
     assert "等待停止" in prompt and "workspace-write" not in sys.argv
     assert sys.argv[sys.argv.index("--model")+1]=="sample-manual"
     assert 'model_reasoning_effort="medium"' in sys.argv
@@ -328,21 +360,22 @@ elif "等待停止" in prompt:
     print(json.dumps(dict(type="item.started",item=dict(type="command_execution",command="private-input"))),flush=True)
     print(json.dumps(dict(type="item.completed",item=dict(type="reasoning",text="private-analysis"))),flush=True)
     time.sleep(30)
-path=Path("app.py" if plain else "sample")
-if "模拟中断" in prompt and path.read_text().strip()=="old":
+if not review and "模拟中断" in prompt and path.read_text().strip()=="old":
     sys.exit(1)
 ref=str(uuid.uuid4())
 def emit(kind,**data):
     print(json.dumps(dict(type=kind,**data)))
 if sys.argv[1]=="headless":
     assert os.environ["DEEPSEEK_API_KEY"]=="private-fixture-value"
-    if "修改 sample 文案" in prompt:
+    if not review and "修改 sample 文案" in prompt:
         assert "建议" in prompt and "只读" in prompt
     emit("session",sessionId=ref)
-    emit("final",sessionId=ref,reason={"kind":"completed"},text="DSH 读到 "+path.read_text())
+    emit("final",sessionId=ref,reason={"kind":"completed"},text=text if review else "DSH 读到 "+path.read_text())
 else:
     assert os.environ["CODEX_API_KEY"]=="fixture"
-    if weather:
+    if review:
+        pass
+    elif weather:
         assert "验收条件" in prompt and "缺少" in prompt
         if "已补充说明" in prompt:
             assert Path("readme.md").read_text()=="演示"
@@ -355,11 +388,6 @@ else:
             text="缺少地点和气象观测，无法给出真实预报。请提供城市和近期数据。"
     elif "只读规划" in prompt:
         text=json.dumps(dict(level=1,high=False,steps=[dict(goal="修改文案",files=["sample"],after=[])]))
-    elif "独立只读复核" in prompt:
-        assert path.read_text().strip()=="fixed"
-        digest=re.search(r"交付标识：(sha256:[a-f0-9]{64})",prompt)[1]
-        text=json.dumps(dict(decision="pass",artifact=digest,gaps=[],checks=[dict(
-             id=1,method="打开 sample 核对唯一一行",expected="fixed",observed="fixed",passed=True)]))
     elif "workspace-write" in sys.argv:
         path.write_text("fixed\n")
         text="已修改文案"
@@ -369,14 +397,14 @@ else:
     else:
         text="Codex 读到 "+path.read_text()
     emit("thread.started",thread_id=ref)
-    if "模拟认证失效" in prompt:
+    if not review and "模拟认证失效" in prompt:
         emit("error",message="401 unauthorized private-diagnostic")
         emit("turn.failed",error={"message":"stream failed"})
         sys.exit(1)
-    if "模拟模型不可用" in prompt:
+    if not review and "模拟模型不可用" in prompt:
         emit("turn.failed",error={"message":"model not supported for this account"})
         sys.exit(1)
-    if "分段回应" in prompt:
+    if not review and "分段回应" in prompt:
         import time
         emit("turn.started")
         emit("item.updated",item=dict(type="agent_message",id="out",text="准备分析"))
@@ -421,25 +449,38 @@ else:
             ("dsh","auto","修改 sample 文案为 fixed","read"),
         ])
 
+    def test_auto_prompt_missing_evidence_cannot_finish(self):
+        _, value, _ = self.prompt_project()
+        data = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],calls=2,
+                    prompt="只读分析 sample，模拟缺证，尾部标记",requestId="e"*32)
+        task = self.await_stopped(json.load(self.request("/api/prompt",data))["id"])
+        self.assertEqual(task["state"],"review")
+        self.assertEqual([c["role"] for c in task["conversations"]], ["分析","评审"])
+        self.assertNotIn("deliveryResult",task)
+        self.assertFalse(any(e["action"] in ("approve","finish") for e in task["events"]))
+
+    def test_saved_prompt_only_original_local_lead_can_auto_finish(self):
+        _, value, _ = self.prompt_project()
+        for ref in ("other","lead"):
+            saved = dict(agent="Local",ref="lead",prompt="只读分析 sample，尾部标记")
+            task = json.load(self.request("/api/create",saved))
+            self.run_saved(value,task["id"],"codex","read",ref=ref)
+
     def test_new_project_opens_and_runs_first_isolated_task(self):
         self.check_prompt_runs([("codex","auto","新建 sample 文件，内容为 fixed","patch")],new=True)
 
     @unittest.skipUnless(os.name == "posix", "进程隔离依赖 POSIX")
     def test_purge_requires_confirmed_snapshot_and_clears_delivery_and_receipt(self):
-        from contextlib import closing
-        import sqlite3
         project, value, _ = self.prompt_project(plain=True)
         key = value["root_key"]
         prompt = dict(agent="codex", ref="lead", mode="auto", rootKey=key, requestId="c"*32,
                       prompt="如何继续优化当前使用的客户端？")
         reply = json.load(self.request("/api/prompt", prompt))
         ident = reply["id"]
-        task = self.await_accept(ident)
+        task = self.await_delivery(ident,automatic=True)
         event = task["events"][task["delivery"]-1]
         delivery = Path(event["note"].splitlines()[1])
         self.assertTrue(delivery.is_file())
-        task = json.load(self.request("/api/step",dict(id=ident,action="finish",rev=task["rev"],agent="Local",
-            ref="lead",artifact=task["artifact"],delivery=task["delivery"],note="核对结果")))
         self.request("/api/archive",dict(id=ident,restore=False))
         replay = json.load(self.request("/api/prompt", prompt))
         self.assertEqual((replay["id"], replay["state"], replay["started"]), (ident,"archive",False))
@@ -464,7 +505,7 @@ else:
         self.assertTrue(delivery.is_file())
         self.assertEqual(json.load(self.request("/api/purge", data)), dict(removed=[ident]))
         self.assertFalse(delivery.exists())
-        db_path, = (self.root/"state").glob("*.sqlite3")
+        db_path = self.task_db(project)
         with closing(sqlite3.connect(db_path)) as db:
             key_hash, signature, task_id = db.execute("SELECT key,signature,task FROM prompt_receipts").fetchone()
             self.assertEqual((signature,task_id), (None,None))
@@ -521,7 +562,7 @@ else:
             self.request("/api/run",run,status=400)
             self.assertEqual(json.load(self.request("/api/tasks/"+str(i)))["rev"],1)
         self.assertEqual(len(json.load(self.request("/api/state"))["tasks"]),2)
-        self.assertEqual(list(project.iterdir()),[])
+        self.assertEqual(list(project.iterdir()),[project/".agent-ensemble"])
 
     def check_prompt_runs(self, cases, *, new=False, plain=False, empty=False):
         project, value, git = self.prompt_project(new=new,plain=plain,empty=empty)
@@ -535,10 +576,19 @@ else:
             result=json.load(self.request("/api/prompt",payload))
             self.assertTrue(result["started"])
             self.assertEqual(json.load(self.request("/api/prompt",payload)),result)
-            task = self.await_accept(i)
+            task = self.await_delivery(i,automatic=mode=="auto")
             self.assertEqual(task["prompt"],prompt)
+            db = self.task_db(project)
+            with closing(sqlite3.connect(db)) as conn:
+                rows = conn.execute("SELECT id FROM role_sessions WHERE task=? ORDER BY rowid",(i,))
+                self.assertEqual([row[0] for row in rows], [chat["id"] for chat in task["conversations"]])
+            delivery = Path(task["deliveryResult"]["path"]).resolve(strict=True)
+            self.assertEqual(delivery.parent, db.with_suffix(".runs")/str(i))
+            self.assertFalse(list(db.parent.glob("ensemble-*")))
             if mode=="auto":
                 self.assertEqual(result["mode"],expected,prompt)
+                self.assertEqual(task["deliveryResult"]["kind"],"patch" if expected=="patch" else "report")
+                self.assertEqual(len(task["conversations"]),3 if expected=="patch" else 2)
                 if expected == "read":
                     self.assertEqual(task["level"],0,prompt)
                 self.assertTrue(result["deliverable"].strip())
@@ -547,13 +597,13 @@ else:
                     self.assertIn("建议",task["deliverable"])
             actions=[e["action"] for e in task["events"]]
             self.assertEqual(actions.count("claim"),1)
-            self.assertEqual(actions.count("approve"),int(expected=="patch"))
+            self.assertEqual(actions.count("approve"),int(expected=="patch" or mode=="auto"))
             clients = {e["agent"].lower() for e in task["events"]} & {"codex","dsh"}
             self.assertEqual(clients,{agent})
             if plain:
                 self.assertIn("普通目录只读副本",task["events"][1]["note"])
                 expected_files = {} if empty else {"app.py":"old\n",".env":"excluded"}
-                self.assertEqual({f.name:f.read_text() for f in project.iterdir()},expected_files)
+                self.assertEqual({f.name:f.read_text() for f in project.iterdir() if f!=db.parent},expected_files)
             else:
                 self.assertEqual(git("status","--porcelain"),b"")
         if new:
@@ -570,13 +620,23 @@ else:
             time.sleep(.03)
         self.fail(str(task["events"][-1]))
 
-    def await_accept(self, ident):
+    def await_delivery(self, ident, *, automatic=False):
         task = self.await_stopped(ident)
-        self.assertEqual(task["state"],"accept",task["events"][-1])
+        self.assertEqual(task["state"],"done" if automatic else "accept",task["events"][-1])
         self.assertFalse(task.get("running"))
+        if automatic:
+            tail = task["events"][-3:]
+            self.assertEqual([e["action"] for e in tail],["submit","approve","finish"])
+            self.assertTrue(all((e["artifact"],e["delivery"])==(task["artifact"],task["delivery"]) for e in tail))
+            finish = tail[-1]
+            self.assertEqual((finish["agent"],finish["ref"],finish["automatic"]),("Local","lead",True))
+            self.assertIn(f'{len(task["conversations"])} 次调用',finish["note"])
+            review = task["conversations"][-1]
+            self.assertEqual((review["role"],review["ref"]),("评审",tail[1]["ref"]))
+            self.assertNotIn(review["ref"],[c["ref"] for c in task["conversations"][:-1]])
         return task
 
-    def run_saved(self, value, ident, agent, mode, *, resumed=False, codex_auth=None, answer=None):
+    def run_saved(self, value, ident, agent, mode, *, resumed=False, codex_auth=None, answer=None, ref=None):
         task = json.load(self.request("/api/tasks/"+str(ident)))
         self.assertEqual(task["run_modes"][agent],mode)
         data = dict(id=ident,rev=task["rev"],rootKey=value["root_key"],agent=agent,requestId=os.urandom(16).hex())
@@ -584,6 +644,8 @@ else:
             data["codexAuth"] = codex_auth
         if answer is not None:
             data["answer"] = answer
+        if ref is not None:
+            data["ref"] = ref
         reply = json.load(self.request("/api/run",data))
         self.assertRegex(reply["jobId"], "^[0-9a-f]{24}$")
         self.assertNotIn("fixture",json.dumps(reply))
@@ -595,13 +657,18 @@ else:
         self.assertEqual((reply["id"],reply["started"],reply["mode"],reply["resumed"]),(ident,True,mode,resumed))
         self.assertEqual(json.load(self.request("/api/run",data)),reply)
         self.request("/api/run",dict(data,calls=4),status=400)
-        final = self.await_accept(ident)
-        self.assertEqual(json.load(self.request("/api/run",data)),reply)
+        automatic = ref=="lead"
+        final = self.await_delivery(ident,automatic=automatic)
+        replay = json.load(self.request("/api/run",data))
+        if automatic:
+            self.assertEqual((replay["id"],replay["state"],replay["started"]),(ident,"done",False))
+        else:
+            self.assertEqual(replay,reply)
         self.assertEqual((final["title"],final["check"]),(task["title"],task["check"]))
         actions = [e["action"] for e in final["events"]]
         self.assertEqual(actions.count("claim"),2 if resumed else 1)
         self.assertEqual(actions.count("submit"),1)
-        self.assertEqual(actions.count("approve"),int(mode=="patch"))
+        self.assertEqual(actions.count("approve"),int(mode=="patch" or automatic))
         clients = {e["agent"].lower() for e in final["events"]} & {"codex","dsh"}
         self.assertEqual(clients,{agent})
         return final
@@ -648,11 +715,11 @@ else:
 
     def test_resume_plain_read_after_legacy_failure(self):
         project, value, _ = self.prompt_project(plain=True)
-        initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],calls=3,
+        initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],calls=4,
                        prompt="如何继续优化当前使用的客户端？只读分析，模拟中断",requestId=os.urandom(16).hex())
         ident = json.load(self.request("/api/prompt",initial))["id"]
         failed = self.await_stopped(ident)
-        self.assertEqual((failed["calls_used"],failed["calls_limit"]), (2,3))
+        self.assertEqual((failed["calls_used"],failed["calls_limit"]), (2,4))
         (project/"app.py").write_text("新内容\n")
         # 老客户端在领取前反复写入同一失败原因，不应污染已有计量。
         self.request("/api/step",dict(id=ident,rev=failed["rev"],action="note",role="调度",agent="Local",
@@ -661,17 +728,17 @@ else:
         self.assertEqual(stale["resume_issue"],"baseline")
         self.assertTrue(stale["resume_refreshable"])
         self.assertEqual(stale["calls_used"],2)
-        final = self.run_saved(value,ident,"codex","read",resumed=True)
+        final = self.run_saved(value,ident,"codex","read",resumed=True,ref="lead")
         self.assertIn("Codex 读到 新内容",final["deliveryResult"]["text"])
-        self.assertEqual(len(final["conversations"]),3)
+        self.assertEqual(len(final["conversations"]),4)
         self.assertNotIn("resume_issue",final)
         self.assertIn("按当前内容重新执行",str(final["events"]))
-        self.assertIn("3 次调用",final["events"][-1]["note"])
+        self.assertIn("4 次调用",final["events"][-1]["note"])
         self.assertEqual((project/"app.py").read_text(),"新内容\n")
 
     def test_account_block_stops_retries_and_keeps_actionable_reason(self):
         _, value, _ = self.prompt_project()
-        for reason, calls, expected in (("模拟认证失效", 3, "重新登录"), ("模拟模型不可用", 1, "可用模型")):
+        for reason, calls, expected in (("模拟认证失效", 3, "重新登录"), ("模拟模型不可用", 2, "可用模型")):
             payload = dict(agent="codex", ref="lead", mode="auto", rootKey=value["root_key"], calls=calls,
                            prompt=f"只读分析 sample，{reason}，尾部标记", requestId=os.urandom(16).hex())
             ident = json.load(self.request("/api/prompt", payload))["id"]
@@ -679,11 +746,11 @@ else:
             self.assertEqual((task["state"], task["calls_used"], len(task["conversations"])), ("ready", 1, 1))
             self.assertNotIn("private-diagnostic", str(task))
             self.assertIn(expected, task["events"][-1]["note"])
-            if calls > 1:
+            if calls > 2:
                 # 修正客户端后只重做一次失败调用，不重置原任务预算。
-                final = self.run_saved(value, ident, "dsh", "read", resumed=True)
+                final = self.run_saved(value, ident, "dsh", "read", resumed=True,ref="lead")
                 self.assertIn("DSH 读到", final["deliveryResult"]["text"])
-                self.assertEqual(len(final["conversations"]), 2)
+                self.assertEqual(len(final["conversations"]), 3)
 
     def test_resume_git_change_keeps_old_checkpoint(self):
         project, value, git = self.prompt_project()
@@ -708,34 +775,35 @@ else:
 
     def test_city_question_uses_no_calls_before_the_answer(self):
         project, value, _ = self.prompt_project(plain=True,empty=True)
-        initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],calls=1,
+        initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],calls=2,
                        prompt="预测一下明天的天气怎么样，请使用多种算法",requestId=os.urandom(16).hex())
         ident = json.load(self.request("/api/prompt",initial))["id"]
         task = self.await_stopped(ident)
         self.assertEqual(task["prompt"],initial["prompt"])
         self.assertTrue(task["weather_city_needed"])
         self.assertEqual(task["conversations"],[])
-        self.assertEqual((task["calls_used"],task["calls_limit"]), (0,1))
+        self.assertEqual((task["calls_used"],task["calls_limit"]), (0,2))
         self.assertNotIn("budget_blocked",task)
-        final = self.run_saved(value,ident,"codex","read",resumed=True,answer="杭州，模拟气温 16、18、20℃")
+        final = self.run_saved(value,ident,"codex","read",resumed=True,answer="杭州，模拟气温 16、18、20℃",ref="lead")
         self.assertIn("三日均值为 18℃",final["deliveryResult"]["text"])
-        self.assertEqual(len(final["conversations"]),1)
+        self.assertEqual(len(final["conversations"]),2)
 
     def test_resume_weather_after_directory_change(self):
         project, value, _ = self.prompt_project(plain=True,empty=True)
-        initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],calls=2,
+        initial = dict(agent="codex",ref="lead",mode="auto",rootKey=value["root_key"],calls=3,
                        prompt="预测一下明天的天气怎么样，请使用多种算法，仅用我提供的数据",requestId=os.urandom(16).hex())
         ident = json.load(self.request("/api/prompt",initial))["id"]
         pending = self.await_stopped(ident)
         self.assertIn("请提供城市",pending["question"])
-        self.assertEqual((pending["calls_used"],pending["calls_limit"]), (1,2))
+        self.assertEqual((pending["calls_used"],pending["calls_limit"]), (1,3))
         (project/"readme.md").write_text("演示")
         answer = "杭州，模拟气温 16、18、20℃，已补充说明"
-        final = self.run_saved(value,ident,"codex","read",resumed=True,answer=answer)
+        final = self.run_saved(value,ident,"codex","read",resumed=True,answer=answer,ref="lead")
         self.assertIn("三日均值为 18℃",final["deliveryResult"]["text"])
-        question, reply = final["conversations"]
+        question, reply, review = final["conversations"]
         self.assertEqual(reply["prior"],[question["id"]])
-        self.assertIn("2 次调用",final["events"][-1]["note"])
+        self.assertEqual(review["prior"],[reply["id"]])
+        self.assertIn("3 次调用",final["events"][-1]["note"])
         self.assertNotIn("question",final)
 
     def test_resume_refuses_changed_directory_type(self):
@@ -761,7 +829,7 @@ else:
         (project/".git").rename(self.root/"test-git")
         restored = json.load(self.request("/api/tasks/"+str(ident)))
         self.assertEqual(restored["resume_issue"],"recheck")
-        final = self.run_saved(value,ident,"codex","read",resumed=True,answer="杭州，模拟气温 16、18、20℃")
+        final = self.run_saved(value,ident,"codex","read",resumed=True,answer="杭州，模拟气温 16、18、20℃",ref="lead")
         self.assertIn("三日均值为 18℃",final["deliveryResult"]["text"])
 
     def test_run_saved_weather_in_empty_directory(self):
@@ -791,6 +859,9 @@ else:
                       dict(answer="token=private-value")):
             self.request("/api/run",dict(initial, rev=pending["rev"], requestId=os.urandom(16).hex(), **extra),status=400)
         answer = "杭州，模拟气温 16、18、20℃"
+        # 旧断点只预留了执行。剩余一次调用不能再包含独立复核，拒绝后应保留旧客户端的原流程。
+        upgrade = dict(initial, rev=pending["rev"], ref="lead", calls=2, answer=answer, requestId=os.urandom(16).hex())
+        self.assertIn("独立复核",json.load(self.request("/api/run",upgrade,status=400))["error"])
         final = self.run_saved(value,task["id"],"codex","read",codex_auth="auto",resumed=True,answer=answer)
         self.assertEqual(final["prompt"],prompt)
         self.assertEqual(final["level"],0)
@@ -809,7 +880,7 @@ else:
         note, = [e["note"] for e in final["events"] if e["action"]=="submit"]
         self.assertIn("持续性模型为 20℃",note)
         delivery = Path(note.splitlines()[1]).resolve()
-        self.assertTrue(delivery.is_relative_to(self.root/"state"))
+        self.assertEqual(delivery.parent,self.task_db(project).with_suffix(".runs")/str(task["id"]))
         original = delivery.read_bytes()
         finish = dict(id=task["id"],action="finish",rev=final["rev"],agent="Local",ref="lead",
                       artifact=final["artifact"],delivery=final["delivery"],note="核对结果")
@@ -818,7 +889,7 @@ else:
         delivery.write_bytes(original)
         self.assertEqual(json.load(self.request("/api/step",finish))["state"], "done")
         self.assertEqual(len(self.cli("list",project=project)["tasks"]),1)
-        self.assertEqual(list(project.iterdir()),[])
+        self.assertEqual(list(project.iterdir()),[project/".agent-ensemble"])
 
     def test_run_after_manual_release_preserves_goal_and_history(self):
         _, value, _ = self.prompt_project()
@@ -835,7 +906,7 @@ else:
         self.assertEqual((stopped["state"],stopped["rev"]),("ready",3))
         result = json.load(self.request("/api/run",dict(id=1,rev=3,rootKey=value["root_key"],agent="codex",requestId="f"*32)))
         self.assertTrue(result["started"])
-        task = self.await_accept(1)
+        task = self.await_delivery(1)
         self.assertEqual(task["prompt"],saved["prompt"])
         self.assertIn("补丁",task["deliverable"])
         self.assertEqual([e["action"] for e in task["events"][:4]],["create","claim","release","claim"])
@@ -873,7 +944,7 @@ else:
         for change in [dict(agent="external"),dict(agent=""),dict(rootKey=self.first["root_key"]),
                        dict(id=True),dict(rev=True),dict(calls=True),dict(calls=0),dict(calls=33),
                        dict(requestId="z"*32),dict(mode="patch"),dict(verify="uname"),dict(project="/"),
-                       dict(title="替换目标"),dict(check="更换验收"),dict(auto_finish=True)]:
+                       dict(title="替换目标"),dict(check="更换验收"),dict(auto_finish=True),dict(ref=True),dict(ref="")]:
             self.request("/api/run",dict(data,**change),status=400)
         self.assertEqual(json.load(self.request("/api/tasks/"+str(item["id"])))["rev"],1)
         claimed = json.load(self.request("/api/step",dict(lead,id=item["id"],rev=1,action="claim",
@@ -905,7 +976,7 @@ else:
             if not task.get("running"):
                 break
             if task["conversations"]:
-                chat, = task["conversations"]
+                chat = task["conversations"][0]
                 self.assertEqual(task["prompt"],prompt)
                 self.assertEqual(chat["goal"],prompt)
                 self.assertNotIn("private-transport-error",str(task))
@@ -918,8 +989,9 @@ else:
                     live = True
             time.sleep(.05)
         self.assertTrue(reconnecting and live)
-        self.assertEqual(task["state"],"accept")
-        chat, = task["conversations"]
+        self.assertEqual(task["state"],"done")
+        chat, review = task["conversations"]
+        self.assertEqual(review["role"],"评审")
         messages = [e for e in chat["events"] if e["kind"]=="message"]
         self.assertEqual(len(messages),2)
         self.assertTrue(messages[0]["interrupted"])
@@ -1037,7 +1109,8 @@ else:
         self.assertTrue(json.load(self.request("/api/steer", data))["accepted"])
         self.request("/api/steer",data,status=400)
         done = wait_for(lambda t: not t.get("running"))
-        first, second = done["conversations"]
+        first, second, review = done["conversations"]
+        self.assertEqual((done["state"],review["role"]),("done","评审"))
         self.assertTrue(first["redirected"])
         self.assertIn(("user",data["message"]),[(e["kind"], e["text"]) for e in first["events"]])
         self.assertIn(first["id"],second["prior"])
@@ -1097,9 +1170,9 @@ else:
     def test_prompt_does_not_silently_reuse_old_console(self):
         statefile, = (self.root/"state").glob("*.service.json")
         state = json.loads(statefile.read_bytes())
-        self.assertEqual(state.pop("prompt"),"durable-chat")
+        self.assertEqual(state.pop("prompt"),"project-delivery")
         for legacy in ({}, {"prompt": True}, {"prompt": "auto"}, {"prompt": "plain-read"}, {"prompt": "direct-run"},
-                       {"prompt":"codex-auth"}, {"prompt":"local-history-trash"}):
+                       {"prompt":"codex-auth"}, {"prompt":"local-history-trash"}, {"prompt":"durable-chat"}):
             state.update(legacy)
             statefile.write_text(json.dumps(state))
             with self.assertRaises(subprocess.CalledProcessError) as failure:
@@ -1136,7 +1209,7 @@ else:
         self.request("/api/doctor", {}, status=404)
         state = json.load(self.request("/api/state"))
         self.assertEqual(state["entry"], str(self.entry))
-        self.assertEqual(state["storeDir"], str((self.root / "state").resolve()))
+        self.assertEqual(state["storeDir"], str(self.root/".agent-ensemble"))
         self.assertNotIn("diagnostics", state)
         result = json.load(self.request("/api/doctor"))
         for name in ("codex","dsh"):
@@ -1149,7 +1222,8 @@ else:
         self.assertTrue({"name","store","project","agents","tools"} <= cli.keys())
         self.assertEqual(result, cli["diagnostics"])
         self.assertEqual([c["id"] for c in result["checks"]], ["project", "codex", "dsh"])
-        self.assertFalse(result["checks"][0]["ok"])
+        self.assertTrue(result["checks"][0]["ok"])
+        self.assertEqual(Path(cli["store"]), self.root/".agent-ensemble"/"tasks.sqlite3")
         self.assertNotIn(str(self.root), json.dumps(result))
         self.assertNotIn("private-fixture-value", json.dumps(cli))
         self.assertFalse(Path(cli["store"]).exists())

@@ -19,14 +19,15 @@ import re
 
 import codex_auth
 import conversations
+from stdio_mcp import control_path, project_dir
 import forecast
 from workflow import (TOOL_PREFIX, display_events, execution_goal, infer_route, intent_text, prompt_plan, prompt_risk,
                       read, require, run_status, summary, validate, visible_tasks)
-from progress import PROMPT_VERIFY, resume_info
+from progress import task_db, PROMPT_VERIFY, resume_info
 from projects import root_key
 from workspace import baseline, plain_directory
 
-PROMPT_CAPABILITY = "durable-chat"
+PROMPT_CAPABILITY = "project-delivery"
 
 
 def diagnostics(project, store, agents, *, allow_plain=True, auth=None):
@@ -214,7 +215,7 @@ def _snapshot(board, task_id=None, *, before=None):
         return []
     # 与同服务内的执行线程使用一致的文件打开模式，避免并发复用只读描述符。
     # mode=rw 不创建库，查询连接从第一条业务语句开始只读。
-    with contextlib.closing(sqlite3.connect(board.path.absolute().as_uri()+"?mode=rw", uri=True)) as db:
+    with contextlib.closing(task_db(board.path.absolute().as_uri()+"?mode=rw", uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
         if task_id is not None:
@@ -444,7 +445,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
     def prompt(self, data, *, existing=False):
         """新需求与已有任务共用派发锁、回执、并发限制和停服清理。"""
         required = {"rootKey", "agent", "requestId"} | ({"id", "rev"} if existing else {"prompt", "ref"})
-        optional = {"calls", "answer"} if existing else {"calls", "mode", "high"}
+        optional = {"calls", "answer", "ref"} if existing else {"calls", "mode", "high"}
         if data.get("agent") == "codex":
             optional.add("codexAuth")
         preference = data.get("codexAuth", "auto")
@@ -477,6 +478,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
             resume = False
             launch = None
             answer = None
+            finish_ref = None
             if existing:
                 ident = data["id"]
                 task = self.board.invoke(TOOL_PREFIX+"list", dict(id=ident))
@@ -484,6 +486,12 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 _check_private(task.get("prompt", ""))
                 require(ident not in self.jobs, "任务已启动，请勿重复执行")
                 options = _run_options(task, data.get("calls"))
+                # 只有本机原统筹主动接续独立任务才可自动验收。外部任务与旧调用保留原交接方式。
+                if "ref" in data:
+                    ref = data["ref"]
+                    require(isinstance(ref, str) and re.fullmatch(r"[-A-Za-z0-9_.@+~]{1,180}", ref), "本机署名无效")
+                    if task["lead"] == ["local", ref.casefold()] and not task["parent"]:
+                        finish_ref = ref
                 answer = _answer(task, data)
                 require(agent in options, "此断点只支持 Codex，请切换 Agent 后继续")
                 launch = options[agent]
@@ -502,6 +510,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 if mode == "auto":
                     launch = prompt_plan(args["prompt"], agent, args["high"])
                     mode = launch[0]
+                    finish_ref = args["ref"]
                 elif args["high"] or prompt_risk(args["prompt"]):
                     mode = "hold"
                 elif not agent:
@@ -514,10 +523,13 @@ class ConsoleHTTP(ThreadingHTTPServer):
             if execute:
                 require(not write or level != 0, "提示词要求只读，无法生成补丁")
                 if not resume:
-                    review = level >= 2 or existing and (task["returns"] or task.get("independent"))
+                    review = finish_ref or level >= 2 or existing and (task["returns"] or task.get("independent"))
                     minimum = 3 if write or level == 3 else 2 if review else 1
                     if calls < minimum:
                         raise CallLimitError(minimum)
+                elif finish_ref and task.get("calls_used") is not None and not task.get("review_reserved"):
+                    require(task["calls_used"] + task["calls_needed"] + 1 <= min(calls or task["calls_limit"], task["calls_limit"]),
+                            "旧任务剩余调用次数不足以完成独立复核，请用原需求新建任务。")
                 plain, launch_issue, auth = self._preflight(agent, write, bool(launch), preference)
             require(not self.stopping.is_set(), "服务正在停止")
             root_key(self.project, self.root_key)
@@ -546,7 +558,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 thread = threading.Thread(target=self._execute, args=(ident, agent, calls, write, stop),
                                           kwargs=dict(plain=plain, rev=rev, resume=resume, launch=launch, answer=answer,
                                                       codex_auth=auth, steering=steering,
-                                                      transition_lock=self.launch_lock), daemon=False)
+                                                      transition_lock=self.launch_lock, finish_ref=finish_ref), daemon=False)
                 self.jobs[ident] = Job(thread, stop, write, auth.selected if auth else None, steering=steering)
                 self.job_epoch += 1
                 try:
@@ -678,7 +690,7 @@ class Request(BaseHTTPRequestHandler):
         if get and path == "/api/insights":
             from practice import Practice
             from scheduler import snapshot
-            return self._send(dict(Practice(srv.board.path).summary(), queue=snapshot(srv.board.path)))
+            return self._send(dict(Practice(srv.board.path).summary(), queue=snapshot(control_path(srv.project))))
         if get and path == "/api/archive":
             return self._send(srv.board.archive())
         if get and path == "/api/trash":
@@ -697,6 +709,7 @@ class Request(BaseHTTPRequestHandler):
             return self._send(dict(project=str(srv.project), rootKey=srv.root_key, entry=srv.entry, instance=srv.instance,
                                    plainDirectory=plain_directory(srv.project),
                                    storeDir=str(srv.board.path.parent.resolve()),
+                                   controlDir=str(control_path(srv.project).parent.resolve()),
                                    tasks=srv.summaries()))
         if get and path.startswith("/api/tasks/"):
             arg = path[len("/api/tasks/"):]
@@ -851,7 +864,7 @@ def _run(project, board, port, statefile, asset, key):
 
 
 def service(args, project, board, entry, asset):
-    path = board.path.with_suffix(".service.json")
+    path = control_path(project).with_suffix(".service.json")
     if args.cmd in ("start", "serve"):
         key = root_key(project, getattr(args, "root_key", None))
         if not 0 <= args.port <= 65535:
@@ -902,7 +915,7 @@ def service(args, project, board, entry, asset):
     options = (dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS)
                if os.name == "nt" else dict(start_new_session=True))
     # Do not keep the parent's CLI, plugin or desktop pipes open after detaching.
-    with tempfile.TemporaryFile() as errors:
+    with tempfile.TemporaryFile(dir=project_dir(project)) as errors:
         child = subprocess.Popen([sys.executable, "-B", str(entry), "--project", str(project),
                                   "serve", "--port", str(args.port), "--root-key", key], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=errors, **options)

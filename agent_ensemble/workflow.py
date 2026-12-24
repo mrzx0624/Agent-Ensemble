@@ -3,11 +3,10 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import stat
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
-from progress import resume_info
+from progress import task_db, check_store, project_dir, resume_info
 
 TITLE = "万籁有声 · Agent Ensemble"
 LEVELS = ("只读调研", "局部修改", "独立复核", "跨模块协作")
@@ -648,13 +647,17 @@ def _clean_delivery(path, ident, original, deliveries):
 
 class Board:
     def __init__(self, path):
-        self.path = path
+        self._path = path
+
+    @property
+    def path(self):
+        return check_store(self._path)
 
     def prompt_receipt(self, key, known=None):
         """在同一快照中核对任务位置，以及原请求之后是否从回收站恢复过。"""
         if not self.path.is_file():
             return (None, None, None, False) if known else None
-        with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db:
+        with closing(task_db(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
             if known:
@@ -689,7 +692,7 @@ class Board:
         require(type(ident) is int and 0 < ident < 2**63 and self.path.is_file(), "任务编号无效")
         require(type(rev) is int and rev > 0, "任务版本无效")
         require(isinstance(action, str) and action in labels, "任务控制操作无效")
-        with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db, db:
+        with closing(task_db(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             require(has_table(db, "tasks"), "任务不存在")
             t = read(db, ident, trashed=action == "restore")
@@ -722,7 +725,7 @@ class Board:
         """只读回收站索引，不加载已删除任务的会话和交付内容。"""
         if not self.path.is_file():
             return []
-        with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db:
+        with closing(task_db(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
             if not has_table(db, "task_trash"):
@@ -745,7 +748,7 @@ class Board:
                 and self.path.stat().st_nlink == 1, "请检查任务库路径")
         folders = {}
         result = dict(removed=list(requested))
-        with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db, db:
+        with closing(task_db(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db, db:
             db.execute("PRAGMA secure_delete=ON")
             db.execute("BEGIN IMMEDIATE")
             require(has_table(db, "task_trash") and has_table(db, "tasks"), "回收站中没有该任务")
@@ -801,14 +804,14 @@ class Board:
             require(not restore, "恢复需要任务编号")
             if not self.path.is_file():
                 return []
-            with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=ro", uri=True)) as db:
+            with closing(task_db(self.path.absolute().as_uri()+"?mode=ro", uri=True)) as db:
                 if not has_table(db, "task_archive"):
                     return []
                 rows = db.execute("""SELECT t.id,t.data,a.at,COUNT(*) FROM task_archive a
                     JOIN tasks t ON t.id=a.root GROUP BY a.root ORDER BY a.at DESC""")
                 return [dict(id=i, title=json.loads(d)["title"], at=at, count=n) for i,d,at,n in rows]
         require(type(task_id) is int and 0 < task_id < 2**63 and self.path.is_file(), "任务编号无效")
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(task_db(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             family = subtree(db, task_id) if has_table(db, "tasks") else []
             require(family and not family[0]["parent"], "请指定顶层任务")
@@ -825,20 +828,25 @@ class Board:
 
     def invoke(self, name, args, *, recover=False, contributor=False, independent=False, follow_notes=False,
                review_detail=None, team=None, cross=None, planned_level=None, inference=None, launch=None, launch_issue=None,
-               receipt=None, reclaim_owner=None):
+               receipt=None, reclaim_owner=None, completion=None):
         a = validate(name, args)
         action = name.removeprefix(TOOL_PREFIX)
         require(not recover or a.get("action") == "release", "恢复操作只接受 release")
         require(not contributor or a.get("action") == "note", "登记工作会话只接受 note")
         require(not independent or a.get("action") == "submit", "强制独立复核只接受 submit")
+        require(completion is None or follow_notes and a.get("action") == "approve" and inference is not None,
+                "自动完成只接受执行器的独立复核结果")
         require(review_detail is None or a.get("action") in ("approve", "reject")
                 or (follow_notes and contributor and a.get("role") in ("验收设计", "互测")), "仅复核可补充完整证据")
         if not self.path.exists():
             if action == "list" and "id" not in a:
                 return {"tasks": []}
             require(action == "create", "任务不存在")
-            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.path)) as db, db:
+            if self.path.parent.name == ".agent-ensemble":
+                project_dir(self.path.parent.parent)
+            else:
+                self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with closing(task_db(self.path)) as db, db:
             if action == "create":
                 db.execute("CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, parent INTEGER, "
                            "state TEXT, scope TEXT UNIQUE, data TEXT)")
@@ -961,12 +969,23 @@ class Board:
                     t.pop("team", None)
                 if review_detail is not None:
                     t["events"][-1]["review_detail"] = review_detail
+                if completion is not None:
+                    # 复核与完成在同一次写事务内提交。原统筹、交付文件或任务树变化时整体回滚。
+                    from conversations import delivery
+                    ref, note = completion
+                    require(not t["high"] and not t["parent"] and automatic_claim(t) and t["state"] == "accept",
+                            "此任务须按原协作流程验收")
+                    proof = current_delivery(t)
+                    require(proof and delivery(self.path, dict(t, **proof)), "交付文件已更改或缺失，不能自动完成")
+                    change(t, dict(action="finish", agent="Local", ref=ref, note=note,
+                                   rev=len(t["events"]), **proof), db)
+                    t["events"][-1]["automatic"] = True
             save(db, t)
             return summary(t, db)
 
     def export(self, task_id):
         require(self.path.is_file(), "任务不存在")
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(task_db(self.path)) as db:
             db.execute("BEGIN")
             tasks = subtree(db, task_id)
         require(tasks, "任务不存在")

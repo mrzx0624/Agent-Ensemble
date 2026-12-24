@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 import time
 
-from progress import task_removed
+from progress import task_db, check_store, task_removed
 from workflow import display_events, has_table
 
 
@@ -187,7 +187,7 @@ class Conversation:
         self.last_write = time.monotonic()
         self.data["updated"] = _now()
         try:
-            with closing(sqlite3.connect(self.path.absolute().as_uri()+"?mode=rw",uri=True,
+            with closing(task_db(check_store(self.path).absolute().as_uri()+"?mode=rw",uri=True,
                                          timeout=1 if force else .06)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 if task_removed(db, self.task):

@@ -115,6 +115,10 @@ def verify(role, prompt):
 
 def executor(block):
     start = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+    store = Path(__file__).parent/"project/.agent-ensemble"
+    for path in (Path.cwd(), Path.home(), Path(os.environ["TMPDIR"])):
+        check(store in path.parents, "会话或工作副本超出项目目录")
+    check(not Path(".agent-ensemble").exists(), "任务数据被复制到源码副本")
     req = json.load(sys.stdin)
     check(req["mode"] == "read-only" and req["protocol"] == "agent-ensemble/1", "只接受只读协议")
     role, prompt = req["role"], req["prompt"]
@@ -265,8 +269,11 @@ def benchmark(root, cli, rounds):
         runs = list(pool.map(repeat, range(1, rounds)))
     check(max(r[1] for r in runs[:2]) < min(r[2] for r in runs[:2]), "两个 CLI 未并发运行")
     all_sessions = set()
+    store = project/".agent-ensemble"
     for result in [resumed, *(r[0] for r in runs)]:
-        report = Path(result["path"]).read_bytes()
+        delivery = Path(result["path"]).resolve(strict=True)
+        check(delivery.parent == store/"tasks.runs"/str(result["id"]), "交付文件不在项目任务目录")
+        report = delivery.read_bytes()
         check(result["base"] == head and result["artifact"] == resumed["artifact"]
               == "sha256:"+hashlib.sha256(report).hexdigest(), "基线或交付摘要漂移")
         refs = sessions(result["id"])
@@ -281,7 +288,8 @@ def benchmark(root, cli, rounds):
         check(result["rigorous"] and result["tokens"] == 0 and not result.get("warning"), "模式、预算或持久化错误")
         check(not all_sessions.intersection(refs), "复用了历史会话")
         all_sessions.update(refs)
-    check(git("rev-parse", "HEAD") == head and not git("status", "--porcelain", "--ignored"), "基线被修改")
+    check(git("rev-parse", "HEAD") == head and not git("status", "--porcelain"), "基线被修改")
+    check(git("status", "--porcelain", "--ignored") == "!! .agent-ensemble/", "任务目录未被忽略或存在其他残留")
     # 对照外部进程生存区间，独立于调度器自报的并行度。
     timeline = []
     for ref in all_sessions:
@@ -292,11 +300,14 @@ def benchmark(root, cli, rounds):
         live += delta
         peak = max(live, peak)
     check(2 <= peak <= 3, f"全局并行峰值异常 {peak}")
-    databases = list((root/"state").glob("*.sqlite3"))
-    check(databases, "没有持久化任务库")
-    for db in databases:
-        with closing(sqlite3.connect(db)) as connection:
-            check(connection.execute("pragma integrity_check").fetchall() == [("ok",)], "任务库损坏")
+    db = store/"tasks.sqlite3"
+    check(db.resolve(strict=True) == db and not list(store.glob("ensemble-*")), "任务库路径异常或临时副本未清理")
+    for pattern in ("*.sqlite3*", "*.runs"):
+        check(not list((root/"state").rglob(pattern)), "全局目录残留任务数据")
+    with closing(sqlite3.connect(db)) as connection:
+        check(connection.execute("pragma integrity_check").fetchall() == [("ok",)], "任务库损坏")
+        chats = {task for (task,) in connection.execute("SELECT DISTINCT task FROM role_sessions")}
+        check(chats == {resumed["id"], *(r[0]["id"] for r in runs)}, "项目任务库缺少角色聊天")
     return dict(passed=True, modules=MODULES, files=COUNT, steps=len(AFTER), rounds=rounds,
                 isolated_sessions=len(all_sessions), blocked=1, reused_steps=completed, resumed_steps=len(AFTER)-completed,
                 parallel_cli=2, peak_workers=peak,
