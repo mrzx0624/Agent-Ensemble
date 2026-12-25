@@ -2,10 +2,6 @@
 const $ = id => document.getElementById(id);
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
-  ui:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M3 9h18 M9 9v11 M6 6.5h.1',
-  server:'M5 4h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M5 13h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2Z M6.5 7.5h.1 M6.5 16.5h.1 M14 7.5h3 M14 16.5h3',
-  data:'M4 6a8 3 0 1 0 16 0 8 3 0 0 0-16 0 M4 6v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0',
-  speed:'M4 18a9 9 0 1 1 16 0H4Z M12 14l4-5 M6 13h1 M12 6v1 M18 13h-1',
   bell:'M6 10a6 6 0 1 1 12 0c0 4 1 5 2 7H4c1-2 2-3 2-7 M10 20h4',
   archive:'M3 4h18v4H3z M5 8v12h14V8 M10 12h4',
   folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z M3 10h18',
@@ -372,13 +368,8 @@ function interrupted(t){
   const title=t.state==='review'?'复核中断':'执行中断';
   return `<p class="interrupted body" role="status"><strong>${title}${t.state==='ready'&&!t.deliveryResult?' · 尚未交付':''}</strong>　${esc(summary)}</p>`;
 }
-function roleIcon(role,mark){
-  if(mark)return `<span class="avatar field ${mark}" aria-hidden="true">${icon(mark)}</span>`;
-  const name=role.split(' · ')[0];
-  if(/^[\u4e00-\u9fff]{2}$/.test(name)&&document.getElementById('mark-'+name)){
-    return `<svg class="avatar" viewBox="0 0 36 36" aria-hidden="true"><use href="#mark-${name}"/></svg>`;
-  }
-  return `<span class="avatar fallback" aria-hidden="true">${esc(Array.from(role)[0])}</span>`;
+function roleIcon(role){
+  return roleMark(role,'avatar')||`<span class="avatar fallback" aria-hidden="true">${esc(Array.from(role)[0])}</span>`;
 }
 function inference(p,view='record'){
   if(!p)return '';
@@ -402,8 +393,12 @@ function inference(p,view='record'){
 }
 function teamList(team,active=false){
   if(!Array.isArray(team)||!team.length)return '';
-  const rows=team.map(m=>`<div class="group small"><span class="tag">步骤 ${esc(m.step)}</span>
-    <span class="grow body">${esc(m.module)}</span><span>${esc(m.role)} · ${esc(m.agent)}</span></div>${inference(m.inference,'plan')}`).join('');
+  const rows=team.map(m=>{
+    const label=m.role_label||m.role;
+    return `<div class="group small"><span class="tag">步骤 ${esc(m.step)}</span>
+      <span class="grow body">${esc(m.module)}</span>
+      <span class="row teamRole">${roleMark(label,'avatar')}${esc(label)} · ${esc(m.agent)}</span></div>${inference(m.inference,'plan')}`;
+  }).join('');
   return active?`<section class="dependencies"><h3>当前分工</h3>${rows}</section>`:
     `<details class="small"><summary>当时分工 · ${team.length} 个步骤</summary>${rows}</details>`;
 }
@@ -484,8 +479,8 @@ function chatHeading(c,name,asking=false,profile){
   const agent=chatAgent(c),{tone,label}=chatState(c,asking);
   const model=(name,level)=>[name,level&&'推理 '+(effortNames[level]||level)].filter(Boolean).join(' · ');
   const request=model(c.model,c.effort),actual=model(c.actual_model,c.actual_effort);
-  const info=[profile&&profile.base!==name?'开发':'',agent,stepLabel(c,profile?.base||name)];
-  return `${roleIcon(name,profile?.mark)}<span class="grow"><strong>${esc(name)}</strong> <small>${esc(info.filter(Boolean).join(' · '))}</small>
+  const info=[profile?.field,agent,stepLabel(c,name)];
+  return `${roleIcon(name)}<span class="grow"><strong>${esc(name)}</strong> <small>${esc(info.filter(Boolean).join(' · '))}</small>
     <small class="chatModel">${actual?'回报 '+esc(actual):request?'请求 '+esc(request):'由客户端选模'}</small></span>
     <span class="chatState"><span class="state ${tone}"><i class="dot"></i>${label}</span>${chatTime(c.updated||c.started)}</span>`;
 }
@@ -499,13 +494,13 @@ function readChat(t,id,back){
   const c=t?.conversations?.find(item=>item.id===id);
   if(!c||inProgress(c))return;
   const profile=roleProfiles(t,[c]).get(id);
-  const title=[profile.name,stepLabel(c,profile.base)].filter(Boolean).join(' · ');
+  const title=[profile.name,profile.field,stepLabel(c,profile.name)].filter(Boolean).join(' · ');
   const events=c.events.map(e=>chatEvent(e,c)).join('');
   popup('回看对话',`<div class="between group">${back?button('backToChats','返回列表','link','back','id="backToChats"'):''}
     <small>本机记录 · 只读${c.truncated?' · 仅保留部分内容':''}</small>
     ${button('copyChat','复制对话','link','copy')}</div>
     <div id="chatTranscript" data-task-id="${esc(t.id)}">${userRequest(t)}
-    <h3>${esc(title)}</h3>
+    <h3 class="row">${roleIcon(profile.name)}${esc(title)}</h3>
     ${c.goal?'<p class="body">'+esc(maskChat(c.goal))+'</p>':''}
     ${events||'<p>这次会话没有可回看的公开回复。</p>'}</div>`);
   // 从同一组已遮盖的公开消息复制，保留表格、代码等原始标记。
@@ -533,10 +528,10 @@ function chatIndex(t,view){
     const profiles=roleProfiles(t,chats);
     return chats.map(c=>{
       const lines=c.events.map(e=>chatLine(e,c)).filter(Boolean);
-      const {name,base,module}=profiles.get(c.id);
-      const text=[maskChat(c.goal||''),...lines.map(line=>line.text),module,base].filter(Boolean);
-      const label=[name,c.agent,stepLabel(c,base),c.actual_model||c.model].filter(Boolean).join(' · ');
-      return {c,label,text,summary:lines.filter(line=>line.kind==='message').at(-1)?.text||text[0]||''};
+      const {name,field,module}=profiles.get(c.id);
+      const text=[maskChat(c.goal||''),...lines.map(line=>line.text),module,field].filter(Boolean);
+      const label=[name,field,c.agent,stepLabel(c,name),c.actual_model||c.model].filter(Boolean).join(' · ');
+      return {c,name,label,text,summary:lines.filter(line=>line.kind==='message').at(-1)?.text||text[0]||''};
     }).reverse();
   };
   let entries=[];
@@ -544,7 +539,7 @@ function chatIndex(t,view){
   function render(){
     const needle=input.value.trim().toLowerCase();
     const hits=[];
-    for(const {c,label,text,summary} of entries){
+    for(const {c,name,label,text,summary} of entries){
       let snippet=summary;
       if(needle&&!label.toLowerCase().includes(needle)){
         const found=text.find(line=>line.toLowerCase().includes(needle));
@@ -554,7 +549,7 @@ function chatIndex(t,view){
       }
       const state=inProgress(c)?'查看实时会话':chatState(c,needsAnswer(t,c)).label;
       hits.push(`<button type="button" class="chatHit" data-chat="${esc(c.id)}">
-        <span class="between"><strong>${esc(label)}</strong><small>${esc(state)}</small></span>
+        <span class="between"><strong class="row">${roleIcon(name)}${esc(label)}</strong><small>${esc(state)}</small></span>
         <span class="clip">${esc(snippet.slice(0,150))}</span></button>`);
     }
     $('chatCount').textContent=`找到 ${hits.length} 个会话 · 已加载 ${entries.length} / ${t.conversationCount||entries.length}`;
@@ -763,12 +758,12 @@ function roleButtons(t,groups,chosen,profiles){
   return [...groups.values()].map(rounds=>{
     const selected=rounds.includes(chosen);
     const c=selected?chosen:rounds.filter(inProgress).at(-1)||rounds.at(-1);
-    const {name,base,mark,summary}=profiles.get(c.id);
+    const {name,summary}=profiles.get(c.id);
     const {tone,label}=chatState(c,needsAnswer(t,c));
-    const detail=[stepLabel(c,base),summary].filter(Boolean).join(' · ');
+    const detail=[stepLabel(c,name),summary].filter(Boolean).join(' · ');
     const title=[name,detail,label,chatAgent(c)].filter(Boolean).join('，');
     return `<button type="button" data-do="selectChat" class="roleChoice" data-task-id="${esc(t.id)}" data-id="${esc(c.id)}" aria-pressed="${selected}" aria-controls="conversations" title="${esc(title)}">
-      ${roleIcon(name,mark)}<span class="roleInfo"><strong class="clip">${esc(name)}</strong>
+      ${roleIcon(name)}<span class="roleInfo"><strong class="clip">${esc(name)}</strong>
       <small class="clip">${esc(detail)}</small></span>
       <span class="state ${tone}"><i class="dot"></i>${esc(label)}</span></button>`;
   }).join('');

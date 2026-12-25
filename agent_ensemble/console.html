@@ -165,8 +165,8 @@ aside:has(#roleShelf:not([hidden])) .task strong{-webkit-line-clamp:1}
 .topoMap>svg,.orgCanvas>svg{position:absolute;top:0;left:0;pointer-events:none;fill:none;stroke:#aca3bf;stroke-width:1.5}
 .topoActive{stroke:var(--accent)}
 .topoNode{display:flex;width:100%;height:var(--row);position:relative;text-align:left;gap:0;border-radius:9px;justify-content:flex-start}
-.topoNode:before{content:"";flex:none;box-sizing:border-box;width:9px;height:9px;margin-inline:calc(var(--rail) - 13.5px) 7px;border:1.5px solid #bbb6ce;border-radius:50%;background:white}
-.topoNode[aria-pressed=true]:before{background:var(--accent);border-color:var(--accent);box-shadow:0 0 0 3px var(--tint)}
+.topoNode .avatar{width:20px;height:20px;margin-inline:max(0px,calc(var(--rail) - 19px)) 4px;border-radius:6px;background:white}
+.topoNode[aria-pressed=true] .avatar{box-shadow:0 0 0 2px var(--lav)}
 .topoText{display:grid;flex:1;min-width:0;grid-template-columns:minmax(0,1fr) auto;gap:3px 5px;border:1px solid transparent;padding:6px 9px;border-radius:9px}
 .topoNode:hover .topoText{background:var(--bg)}
 .topoNode[aria-pressed=true] .topoText{background:#f6f3fd;border-color:var(--lav);color:var(--accent)}
@@ -307,12 +307,7 @@ aside:has(#roleShelf:not([hidden])) .task strong{-webkit-line-clamp:1}
 .record{margin:0 0 12px 11px;padding-left:20px;border-left:2px solid var(--lav);outline:none}
 .record:focus .note{background:var(--tint)}
 .avatar{display:block;width:32px;height:32px;flex:none}
-.avatar.field{display:inline-grid;place-items:center;border-radius:32%}
-.field .ico{width:67%;height:67%;stroke-width:1.7}
-.field.ui{color:#704aa5;background:#efe9fb}
-.field.server{color:#256f69;background:#e1f2ef}
-.field.data{color:#406399;background:#e7eefd}
-.field.speed{color:#985824;background:#faebdd}
+.teamRole .avatar,.chatHit .avatar{width:22px;height:22px}
 .avatar.fallback{display:inline-grid;place-items:center;font-size:13px;color:var(--accent);background:var(--tint);border-radius:10px}
 .session .avatar{width:26px;height:26px}
 .recordHead{display:flex;align-items:center;gap:9px;font-size:12px}

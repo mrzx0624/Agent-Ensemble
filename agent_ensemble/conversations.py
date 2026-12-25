@@ -10,7 +10,7 @@ import sqlite3
 import time
 
 from progress import task_db, check_store, task_removed
-from workflow import display_events, has_table
+from workflow import DEVELOPMENT_LABELS, RoleNames, has_table, role_label
 
 
 CODEX_TOOLS = {"command_execution":"运行命令","file_change":"修改文件",
@@ -63,7 +63,7 @@ def _visible(text, limit=8192):
     return text if len(text) <= limit else text[:limit]+"…（已截断）"
 
 
-def history(db, task, *, before=None):
+def history(db, task, *, before=None, names=None):
     """项目详情只携带最近一页，翻页按本任务内的会话 ID 定位，不使用可移动的偏移量。"""
     size = 32
     ident = task["id"]
@@ -105,40 +105,69 @@ def history(db, task, *, before=None):
                     if event.get("partial"):
                         event["interrupted"] = True
         result.append(item)
-    # 并行步骤可能倒序完成。开发署名按首次启动的步骤分配，接续调用仍由同一角色处理。
-    # 只同步本次展示的交接署名，原始客户端、会话 ID 和证据均不改动。
-    names = {(e["agent"].casefold(),e["ref"]):e["role"] for e in task["events"]}
+    if names is None:
+        names = RoleNames()
+        for event in task["events"]:
+            names.register(event)
+    # 只对没有分工快照的旧任务按首次启动顺序校正交接。新任务沿用工作流的署名。
+    legacy = not names.team
+    if legacy:
+        names = RoleNames()
+
+    # 一个会话可能有多类交接，不能用最后一条自定义留言给全部记录改名。
+    def actor(item):
+        return item["agent"].casefold(), (item["ref"] or "").casefold()
+
+    labels, planning = {}, {}
+    planner, architect = role_label("规划"), role_label("架构")
+    for event in task["events"]:
+        key = actor(event)
+        labels.setdefault(key, set()).add(event["role"])
+        # 执行器在跨模块规划完成后登记为架构。优先使用内部执行记录，旧任务取最早的对应交接。
+        if event["role"] in (planner, architect):
+            internal = "inference" in event or "planned_level" in event
+            planning.setdefault((key, internal), event["role"])
+    developers = set(DEVELOPMENT_LABELS) | {"开发"}
     coding = {}
+
     def sessions():
+        if not legacy or not task["hasEarlier"]:
+            yield from result
+            return
         # 详情页还要校正早期交接的署名，即使最近一页只剩评审。翻页只返回会话。
-        timeline = before is None and any(name.endswith("开发") for name in names.values())
-        if task["hasEarlier"] and (timeline or any(row["role"]=="开发" for row in result)):
+        timeline = before is None and any(e["role"] in developers for e in task["events"])
+        if timeline or any(role_label(row["role"]) == "开发" for row in result):
             earlier = db.execute("SELECT data FROM role_sessions WHERE task=? AND rowid<? ORDER BY rowid",
                                  (ident,rows[size-1][0]))
             for (data,) in earlier:
                 row = json.loads(data)
-                if row["role"]=="开发":
+                if role_label(row["role"]) == "开发":
                     yield row
         yield from result
-    def identities():
-        for row in sessions():
-            ref = row["ref"] or row["id"]
-            if row["role"]=="开发" and row.get("step"):
-                ref = "step-"+str(row["step"])
-            yield dict(role=row["role"],agent=row["agent"],ref=ref,source=row)
-    for display in display_events(dict(events=identities())):
-        row = display["source"]
-        actor = (row["agent"].casefold(),row["ref"])
-        if row["role"] == "开发" and row.get("step"):
-            row["role_label"] = display["role"]
-            if row["ref"] and actor in names:
-                coding[actor] = display["role"]
-        else:
-            row["role_label"] = names.get(actor,display["role"])
-    for event in task["events"]:
-        key = (event["agent"].casefold(),event["ref"])
-        if key in coding and event["role"].endswith("开发"):
-            event["role"] = coding[key]
+
+    for row in sessions():
+        key = actor(row)
+        recorded = labels.get(key, set())
+        label = role_label(row["role"])
+        if label == "开发":
+            step = row.get("step")
+            known = recorded & developers
+            if not step and len(known) == 1:
+                label = next(iter(known))
+            else:
+                label = names.developer((key[0], step or key[1] or row["id"]))
+            if legacy and step and row["ref"] and len(known) == 1:
+                coding.setdefault(key, set()).add(label)
+        elif label == planner:
+            label = planning.get((key, True)) or planning.get((key, False), label)
+        elif label == "协作" and len(recorded) == 1:
+            label = next(iter(recorded))
+        row["role_label"] = label
+    if coding:
+        for event in task["events"]:
+            matches = coding.get(actor(event))
+            if matches and len(matches) == 1 and event["role"] in developers:
+                event["role"] = next(iter(matches))
     return result
 
 

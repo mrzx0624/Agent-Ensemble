@@ -73,8 +73,8 @@ class ServiceTest(unittest.TestCase):
     def test_access(self):
         page = self.request("/", Authorization="").read()
         self.assertIn(b"Agent Ensemble", page)
-        for name in "云舟 知微 行简 修远 明澈 持衡 闻溪 观澜 景初 望舒 系统".split():
-            self.assertEqual(page.count(f'id="mark-{name}"'.encode()), 1)
+        symbols = (self.entry.parents[1] / "万籁有声.html").read_bytes().split(b"<!-- role-marks -->")[1]
+        self.assertEqual(page.count(symbols), 1)
         self.assertNotIn(self.token.encode(), page)
         self.request("/api/state", status=401, Authorization="")
         for name in ("archive", "benchmark"):

@@ -37,23 +37,28 @@ mkdir -p "$resources/Codex/$plugin/assets"
 )
 cp LICENSE "$resources/"
 cp 万籁有声.svg "$resources/Brand.svg"
-# Share the console's role symbols. Use the glyphs alone so the app can tint them in dark mode.
+# Keep the glyph, background and ink together. The first developer is the example on the home screen.
 python3 -B - "$resources" <<'PY'
 from pathlib import Path
 from xml.etree import ElementTree as ET
-import re, sys
+import plistlib, sys
+
 page = Path("万籁有声.html").read_text(encoding="utf-8")
-for name in ("云舟", "知微", "行简", "观澜", "明澈"):
-    match = re.search(fr'<symbol id="mark-{name}" (.*?)</symbol>', page, re.S)
-    if not match:
-        sys.exit(f"缺少角色图标 {name}")
-    icon = ET.fromstring('<svg width="36" height="36" ' + match[1] + '</svg>')
-    icon.set("xmlns", "http://www.w3.org/2000/svg")
-    for background in icon.findall("rect"):
-        icon.remove(background)
-    for shape in icon.findall(".//g[@stroke]/*[@fill]"):
-        shape.set("fill", "none")
-    ET.ElementTree(icon).write(Path(sys.argv[1]) / f"{name}.svg", encoding="utf-8")
+sprite = ET.fromstring(page.split("<!-- role-marks -->")[1])
+ET.register_namespace("", "http://www.w3.org/2000/svg")
+marks = {}
+for symbol in sprite.findall(".//{*}symbol"):
+    duty = symbol.attrib["data-roles"].split()[0]
+    if duty not in ("统筹", "分析", "开发", "测试", "评审") or duty in marks:
+        continue
+    name = symbol.attrib["id"].removeprefix("mark-")
+    ink = next(item.attrib["stroke"] for item in symbol.iter() if "stroke" in item.attrib)
+    icon = ET.Element(sprite.tag, width="144", height="144", viewBox=symbol.attrib["viewBox"])
+    icon.extend(symbol)
+    marks[duty] = dict(name=name, ink=int(ink[1:], 16), image=ET.tostring(icon, encoding="utf-8"))
+if len(marks) != 5:
+    sys.exit("缺少启动页角色图标")
+(Path(sys.argv[1]) / "Roles.plist").write_bytes(plistlib.dumps(marks, fmt=plistlib.FMT_BINARY))
 PY
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

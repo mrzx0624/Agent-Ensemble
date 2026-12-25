@@ -289,23 +289,20 @@ struct ProjectHome: View {
                 let tint = dark ? voice.nightColor : voice.color
                 let textOffset: CGFloat = voice.y > 0 ? 37 : -37
                 ZStack {
-                    Text(highlighted ? voice.label : voice.duty)
+                    Text(voice.label)
                         .font(.system(size: max(11, 12.5 * scale), weight: .medium))
-                        .foregroundColor(highlighted ? violet : .primary.opacity(0.70))
+                        .foregroundColor(highlighted ? tint : .primary.opacity(0.78))
                         .fixedSize().offset(y: textOffset * scale)
                         .accessibilityHidden(true)
                     (voice.image.map(Image.init(nsImage:)) ?? Image(systemName: "person"))
-                        .renderingMode(dark ? .template : .original)
+                        .renderingMode(.original)
                         .resizable().interpolation(.high)
-                        .frame(width: 36 * scale, height: 36 * scale)
-                        .foregroundColor(tint)
-                        .padding(3.5 * scale)
-                        .background(Circle().fill(voice.color.opacity(highlighted ? 0.17 : 0.05)))
-                        .background(Circle().fill(dark ? Color(red: 0.16, green: 0.15, blue: 0.235) : .white)
-                            .shadow(color: violet.opacity(0.14), radius: 7, y: 3))
-                        .overlay(Circle().strokeBorder(voice.color.opacity(highlighted ? 0.8 : 0.23)))
+                        .frame(width: 40 * scale, height: 40 * scale)
+                        .shadow(color: voice.color.opacity(highlighted ? 0.26 : 0.12), radius: 6, y: 3)
+                        .overlay(RoundedRectangle(cornerRadius: 12 * scale)
+                            .strokeBorder(tint.opacity(highlighted ? 0.75 : 0.14)))
                         .scaleEffect(highlighted && !reduceMotion ? 1.08 : 1)
-                        .contentShape(Circle())
+                        .contentShape(Rectangle())
                         .onHover { inside in
                             if inside { focus = voice.name }
                             else if focus == voice.name { focus = nil }
@@ -348,18 +345,32 @@ private struct Voice {
     let x, y: CGFloat
     let image: NSImage?
     let traces: [Path]
-    var label: String { "\(name) · \(duty)" }
+    var label: String { name == duty ? duty : "\(name) · \(duty)" }
     static let extent: CGFloat = 217
 
-    init(_ name: String, _ duty: String, _ color: Color, _ x: CGFloat, _ y: CGFloat,
+    private struct Mark: Decodable {
+        let name: String
+        let ink: Int
+        let image: Data
+    }
+    private static let marks: [String: Mark] = {
+        guard let url = Bundle.main.url(forResource: "Roles", withExtension: "plist"),
+              let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? PropertyListDecoder().decode([String: Mark].self, from: data)) ?? [:]
+    }()
+
+    init(_ duty: String, _ x: CGFloat, _ y: CGFloat,
          amplitude: CGFloat, period: CGFloat, phase: CGFloat) {
-        self.name = name
+        let mark = Self.marks[duty]
+        name = mark?.name ?? duty
         self.duty = duty
-        self.color = color
+        image = mark.flatMap { NSImage(data: $0.image) }
+        let ink = mark?.ink ?? 0x5d5089
+        color = Color(.sRGB, red: Double(ink >> 16) / 255, green: Double((ink >> 8) & 255) / 255,
+                      blue: Double(ink & 255) / 255)
         nightColor = Color(nsColor: NSColor(color).blended(withFraction: 0.42, of: .white) ?? .white)
         self.x = x
         self.y = y
-        image = Bundle.main.url(forResource: name, withExtension: "svg").flatMap { NSImage(contentsOf: $0) }
         traces = (-1...1).map { step in
             var trace = Path()
             let echo = CGFloat(step) * 0.72
@@ -374,11 +385,11 @@ private struct Voice {
     }
 
     static let all = [
-        Voice("云舟", "统筹", Color(red: 0.48, green: 0.38, blue: 0.81), 0, -128, amplitude: 64, period: 31, phase: 0),
-        Voice("知微", "分析", Color(red: 0.28, green: 0.53, blue: 0.84), -116, -54, amplitude: 48, period: 33, phase: 1.9),
-        Voice("行简", "开发", Color(red: 0.67, green: 0.43, blue: 0.83), -78, 101, amplitude: 60, period: 35, phase: -1.2),
-        Voice("观澜", "测试", Color(red: 0.22, green: 0.65, blue: 0.73), 78, 101, amplitude: 48, period: 37, phase: 0.95),
-        Voice("明澈", "评审", Color(red: 0.30, green: 0.67, blue: 0.54), 116, -54, amplitude: 35, period: 39, phase: -2.2)
+        Voice("统筹", 0, -128, amplitude: 64, period: 31, phase: 0),
+        Voice("分析", -116, -54, amplitude: 48, period: 33, phase: 1.9),
+        Voice("开发", -78, 101, amplitude: 60, period: 35, phase: -1.2),
+        Voice("测试", 78, 101, amplitude: 48, period: 37, phase: 0.95),
+        Voice("评审", 116, -54, amplitude: 35, period: 39, phase: -2.2)
     ]
 }
 

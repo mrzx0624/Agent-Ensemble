@@ -14,6 +14,7 @@ const send={};
 const form = {elements, querySelector:selector=>selector==='[type=submit]'?send:{focus:noop}};
 const nodes = new Map();
 function node(id){
+  if(id.startsWith('mark-'))return nodes.get(id)||null;
   if(!nodes.has(id))nodes.set(id,{value:'',showModal:noop,setAttribute:noop,querySelectorAll:()=>[],classList:{toggle:noop,remove:noop},
     querySelector:()=>form,insertAdjacentHTML(where,str){this.innerHTML+=str}});
   return nodes.get(id);
@@ -28,10 +29,25 @@ const context = vm.createContext({
 });
 const run=script=>vm.runInContext(script,context,{timeout:2000});
 const rehearsal=fs.readFileSync(path.join(__dirname,'../万籁有声.html'),'utf8');
+for(const [,id,roles] of rehearsal.matchAll(/<symbol id="(mark-[^"]+)"[^>]* data-roles="([^"]+)"/g))
+  nodes.set(id,{dataset:{roles}});
 const routes=rehearsal.split('// automatic-routing')[1];
 const source=['topology.js','console.js'].map(file=>fs.readFileSync(path.join(__dirname,file),'utf8')).join('\n');
 assert.doesNotMatch(rehearsal+source,/name="level"|levelPicker|默认协作方式/);
 run(source.replace('// automatic-routing',routes));
+const offline=run(`(()=>{
+  ${rehearsal.slice(rehearsal.indexOf('const members='),rehearsal.indexOf('const graphName='))}
+  return {cast:cast.map(i=>[badgeName(i),roleIcon(i)]),roleIdentity};
+})()`);
+for(const [label,svg] of offline.cast){
+  const [name,role]=label.split(' · ');
+  assert.ok(svg.includes('href="#mark-'+name+'"'));
+  assert.equal(node('mark-'+name).dataset.roles.split(' ')[0],role);
+}
+assert.match(offline.roleIdentity('开发者 B'),/#mark-修远.*修远 · 开发/);
+assert.match(offline.roleIdentity('时雨'),/#mark-时雨.*时雨 · 开发/);
+assert.match(offline.roleIdentity('观澜 · 互测'),/#mark-观澜.*观澜 · 互测/);
+assert.doesNotMatch(offline.roleIdentity('临时 · 开发'),/#mark-/);
 const syncState=run('sync');
 const request=run('api');
 const authStatus=(login=true,key=true)=>({login,key,selected:login?'login':key?'key':null,message:'当前未登录，请重新检测。'});
@@ -304,12 +320,12 @@ assert.match(node('modal').innerHTML,/12 条/);
 run(`modal.open=true;traceId=7;traceTab='evidence';
      current.events.push({...current.events[0],seq:2,role:"合川 · 集成",action:"note",note:"集成用例通过"});fillTrace(current)`);
 assert.match(node('traceBody').innerHTML,/集成用例通过/);
-run(`current.state='active';current.team=[{step:1,module:'ui<script>',role:'开发',agent:'codex'}];
-     current.events[1].team=[{step:2,module:'服务端',role:'分析',agent:'<agent>'}];
+run(`current.state='active';current.team=[{step:1,module:'ui<script>',role:'开发',role_label:'行简 · 开发',agent:'codex'}];
+     current.events[1].team=[{step:2,module:'服务端',role:'分析',role_label:'知微 · 分析',agent:'<agent>'}];
      current.events.push({...current.events[0],seq:3,role:'观澜 · 互测',action:'note',review_detail:'互测记录<proof>'});
      draw(current);fillTrace(current)`);
-assert.match(node('content').innerHTML,/当前分工[\s\S]*ui&lt;script&gt;[\s\S]*开发 · codex/);
-assert.match(node('content').innerHTML,/当时分工[\s\S]*服务端[\s\S]*分析 · &lt;agent&gt;/);
+assert.match(node('content').innerHTML,/当前分工.*ui&lt;script&gt;.*#mark-行简.*行简 · 开发 · codex/s);
+assert.match(node('content').innerHTML,/当时分工.*服务端.*#mark-知微.*知微 · 分析 · &lt;agent&gt;/s);
 assert.doesNotMatch(node('content').innerHTML,/<script>|<agent>|<proof>/);
 assert.match(node('traceBody').innerHTML,/互测记录&lt;proof&gt;/);
 assert.doesNotMatch(node('content').innerHTML,/class="inference"|用量未知/);
@@ -1180,20 +1196,34 @@ const roleTest=run(`(()=>{
   const sameName=roleGroups(separate,roleProfiles({},separate)).size;
   const reassigned=[{...dev,module:'前端'},{...dev,module:'后端',id:'z'}];
   const byModule=roleGroups(reassigned,roleProfiles({},reassigned)).size;
+  const pair=[reassigned[0],{...dev,id:'r',step:2,module:'前端',role_label:'修远 · 开发'}];
+  const task={id:42,conversations:pair},people=roleProfiles(task);
+  const views=[organizationChart(task),roleTopology(task,'x'),roleButtons(task,roleGroups(pair,people),pair[0],people),
+    pair.map(c=>chatHeading(c,people.get(c.id).name,false,people.get(c.id))).join('')];
   const branch=[...chats,{...dev,prior:['a'],step:3}];
   const unmerged=organizationMembers(branch,roleProfiles({},branch));
   const old=roleButtons({conversations:chats},roleGroups(chats,profiles),chats[1],profiles);
   const unsafe=organizationChart({conversations:[{...dev,module:'<b>password=hidden'}]});
-  return {cases,visual,sameName,byModule,mixed:read('前端与后端'),old,unsafe,unmerged:unmerged.length,original:chats[3].prior.join(),
+  return {cases,views,visual,sameName,byModule,mixed:read('前端与后端'),old,unsafe,unmerged:unmerged.length,original:chats[3].prior.join(),
     history:read(undefined,['前端','前端']),conflict:read(undefined,['前端','数据库']),direct:read('后端',['前端'])};
 })()`);
-assert.equal(roleTest.cases.map(c=>c.name).join('/'),'行简 · 前端/行简 · 后端/行简 · 数据/行简 · 性能/行简 · 开发/行简 · 开发/行简 · 开发');
-assert.equal(roleTest.cases.slice(0,4).map(c=>c.mark).join('/'),'ui/server/data/speed');
+assert.ok(roleTest.cases.every(c=>c.name==='行简 · 开发'));
+for(const view of roleTest.views){
+  for(const name of ['行简','修远']){
+    assert.equal(view.split('href="#mark-'+name+'"').length,2);
+    assert.ok(view.includes(name+' · 开发'));
+  }
+  assert.match(view,/前端/);
+}
+assert.match(run("roleIcon('怀瑾 · 开发')"),/href="#mark-怀瑾"/);
+assert.match(run("roleIcon('客座 · 评审')"),/fallback.*客/);
+assert.doesNotMatch(run("roleIcon('<img> · 开发')"),/<img>|href=/);
+assert.equal(roleTest.cases[0].summary,'前端 · 修复日志重复');
 assert.equal(roleTest.cases[4].summary,'修复日志重复');
 assert.equal(roleTest.cases[6].summary,'日志推送');
-assert.equal(roleTest.history.name,'行简 · 前端');
-assert.equal(roleTest.conflict.name,'行简 · 开发');
-assert.equal(roleTest.direct.name,'行简 · 后端');
+assert.equal(roleTest.history.field,'前端');
+assert.equal(roleTest.conflict.field,'');
+assert.equal(roleTest.direct.field,'后端');
 assert.equal(roleTest.sameName,2);
 assert.equal(roleTest.byModule,2);
 assert.equal(roleTest.mixed.name,'行简 · 开发');
@@ -1443,7 +1473,7 @@ async function conversationsAndControl(){
   assert.doesNotMatch(panel.innerHTML,/在 Codex 回看|codex:\/\//);
   assert.match(panel.innerHTML,/回看对话/);
   await click('readChat',{id:'one'});
-  assert.match(modal.innerHTML,/预测一下明天的天气.*知微.*说明&lt;unsafe&gt;/s);
+  assert.match(modal.innerHTML,/预测一下明天的天气.*#mark-知微.*知微 · 分析.*说明&lt;unsafe&gt;/s);
   assert.doesNotMatch(modal.innerHTML,/codex:|private-analysis|<unsafe>/);
   assert.equal(requests.length,0);
   modal.close();
@@ -1454,14 +1484,14 @@ async function conversationsAndControl(){
   assert.match(panel.innerHTML,/查找对话/);
   await click('chatIndex');
   const search=node('chatQuery'),found=node('chatMatches'),older=node('earlierChats');
-  assert.match(found.innerHTML,/知微/);
+  assert.match(found.innerHTML,/#mark-知微.*知微 · 分析/s);
   assert.equal(older.hidden,false);
   search.value='更早的结果';search.oninput();
   assert.doesNotMatch(found.innerHTML,/知微/);
   await Promise.all([older.onclick(),older.onclick()]);
   assert.deepEqual(pages,['tasks/41/conversations/one']);
   assert.equal(older.hidden,true);
-  assert.match(found.innerHTML,/明澈.*更早的结果.*&lt;old&gt;/s);
+  assert.match(found.innerHTML,/#mark-明澈.*明澈 · 评审.*更早的结果.*&lt;old&gt;/s);
   assert.doesNotMatch(found.innerHTML,/私有内容|<old>|<unsafe>/);
   const previous=task.conversations;
   search.value='最新结果';search.oninput();

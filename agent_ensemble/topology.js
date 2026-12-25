@@ -116,10 +116,10 @@ function organizationLayout(chats){
 
 // 专业名称只取自本次分工。姓名、客户端和步骤仍用于识别角色，不按图标或专业合并会话。
 const developmentFields=[
-  ['前端','ui',/^(?:前端|界面|页面|front[ -]?end\b|ui\b)/i],
-  ['后端','server',/^(?:后端|服务端|back[ -]?end\b|server\b)/i],
-  ['数据','data',/^(?:数据(?:库|层|存储|$)|存储层|database\b|storage\b)/i],
-  ['性能','speed',/^(?:性能|performance\b)/i]
+  ['前端',/^(?:前端|界面|页面|front[ -]?end\b|ui\b)/i],
+  ['后端',/^(?:后端|服务端|back[ -]?end\b|server\b)/i],
+  ['数据',/^(?:数据(?:库|层|存储|$)|存储层|database\b|storage\b)/i],
+  ['性能',/^(?:性能|performance\b)/i]
 ];
 const responsibilities={__proto__:null,规划:'拆解目标与依赖',架构:'设计模块与接口',验收设计:'制定验收用例',分析:'核实需求与依据',
   开发:'实现与自测',协商:'核对上游约定',互测:'交叉验证各模块',评审:'独立复核交付结果',集成:'验证合并结果'};
@@ -138,19 +138,19 @@ function roleProfiles(task,chats=task.conversations||[]){
   }
   return new Map(chats.map(c=>{
     const label=c.role_label||task.events?.find(e=>c.ref&&e.ref===c.ref&&e.agent?.toLowerCase()===c.agent)?.role||c.role||'会话';
-    const base=label==='开发'&&c.step?'开发 · 步骤 '+c.step:label;
+    const name=label==='开发'&&c.step?'开发 · 步骤 '+c.step:label;
     const raw=c.module??modules.get(key(c));
     const module=typeof raw==='string'&&!/^(目标|步骤\s*\d+)$/.test(raw.trim())?maskChat(raw.trim()):'';
     // 跨多个专业的分工保留完整模块名，避免把「前端与后端」只标作前端。
     const parts=module.split(/\s*(?:[、，,/+&和与及]| and )\s*/i);
-    const fields=c.role==='开发'?developmentFields.filter(([,,pattern])=>parts.some(part=>pattern.test(part))):[];
-    const field=fields.length===1&&fields[0][2].test(module)?fields[0]:null;
-    const name=field?base.replace(/ · 开发$/,' · '+field[0]):base;
+    const fields=c.role==='开发'?developmentFields.filter(([,pattern])=>parts.some(part=>pattern.test(part))):[];
+    const field=fields.length===1&&fields[0][1].test(module)?fields[0][0]:'';
     const goal=c.goal&&c.goal!==task.title&&!task.prompt?.startsWith(c.goal.replace(/…（已截断）$/,''))?
       maskChat(c.goal).split('\n')[0].slice(0,80):'';
-    const summary=(field&&goal)||(module!==field?.[0]&&module)||goal||responsibilities[c.role]||chatAgent(c);
-    const group=JSON.stringify([base,c.agent,c.step||0,module]);
-    return [c.id,{name,base,group,module,summary,mark:field?.[1]}];
+    const summary=field&&module===field&&goal?(goal.startsWith(module)?goal:module+' · '+goal):
+      module||goal||responsibilities[c.role]||chatAgent(c);
+    const group=JSON.stringify([name,c.agent,c.step||0,module]);
+    return [c.id,{name,group,module,field,summary}];
   }));
 }
 
@@ -181,13 +181,12 @@ function topologyLabels(task,profiles,edges,chats=task.conversations){
   const labels=new Map(),stopped=new Set(chats.filter(wasRedirected).map(c=>c.id));
   for(const c of chats){
     const profile=profiles.get(c.id);
-    const {name,base,summary}=profile;
+    const {name,summary}=profile;
     const redo=c.redo||c.prior?.some(id=>stopped.has(id));
-    const step=(redo?'重做':'')+stepLabel(c,base);
+    const step=(redo?'重做':'')+stepLabel(c,name);
     const detail=[step,summary].filter(Boolean).join(' · ');
     const {tone,label}=chatState(c,needsAnswer(task,c));
-    const module=profile.module!==summary&&!name.endsWith(' · '+profile.module)?profile.module:'';
-    const title=[name,name!==base?'开发':'',module,detail,label].filter(Boolean).join('，');
+    const title=[name,detail,label].filter(Boolean).join('，');
     labels.set(c.id,{...profile,detail,step,title,tone,label,redirected:wasRedirected(c)});
   }
   for(const {from,to} of edges){
@@ -205,9 +204,9 @@ function organizationChart(task,profiles=roleProfiles(task),chats=task.conversat
   const labels=topologyLabels(task,profiles,edges,chats);
   const wires=paths.map((d,i)=>`<path data-from="${esc(edges[i].from)}" data-to="${esc(edges[i].to)}" d="${d}"/>`).join('');
   function node(c){
-    const {name,mark,tone,label,step,summary,title}=labels.get(c.id);
+    const {name,tone,label,step,summary,title}=labels.get(c.id);
     return `<button type="button" class="orgNode" data-do="selectChat" data-id="${esc(c.id)}" data-task-id="${esc(task.id)}" aria-label="${esc(title)}" title="${esc(title)}" style="--x:${points.get(c.id).x*100/width}%">
-      ${roleIcon(name,mark)}<strong class="clip">${esc(name)}</strong>
+      ${roleIcon(name)}<strong class="clip">${esc(name)}</strong>
       <small class="state ${tone}"><i class="dot"></i>${esc(label)}</small>
       <small class="orgDetail">${step?`<span class="orgStep">${esc(step)}</span>`:''}<span class="clip">${esc(summary||'')}</span></small>
     </button>`;
@@ -251,7 +250,7 @@ function roleTopology(task,selectedId,profiles=roleProfiles(task)){
   function node(c){
     const {name,detail,title:label,tone,label:status}=labels.get(c.id);
     return `<button type="button" class="topoNode" data-do="selectChat" data-id="${esc(c.id)}" aria-pressed="${c.id===selectedId}" data-task-id="${esc(task.id)}" aria-label="${esc(label)}" title="${esc(label)}">
-      <span class="topoText"><strong class="clip">${esc(name)}</strong><small class="state ${tone}">${esc(status)}</small>
+      ${roleIcon(name)}<span class="topoText"><strong class="clip">${esc(name)}</strong><small class="state ${tone}">${esc(status)}</small>
       <small class="clip">${esc(detail)}</small></span></button>`;
   }
   return `${focused?'<small>仅显示所选会话的直接交接</small>':''}<div class="roleTopology" role="group" aria-label="会话承接关系">

@@ -178,26 +178,70 @@ _CODING = ("行简", "修远", "景初", "望舒", "怀瑾", "思齐", "清和",
            "言蹊", "见山", "时雨", "允中")
 
 
-def display_events(task, start=0, count=None):
-    """同一任务内的开发会话按首次出现排序，翻页时仍使用同一个名字。"""
-    coding = {}
+def role_label(role):
+    role = _ROLES.get(role, role)
+    name = _NAMES.get(role)
+    return f"{name} · {role}" if name else role
+
+
+DEVELOPMENT_LABELS = tuple(f"{name} · 开发" for name in _CODING)
+
+
+class RoleNames:
+    """只在读取本任务时分配署名。分工按首次登记排序，人工会话仍按首次出现排序。"""
+    def __init__(self):
+        self.team = {}
+        self.coding = {}
+
+    def developer(self, key):
+        # 步骤号为整数，和人工会话的字符串 ID 分开，避免把同名 ID 当成一次重做。
+        index = self.coding.setdefault(key, len(self.coding))
+        return DEVELOPMENT_LABELS[index] if index < len(DEVELOPMENT_LABELS) else "开发"
+
+    def member(self, item):
+        agent, step = item.get("agent"), item.get("step")
+        role = _ROLES.get(item.get("role"), item.get("role") or "")
+        if not (agent and type(step) is int and step > 0 and role):
+            return role_label(role)
+        key = agent.casefold(), step
+        if (key, role) not in self.team:
+            self.team[key, role] = self.developer(key) if role == "开发" else role_label(role)
+        return self.team[key, role]
+
+    def register(self, event):
+        for item in event.get("team") or ():
+            self.member(item)
+
+
+def display_events(task, start=0, count=None, *, names=None):
+    """回放翻页之前的分工，避免并行结果按完成顺序重新署名。"""
+    names = names or RoleNames()
+    bindings = {}
     previous = {}
     for i, e in enumerate(task["events"]):
         if count is not None and i >= start + count:
             break
+        names.register(e)
         role = _ROLES.get(e["role"], e["role"])
         actor = (e["agent"].casefold(), e["ref"].casefold())
         if role == "协作":
             role = previous.get(actor, role)
         previous[actor] = role
-        name = _NAMES.get(role)
         if role in ("分析", "开发") and actor[0] == "local" and re.fullmatch(r"run-[a-f0-9]{16}", actor[1]):
-            role, name = "调度", "系统"
+            label = role_label("调度")
         elif role == "开发":
-            index = coding.setdefault(actor, len(coding))
-            name = _CODING[index] if index < len(_CODING) else None
+            # 仅执行器登记的实际贡献且有对应分工时绑定步骤，普通备注不能靠正文改名。
+            if e.get("contributor"):
+                step = re.match(r"步骤 ([1-9][0-9]{0,8}) (?:受阻 )?· ", e.get("note", ""))
+                if step:
+                    key = actor[0], int(step[1])
+                    if (key, role) in names.team:
+                        bindings[actor] = key
+            label = names.developer(bindings.get(actor, actor))
+        else:
+            label = role_label(role)
         if i >= start:
-            yield dict(e, role=f"{name} · {role}" if name else role)
+            yield dict(e, role=label)
 
 
 def string(n, desc=""):

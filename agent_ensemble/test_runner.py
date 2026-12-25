@@ -242,10 +242,15 @@ class RunTest(unittest.TestCase):
         task = _snapshot(self.board, 1)
         coders = [c for c in task["conversations"] if c["role"] == "开发"]
         self.assertEqual(len(coders), 3)
-        self.assertEqual(len({c["role_label"] for c in coders if c["step"] == 1}), 1)
-        self.assertEqual(len({c["role_label"] for c in coders}), 2)
+        # 步骤 2 先完成。交接、翻页和导出须沿用启动分工，重做步骤 1 不换人。
+        planned = {1: "行简 · 开发", 2: "修远 · 开发"}
+        team = {m["step"]: m["role_label"] for e in task["events"] for m in e.get("team", []) if m["role"] == "开发"}
+        self.assertEqual(team, planned)
+        exported = self.board.export(1)
+        page = self.board.invoke("agent_ensemble_list", dict(id=1, after=3))["events"]
         for c in coders:
-            for e in task["events"]:
+            self.assertEqual(c["role_label"], planned[c["step"]])
+            for e in task["events"] + exported + page:
                 if e["ref"] == c["ref"]:
                     self.assertEqual(e["role"], c["role_label"])
 

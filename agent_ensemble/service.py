@@ -21,7 +21,7 @@ import codex_auth
 import conversations
 from stdio_mcp import control_path, project_dir
 import forecast
-from workflow import (TOOL_PREFIX, display_events, execution_goal, infer_route, intent_text, prompt_plan, prompt_risk,
+from workflow import (TOOL_PREFIX, RoleNames, display_events, execution_goal, infer_route, intent_text, prompt_plan, prompt_risk,
                       read, require, run_status, summary, validate, visible_tasks)
 from progress import task_db, PROMPT_VERIFY, resume_info
 from projects import root_key
@@ -187,24 +187,11 @@ def _resume_feedback(task, project, key):
 
 def _list_roles(task):
     """列表只用分工和交接，不为每个任务加载会话正文。"""
-    # 一步返工可生成多个会话。用分工顺序和步骤号署名，与会话页相同。
-    team = {}
-    for event in task["events"]:
-        for item in event.get("team") or ():
-            if not (item.get("agent") and item.get("step") and item.get("role")):
-                continue
-            key = item["agent"].casefold(), item["step"], item["role"]
-            team.setdefault(key, dict(agent=item["agent"], ref="step-"+str(item["step"]), role=item["role"]))
-    assigned = {key: row["role"] for key, row in zip(team, display_events(dict(events=team.values())))}
-    roles = dict.fromkeys(assigned.values())
-    for last in display_events(task):
-        if last.get("contributor") and last["role"].endswith("开发"):
-            step = re.match(r"步骤 ([0-9]{1,9}) ", last["note"])
-            if step:
-                key = last["agent"].casefold(), int(step[1]), "开发"
-                last["role"] = assigned.get(key, last["role"])
+    names = RoleNames()
+    roles = {}
+    for last in display_events(task, names=names):
         roles[last["role"]] = None
-    return last, list(roles)
+    return last, list(dict.fromkeys(names.team.values()) | roles)
 
 
 def _snapshot(board, task_id=None, *, before=None):
@@ -220,15 +207,21 @@ def _snapshot(board, task_id=None, *, before=None):
         db.execute("BEGIN")
         if task_id is not None:
             t = read(db, task_id)
+            names = RoleNames()
+            events = list(display_events(t, names=names))
             if before is not None:
-                page = dict(id=task_id,events=list(display_events(t)))
-                chats = conversations.history(db,page,before=before)
+                page = dict(id=task_id,events=events)
+                chats = conversations.history(db,page,before=before,names=names)
                 return dict(id=task_id,conversations=chats,hasEarlier=page["hasEarlier"])
-            task = dict(summary(t, db, detail=True), **run_status(t), check=t["check"], lead=t["lead"], events=list(display_events(t)),
+            task = dict(summary(t, db, detail=True), **run_status(t), check=t["check"], lead=t["lead"], events=events,
                         upstream=t["upstream"], children=dict(db.execute("SELECT id,state FROM tasks WHERE parent=?", (task_id,))))
             if task.get("control") != "terminated":
                 task.update(resume_info(db,t,include_source=True))
-            task["conversations"] = conversations.history(db, task)
+            # 当前、历史分工和会话沿用同一署名。保留原始 role 供模块匹配。
+            for snapshot in (task, *events):
+                for member in snapshot.get("team") or ():
+                    member["role_label"] = names.member(member)
+            task["conversations"] = conversations.history(db, task, names=names)
             return task
         result = []
         for (data,) in visible_tasks(db, newest=True):

@@ -145,6 +145,20 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.step("finish", "lead"), "done")
         self.assertEqual([e["parent"] for e in self.board.export(1)], [0, 1, 1, 3, 4])
 
+    def test_role_marks_cover_every_signature(self):
+        from xml.etree import ElementTree as ET
+        from workflow import _CODING, _NAMES
+
+        html = (Path(__file__).resolve().parents[1] / "万籁有声.html").read_text(encoding="utf-8")
+        marks = ET.fromstring(html.split("<!-- role-marks -->")[1]).findall(".//{*}symbol")
+        names = [mark.attrib["id"].removeprefix("mark-") for mark in marks]
+        self.assertCountEqual(names, set(_NAMES.values()) | set(_CODING))
+        labels = [(name, role) for name, mark in zip(names, marks)
+                  for role in mark.attrib["data-roles"].split()]
+        self.assertCountEqual(labels, [(name, role) for role, name in _NAMES.items()] +
+                              [(name, "开发") for name in _CODING])
+        self.assertEqual([name for name, role in labels if role == "开发"], list(_CODING))
+
     def test_automatic_routing_without_any_agent_or_level(self):
         create = next(t for t in TOOLS if t["name"].endswith("_create"))
         self.assertNotIn("level",create["inputSchema"]["properties"])
@@ -542,6 +556,27 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(page["events"], events[3:])
         self.assertEqual([e["role"] for e in self.board.export(1)], [e["role"] for e in events])
         self.assertEqual(self.board.path.read_bytes(), before)
+
+    def test_planned_development_requires_a_matched_contribution(self):
+        from service import _list_roles
+        team = [dict(agent="codex", role="开发", step=n) for n in (2, 1)]
+        events = [dict(agent="Local", ref="run", role="调度", team=team)]
+        for ref, role, note, contributor in [
+                ("first", "开发者", "步骤 1 受阻 · 重试", True),
+                ("retry", "开发", "步骤 1 · 完成", True),
+                ("retry", "协作者", "交接", False),
+                ("step-1", "开发", "步骤 1 · 人工留言", False),
+                ("other", "插件开发", "步骤 1 · 人工留言", True),
+                ("second", "开发", "步骤 2 · 完成", True)]:
+            events.append(dict(agent="Codex", ref=ref, role=role, note=note, contributor=contributor))
+        task = dict(events=events)
+        expected = ["系统 · 调度", "修远 · 开发", "修远 · 开发", "修远 · 开发",
+                    "景初 · 开发", "插件开发", "行简 · 开发"]
+        self.assertEqual([e["role"] for e in display_events(task)], expected)
+        self.assertEqual([e["role"] for e in display_events(task, 2, 3)], expected[2:5])
+        last, roles = _list_roles(task)
+        self.assertEqual(last["role"], expected[-1])
+        self.assertEqual(set(roles), set(expected))
 
     def test_multiple_sources(self):
         self.create()

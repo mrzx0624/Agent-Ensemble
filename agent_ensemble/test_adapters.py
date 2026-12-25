@@ -289,6 +289,57 @@ print('{"type":"turn.completed","usage":{"input_tokens":2,"output_tokens":3}}')
 
 
 class LiveConversationTest(unittest.TestCase):
+    def test_team_order_survives_reversed_starts_and_custom_handoffs(self):
+        from workflow import display_events
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE role_sessions(task INTEGER,id TEXT,data TEXT,pid INTEGER,PRIMARY KEY(task,id))")
+        # 第二步先启动，先交付。同一会话后来的自定义留言不能改变原分工。
+        rows = [("second", "开发", 2), ("first", "开发", 1), ("retry", "开发者", 1),
+                ("plan", "规划", None), ("check", "评审", None), ("custom", "小满 · 开发", None),
+                ("single", "规划", None), ("marked", "规划", None)]
+        for ref, role, step in rows:
+            item = dict(id=ref, ref=ref, agent="codex", role=role, step=step, status="completed", events=[])
+            db.execute("INSERT INTO role_sessions VALUES(?,?,?,?)", (1, ref, json.dumps(item), os.getpid()))
+        team = [dict(step=n, role="开发", agent="codex") for n in (1,2)]
+        events = [dict(agent="Local",ref="run",role="调度",team=team)]
+        for ref, role, n in rows[:3]:
+            events.append(dict(agent="Codex",ref=ref,role=role,contributor=True,note=f"步骤 {n} · 完成"))
+        for ref, role in [("second", "插件开发"), ("first", "小满 · 开发"), ("PLAN", "架构"),
+                          ("plan", "旁听"), ("plan", "规划"), ("check", "评审人"), ("check", "旁听"),
+                          ("custom", "旁听"), ("single", "规划"), ("single", "架构"), ("marked", "规划")]:
+            events.append(dict(agent="Codex",ref=ref,role=role))
+        events.append(dict(agent="Codex",ref="marked",role="架构",inference={"tokens":100}))
+        task = dict(id=1, events=list(display_events(dict(events=events))))
+        result = conversations.history(db, task)
+        labels = ["修远 · 开发", "行简 · 开发", "行简 · 开发"]
+        self.assertEqual([c["role_label"] for c in result],
+                         labels + ["经纬 · 架构", "明澈 · 评审", "小满 · 开发", "云舟 · 规划", "经纬 · 架构"])
+        self.assertEqual([e["role"] for e in task["events"][1:6]], labels + ["插件开发", "小满 · 开发"])
+
+    def test_assigned_conversation_does_not_relabel_manual_notes_or_decode_old_pages(self):
+        from workflow import RoleNames, display_events
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE role_sessions(task INTEGER,id TEXT,data TEXT,pid INTEGER,PRIMARY KEY(task,id))")
+        for n in range(35):
+            item = dict(id=str(n), ref=str(n), agent="codex", role="开发", step=1, status="completed", events=[])
+            db.execute("INSERT INTO role_sessions VALUES(?,?,?,?)", (1, str(n), json.dumps(item), os.getpid()))
+        team = [dict(step=n, role="开发", agent="codex") for n in (1, 2)]
+        # 步骤 1 还未交付。普通备注即使与已登记的开发同名，也不属于该步骤。
+        for role, expected in [("修远 · 开发", "修远 · 开发"), ("开发", "景初 · 开发")]:
+            with self.subTest(role=role):
+                events = [dict(agent="Local", ref="run", role="调度", team=team),
+                          dict(agent="Codex", ref="34", role=role, note="步骤 1 · 留言")]
+                names = RoleNames()
+                task = dict(id=1, events=list(display_events(dict(events=events), names=names)))
+                self.assertEqual(task["events"][-1]["role"], expected)
+                with patch.object(conversations.json, "loads", wraps=json.loads) as decode:
+                    page = conversations.history(db, task, names=names)
+                self.assertEqual(page[-1]["role_label"], "行简 · 开发")
+                self.assertEqual(task["events"][-1]["role"], expected)
+                self.assertEqual(decode.call_count, 32)
+
     def test_earlier_developer_labels_match_timeline_through_review(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
