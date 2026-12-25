@@ -326,14 +326,10 @@ struct ProjectHome: View {
                     .frame(width: 2 * CGFloat(radius) * scale, height: 2 * CGFloat(radius) * scale)
                     .scaleEffect(active == nil || reduceMotion ? 1 : 1.12)
             }
-            Image(nsImage: icon).renderingMode(dark ? .template : .original)
+            Image(nsImage: icon).renderingMode(.original)
                 .resizable().interpolation(.high).scaledToFit()
-                .frame(width: 58 * scale, height: 58 * scale)
-                .foregroundStyle(LinearGradient(colors: [violet, .white, violet], startPoint: .leading, endPoint: .trailing))
-                .frame(width: 108 * scale, height: 108 * scale)
-                .background(Circle().fill(dark ? Color(red: 0.219, green: 0.193, blue: 0.337) : .white)
-                    .shadow(color: echo.opacity(0.20), radius: 15, y: 5))
-                .overlay(Circle().strokeBorder(violet.opacity(0.15)))
+                .frame(width: 88 * scale, height: 88 * scale)
+                .shadow(color: echo.opacity(dark ? 0.15 : 0.25), radius: 14 * scale, y: 5 * scale)
                 .accessibilityHidden(true)
             ForEach(Voice.all, id: \.name) { voice in
                 let highlighted = focus == voice.name
@@ -362,11 +358,11 @@ struct ProjectHome: View {
                 }
                 .offset(x: voice.x * scale, y: voice.y * scale)
             }
-            VStack(spacing: 6 * scale) {
-                Text("万籁有声").font(.custom("Songti SC", size: 39 * scale)).fontWeight(.semibold)
-                    .tracking(6 * scale).padding(.leading, 6 * scale)
-                Text("Agent Ensemble").font(.system(size: 14 * scale, weight: .medium))
-                    .tracking(1.75 * scale).opacity(0.72)
+            VStack(spacing: 7 * scale) {
+                Text("万籁有声").font(.system(size: 35 * scale, weight: .semibold))
+                    .tracking(2.5 * scale).padding(.leading, 2.5 * scale)
+                Text("Agent Ensemble").font(.system(size: 14 * scale, weight: .medium, design: .rounded))
+                    .tracking(0.85 * scale).opacity(0.72)
             }
             .foregroundColor(dark ? .white : Color(red: 0.22, green: 0.17, blue: 0.34))
             .offset(y: 205 * scale)

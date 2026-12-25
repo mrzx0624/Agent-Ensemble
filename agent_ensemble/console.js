@@ -218,8 +218,9 @@ function index(detail=current){
   list.innerHTML=shown.slice(0,limit).map(t=>{
     const {label,title}=roles(t);
     return `<button class="task ${t.id===selected?'active':''} ${t.parent?'child':''}" data-task="${t.id}" aria-current="${t.id===selected}">
-    <span class="between"><span class="row small">#${t.id} · ${levelBadge(t.level)} ${t.high?'<span class="blocked">高影响</span>':''}</span>${time(t.updated,true)}</span>
-    <strong>${esc(t.title)}</strong><span class="between">${badge(t)}<small class="clip" data-task-role="${t.id}" title="${esc(title)}">${esc(label)}</small></span>
+    <span class="between"><strong title="${esc([levelBadge(t.level),t.title].filter(Boolean).join(' · '))}">${esc(t.title)}</strong>${time(t.updated,true)}</span>
+    <span class="between taskMeta"><span class="row small">#${t.id} ${badge(t)}${t.high?'<span class="blocked">高影响</span>':''}</span>
+      <small class="clip" data-task-role="${t.id}" title="${esc(title)}">${esc(label)}</small></span>
   </button>`}).join('')||`<div class="none"><p>没有符合条件的任务</p>${button('clear','查看全部','link')}</div>`;
   if(shown.length>limit)list.insertAdjacentHTML('beforeend','<div class="more">'+button('moreTasks','显示更多 · 还有 '+(shown.length-limit)+' 项','link','','data-limit="'+limit+'"')+'</div>');
   $('resultCount').textContent='符合条件的任务共 '+shown.length+' 项';
@@ -479,15 +480,15 @@ function chatHeading(c,name,asking=false,profile){
   const agent=chatAgent(c),{tone,label}=chatState(c,asking);
   const model=(name,level)=>[name,level&&'推理 '+(effortNames[level]||level)].filter(Boolean).join(' · ');
   const request=model(c.model,c.effort),actual=model(c.actual_model,c.actual_effort);
-  const info=[profile?.field,agent,stepLabel(c,name)];
-  return `${roleIcon(name)}<span class="grow"><strong>${esc(name)}</strong> <small>${esc(info.filter(Boolean).join(' · '))}</small>
-    <small class="chatModel">${actual?'回报 '+esc(actual):request?'请求 '+esc(request):'由客户端选模'}</small></span>
+  const info=[agent,profile?.field,stepLabel(c,name)];
+  return `${roleIcon(name)}<span class="grow"><strong>${esc(name)}</strong>
+    <small class="chatModel">${esc(info.filter(Boolean).join(' · '))}　${actual?'实际 '+esc(actual):request?'请求 '+esc(request):'由客户端选模'}</small></span>
     <span class="chatState"><span class="state ${tone}"><i class="dot"></i>${label}</span>${chatTime(c.updated||c.started)}</span>`;
 }
 function chatLinks(c){
   const ref=c.ref?iconBtn('copySession','复制会话 ID','copy',`data-id="${esc(c.id)}"`):'';
   const open=!inProgress(c)?button('readChat','回看对话','link','',`data-id="${esc(c.id)}"`):
-    c.agent==='codex'?'隔离会话 · 仅在万籁有声查看':'';
+    c.agent==='codex'?'<span class="sessionHint" title="只在万籁有声中查看这次对话">隔离会话</span>':'';
   return `${open}${ref}`;
 }
 function readChat(t,id,back){
@@ -495,7 +496,7 @@ function readChat(t,id,back){
   if(!c||inProgress(c))return;
   const profile=roleProfiles(t,[c]).get(id);
   const title=[profile.name,profile.field,stepLabel(c,profile.name)].filter(Boolean).join(' · ');
-  const events=c.events.map(e=>chatEvent(e,c)).join('');
+  const events=chatRows(c).map(e=>chatEvent(e,c)).join('');
   popup('回看对话',`<div class="between group">${back?button('backToChats','返回列表','link','back','id="backToChats"'):''}
     <small>本机记录 · 只读${c.truncated?' · 仅保留部分内容':''}</small>
     ${button('copyChat','复制对话','link','copy')}</div>
@@ -632,6 +633,19 @@ function maskChat(text){
   const secret=/sk-[\w-]{8,}|(?:bearer\s+|\b[\w-]*(?:api[ _-]?key|token|password|secret)\s*["']?\s*[:=：]\s*)(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|“[^”]*”?|‘[^’]*’?|\S+)/;
   return text.replace(new RegExp('('+usage.source+')|'+secret.source,'gi'),(_,count)=>count||'[已遮盖]');
 }
+// 只合并相邻的重连进度。恢复、其他错误和最终失败各自保留，复制仍使用原始记录。
+function chatRows(c){
+  if(c.agent!=='codex')return c.events;
+  const rows=[];
+  let retrying=false;
+  for(const e of c.events){
+    const retry=e.kind==='error'&&/^连接中断，Codex 正在重连(?:（\d{1,3}\/\d{1,3}）)?$/.test(e.text);
+    if(retry&&retrying)rows.pop();
+    rows.push(retry?{...e,kind:'status'}:e);
+    retrying=retry;
+  }
+  return rows;
+}
 function chatLine(e,c,question){
   if(!chatKinds[e.kind]||!e.text)return '';
   const followup=e.kind==='handoff'&&/^(?:用户补充|接续用户方向) · /.test(e.text);
@@ -669,12 +683,12 @@ function steeringBox(t,c,name){
   const v=directions.get(c.id)||a,models=Object.keys(a.models);
   const options=models.map(m=>`<option value="${esc(m)}"${v.model===m?' selected':''}>${esc(m)}</option>`).join('');
   return `<form class="steerBox" data-call="${esc(c.id)}">
-    <textarea name="message" aria-label="调整${esc(name)}的方向" rows="1" maxlength="600" placeholder="对${esc(name.split(' · ')[0])}说，接下来重点看什么？">${esc(v.message)}</textarea>
+    <textarea name="message" aria-label="调整${esc(name)}的方向" rows="1" maxlength="600" placeholder="给${esc(name.split(' · ')[0])}补充方向…">${esc(v.message)}</textarea>
     <div class="between"><div class="group">${options?`<select name="model" aria-label="推理模型">${options}</select>
       <select name="effort" aria-label="推理强度">${effortChoices(a.models[v.model]||[],v.effort)}</select>`:
       '<small>未读取到模型列表，沿用客户端设置</small>'}</div>
       <button class="primary" type="submit">应用调整</button></div>
-    <small role="status">仅重做当前角色的这一步，额外调用一次模型。${c.role==='开发'?'本步临时修改将丢弃。':''}</small></form>`;
+    <small role="status">调整后重做本步，额外调用一次模型。${c.role==='开发'?'本步临时修改将丢弃。':''}</small></form>`;
 }
 function submitOnEnter(input,send){
   input.onkeydown=e=>{
@@ -771,7 +785,7 @@ function roleButtons(t,groups,chosen,profiles){
 function showRoleShelf(t,groups,html){
   const list=$('roleList'),count=groups.size;
   $('roleShelf').hidden=false;
-  $('roleCount').textContent=(t.hasEarlier?'最近 ':'')+count+' 项分工 · 任务 #'+t.id;
+  $('roleCount').textContent=(t.hasEarlier?'最近 ':'')+count+' 项分工';
   if(list.renderedRoles===html)return;
   const focus=list.contains?.(document.activeElement)?document.activeElement.dataset.id:null;
   const scroll=list.scrollTop;
@@ -922,26 +936,28 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
   const profile=profiles.get(c.id),name=profile.name;
   const asking=needsAnswer(t,c);
   const renderEvent=e=>chatEvent(e,c,asking?t.question:'');
-  const body=()=>userRequest(t)+c.events.map(renderEvent).join('');
+  const rows=chatRows(c);
+  const body=()=>userRequest(t)+rows.map(renderEvent).join('');
   const old=previous.find(x=>x.id===c.id),saved=positions.get(c.id);
   const card=panel.querySelectorAll('details.conversation')[0];
   const stable=old&&card?.dataset.call===c.id&&old.role_label===c.role_label&&old.goal===c.goal&&old.module===c.module&&old.truncated===c.truncated&&
     JSON.stringify(old.adjust)===JSON.stringify(c.adjust)&&JSON.stringify(old.prior)===JSON.stringify(c.prior);
   function overview(){
+    const showGraph=chats.length>1;
     const follow=pinned&&chats.length>1&&(active.length||pinned!==chats.at(-1))?
       button('followChat',active.length?'跟随进度':'查看最新回复','link'):'';
     return `<div class="chatToolbar">
         ${button('showOverview','返回架构','link','back','title="双击角色或按 Esc 返回组织架构"')}
         ${roundMenu(t,groups.get(profile.group),c)}
         <div class="group small">${follow}
-          ${chats.length>1?button('chatIndex','查找对话','link','search'):''}
-          ${button('toggleGraph','切换角色','link graphToggle','branch','aria-controls="roleGraph" aria-expanded="false"')}</div>
+          ${chats.length>1||t.hasEarlier?button('chatIndex','查找对话','link','search'):''}
+          ${showGraph?button('toggleGraph','切换角色','link graphToggle','branch','aria-controls="roleGraph" aria-expanded="false"'):''}</div>
       </div>
-      <section id="roleGraph" aria-label="分工架构">
+      ${showGraph?`<section id="roleGraph" aria-label="分工架构">
         <div class="between"><h2>分工架构</h2><small>共 ${t.conversationCount||chats.length} 个会话</small></div>
         ${roleTopology(t,c.id,profiles)}
         ${t.hasEarlier?`<small>已显示最近 ${chats.length} 个会话，可在「查找对话」中加载更早记录。</small>`:''}
-      </section>`;
+      </section>`:''}`;
   }
   if(stable){
     if(graphKey(previous)!==graphKey(chats)){
@@ -955,9 +971,10 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
     card.querySelector('summary').innerHTML=chatHeading(c,name,asking,profile);
     if(c.ref!==old.ref||inProgress(c)!==inProgress(old))card.querySelector('.chatLinks').innerHTML=chatLinks(c);
     const log=card.querySelector('.chatLog');
-    if(old.events.every((e,j)=>e.at===c.events[j]?.at&&e.kind===c.events[j]?.kind&&e.text===c.events[j]?.text&&
-       e.partial===c.events[j]?.partial&&e.commentary===c.events[j]?.commentary&&e.interrupted===c.events[j]?.interrupted))
-      log.insertAdjacentHTML('beforeend',c.events.slice(old.events.length).map(renderEvent).join(''));
+    const priorRows=chatRows(old);
+    if(priorRows.every((e,j)=>e.at===rows[j]?.at&&e.kind===rows[j]?.kind&&e.text===rows[j]?.text&&
+       e.partial===rows[j]?.partial&&e.commentary===rows[j]?.commentary&&e.interrupted===rows[j]?.interrupted))
+      log.insertAdjacentHTML('beforeend',rows.slice(priorRows.length).map(renderEvent).join(''));
     else log.innerHTML=body();
   }else{
     const earlier=(c.prior||[]).filter(id=>profiles.has(id)).map(id=>{
@@ -1434,14 +1451,14 @@ function draw(t){
   if(showResult&&t.question)for(const saved of positions.values())saved.open=true;
   detail.innerHTML=`<div class="details">
    ${button('back','任务列表','link','back','id="mobileBack"')}
-   <div class="between">
+   <div class="taskHeading">
+    <h1 class="title">${esc(t.title)}</h1>
     <div class="overline">${parent?button('parent','父任务 #'+parent.id,'link','branch'):''}#${t.id}
     <span class="tag" title="${esc(t.route_reason||levelHints[t.level])}">${levelBadge(t.level)}</span>${badge(t)}
     ${t.running?esc(authReceipt(t)):''}
     ${t.high?'<span class="tag blocked">高影响</span>':''}${t.returns?'<span class="tag warning">退回 '+t.returns+' 次</span>':''}</div>
     ${deletable(t)?iconBtn('delete','删除任务','trash'):''}
    </div>
-   <h1 class="title">${esc(t.title)}</h1>
    ${issue&&!oldLoginIssue?`<p class="warning body" role="status">${esc(issue)}</p>`:''}
    ${interrupted(t)}
    ${deliveryPreview(t)}

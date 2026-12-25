@@ -211,7 +211,7 @@ function organizationChart(task,profiles=roleProfiles(task),chats=task.conversat
       <small class="orgDetail">${step?`<span class="orgStep">${esc(step)}</span>`:''}<span class="clip">${esc(summary||'')}</span></small>
     </button>`;
   }
-  return `<div class="orgChart" role="group" aria-label="角色分工与交接">
+  return `<div class="orgChart${chats.length===1?' single':''}" role="group" aria-label="角色分工与交接">
     <div class="orgCanvas${edges.length?'':' independent'}" style="--across:${width/200};--node:${h}px;--gap:${gap}px">
       ${paths.length?`<svg aria-hidden="true" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">${wires}</svg>`:''}
       ${columns.map(level=>`<div class="orgLevel">${level.map(node).join('')}</div>`).join('')}

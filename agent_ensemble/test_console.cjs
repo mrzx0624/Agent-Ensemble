@@ -29,6 +29,11 @@ const context = vm.createContext({
 });
 const run=script=>vm.runInContext(script,context,{timeout:2000});
 const rehearsal=fs.readFileSync(path.join(__dirname,'../万籁有声.html'),'utf8');
+// 离线页的内嵌图标、标签页图标与客户端共用同一份图形。
+const brandIcon=fs.readFileSync(path.join(__dirname,'../万籁有声.svg'),'utf8').trim();
+const favicon=rehearsal.match(/<link rel="icon"[^>]*;base64,([^"]+)"/)[1];
+assert.equal(Buffer.from(favicon,'base64').toString().trim(),brandIcon);
+assert.ok(rehearsal.includes(brandIcon.slice(brandIcon.indexOf('<defs>'),brandIcon.indexOf('</svg>'))));
 // 启动时就要设置配色。切换外观只改根节点，不重新加载控制台或任务。
 function appearancePage(saved,systemDark,native=false){
   const dataset={},meta={content:'#fafafc'},sent=[];
@@ -1280,7 +1285,8 @@ assert.doesNotMatch(roleTest.visual,/data-id="a"|因调整停止/);
 assert.match(roleTest.old,/data-id="a" aria-pressed="true".*因调整停止/s);
 assert.doesNotMatch(roleTest.unsafe,/<b>|hidden["< ]*，|password=hidden/);
 assert.match(roleTest.unsafe,/&lt;b&gt;\[已遮盖\]/);
-assert.match(run("organizationChart({id:41,conversations:[{id:'a',role:'分析'}]})"),/orgCanvas independent/);
+assert.match(run("organizationChart({id:41,conversations:[{id:'a',role:'分析'}]})"),/orgChart single.*orgCanvas independent/s);
+assert.doesNotMatch(org,/orgChart single/);
 assert.match(run("publicReply(JSON.stringify({steps:[{module:'视图',goal:'复现',after:[]}]}),'规划')"),/1. 视图 · 复现/);
 assert.equal(run("publicReply('{invalid','规划')"),'{invalid');
 assert.match(run("chatEvent({kind:'user',text:'改为<点击>'})"),/你.*改为&lt;点击&gt;/);
@@ -1424,7 +1430,8 @@ async function conversationsAndControl(){
   assert.strictEqual(run('current'),reading);
   assert.equal(node('roleShelf').hidden,false);
   assert.match(node('roleList').innerHTML,/roleChoice.*data-id="one" aria-pressed="true".*知微 · 分析/s);
-  assert.match(panel.innerHTML,/分工架构.*topoNode.*data-id="one" aria-pressed="true"/s);
+  assert.doesNotMatch(panel.innerHTML,/id="roleGraph"|切换角色|topoNode/);
+  assert.match(panel.innerHTML,/返回架构/);
   assert.doesNotMatch(node('roleList').innerHTML,/<unsafe>|private-analysis/);
   assert.doesNotMatch(panel.innerHTML,/codex:\/\/|<unsafe>/);
   let copied;
@@ -1479,9 +1486,25 @@ async function conversationsAndControl(){
   assert.match(log.innerHTML,/未完成.*正在重连（2\/5）/s);
   assert.match(run('activity(current)'),/正在重连/);
   assert.doesNotMatch(run('chatLinks(current.conversations[0])'),/codex:\/\/|在 Codex/);
+  // 增量到达的重连进度覆盖上一条，阅读位置与原始错误记录保持不变。
+  const retryEvents=[...task.conversations[0].events,{at,kind:'error',text:'连接中断，Codex 正在重连（3/5）'}];
+  log.scrollTop=25;log.onscroll();
+  task.conversations=[{...chat,native:true,reconnecting:true,events:retryEvents}];
+  await syncState();
+  assert.equal(log.scrollTop,25);
+  assert.match(latest.textContent,/有新消息/);
+  assert.doesNotMatch(log.innerHTML,/重连（2\/5）|chatEvent error/);
+  assert.match(log.innerHTML,/未完成.*chatEvent status.*正在重连（3\/5）/s);
+  assert.equal(retryEvents[2].kind,'error');
+  const recovered=[...retryEvents,{at,kind:'status',text:'连接已恢复'}];
+  task.conversations=[{...chat,native:true,events:[...recovered,retryEvents[1],{at,kind:'error',text:'连接中断，重连未完成'}]}];
+  await syncState();
+  assert.match(log.innerHTML,/重连（3\/5）.*连接已恢复.*重连（2\/5）.*chatEvent error.*重连未完成/s);
+  assert.equal((log.innerHTML.match(/正在重连/g)||[]).length,2);
+  latest.onclick();
   panel.querySelectorAll=()=>[];
   const finished={...chat,status:'completed',native:true,actual_model:'main',
-    events:[{at,kind:'tool',text:'运行测试'},{at,kind:'message',text:'说明<unsafe>'}]};
+    events:[...recovered,{at,kind:'tool',text:'运行测试'},{at,kind:'message',text:'说明<unsafe>'}]};
   await click('showOverview');
   task.conversations=[finished,{...chat,id:'two',prior:['one'],native:true,ref:ref+'?q=<unsafe>'}];
   await syncState();
@@ -1490,6 +1513,7 @@ async function conversationsAndControl(){
   assert.match(panel.innerHTML,/svg.*path.*承接 知微/s);
   await click('selectChat',{id:'two',taskId:'41'});
   assert.match(panel.innerHTML,/aria-label="会话承接关系"/);
+  assert.match(panel.innerHTML,/分工架构.*topoNode.*data-do="selectChat"/s);
   assert.match(panel.innerHTML,/data-id="two" aria-pressed="true"/);
   assert.match(panel.innerHTML,/承接/);
   assert.doesNotMatch(panel.innerHTML,/codex:\/\/|<unsafe>/);
@@ -1519,6 +1543,9 @@ async function conversationsAndControl(){
   assert.match(panel.innerHTML,/回看对话/);
   await click('readChat',{id:'one'});
   assert.match(modal.innerHTML,/预测一下明天的天气.*#mark-知微.*知微 · 分析.*说明&lt;unsafe&gt;/s);
+  assert.doesNotMatch(modal.innerHTML,/重连（2\/5）/);
+  assert.match(modal.innerHTML,/重连（3\/5）.*连接已恢复/s);
+  assert.match(node('chatTranscript').copyText(),/重连（2\/5）.*重连（3\/5）.*连接已恢复/s);
   assert.doesNotMatch(modal.innerHTML,/codex:|private-analysis|<unsafe>/);
   assert.equal(requests.length,0);
   modal.close();

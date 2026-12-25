@@ -838,14 +838,14 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         window.setFrameAutosaveName("AgentEnsembleMain")
         window.toolbarStyle = .unifiedCompact
         window.titleVisibility = .hidden
-        configure(folder, "选择项目", "folder", #selector(selectProject))
+        configure(folder, "", "folder", #selector(selectProject), "打开项目")
         configure(createButton, "", "folder.badge.plus", #selector(newProject), "新建项目")
         configure(agentProjects, "打开 Agent 项目", "list.bullet.rectangle", #selector(chooseAgentProject))
         configure(recent, "", "clock.arrow.circlepath", #selector(showRecent), "最近项目")
-        configure(setup, "设置", "slider.horizontal.3", #selector(wizard), "选择要接入的 Agent")
+        configure(setup, "设置", "slider.horizontal.3", #selector(wizard), "设置外观与 Agent 接入")
         configure(refresh, "", "arrow.clockwise", #selector(reload), "刷新控制台")
         configure(browser, "", "safari", #selector(openBrowser), "在默认浏览器中打开")
-        configure(power, "启动服务", "play.circle", #selector(toggleService))
+        configure(power, "", "play.circle", #selector(toggleService), "启动服务")
         state.font = .systemFont(ofSize: 12, weight: .medium)
         let toolbar = NSToolbar(identifier: "AgentEnsemble")
         toolbar.displayMode = .iconOnly
@@ -948,11 +948,13 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         button.title = title
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: hint ?? title)
         button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
-        button.bezelStyle = .rounded
+        button.isBordered = false
         button.target = self
         button.action = action
         button.toolTip = hint ?? title
+        button.setAccessibilityLabel(title.isEmpty ? hint : title)
         button.sizeToFit()
+        button.setFrameSize(NSSize(width: max(28, button.frame.width), height: max(24, button.frame.height)))
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1150,7 +1152,6 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
             configure(remove, "", "xmark", #selector(removeRecent(_:)), "仅移除这条记录，保留文件和任务")
             remove.identifier = open.identifier
             remove.setAccessibilityLabel("从最近项目移除 \(name)")
-            remove.isBordered = false
             remove.contentTintColor = .secondaryLabelColor
             remove.frame = NSRect(x: 298, y: y+6, width: 30, height: 30)
             list.addSubview(remove)
@@ -1405,8 +1406,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
             controls(warning, color: .systemOrange)
             return
         }
-        controls(selectedAgent?.rawValue ?? "未选择 Agent",
-                 color: selectedAgent == nil ? .secondaryLabelColor : .systemGreen)
+        controls(selectedAgent?.rawValue ?? "未选择 Agent")
     }
 
     private func controls(_ text: String, color: NSColor = .secondaryLabelColor) {
@@ -1421,9 +1421,14 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         browser.isEnabled = !busy && console != nil && health.canOpenBrowser
         refresh.isEnabled = !busy && console != nil
         refresh.toolTip = health.projectUnavailable ? "重新检查项目目录" : (needsReconnect ? "重新连接当前项目" : "刷新控制台")
+        refresh.setAccessibilityLabel(refresh.toolTip)
         power.isEnabled = !busy && project != nil
-        configure(power, console == nil ? "启动服务" : "停止服务",
-                  console == nil ? "play.circle" : "stop.circle", #selector(toggleService))
+        configure(power, "", console == nil ? "play.circle" : "stop.circle", #selector(toggleService),
+                  console == nil ? "启动服务" : "停止服务")
+        // Keep the overflow menu in sync with the actions in a narrow window.
+        for item in window.toolbar?.items ?? [] where item.view === refresh || item.view === power {
+            if let hint = item.view?.toolTip { item.label = hint }
+        }
         refreshHome()
     }
 
@@ -1517,10 +1522,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         project = path
         projectKey = key
         projectAgent = agent
-        let name = path.lastPathComponent
-        folder.title = name.count > 26 ? String(name.prefix(14)) + "…" + String(name.suffix(10)) : name
-        folder.toolTip = path.path
-        folder.sizeToFit()
+        folder.toolTip = "打开项目\n当前目录　\(path.path)"
     }
 
     private enum OpenReason { case selected, recent, created, retry }
