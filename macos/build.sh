@@ -36,6 +36,7 @@ mkdir -p "$resources/Codex/$plugin/assets"
   cp "$plugin/assets/icon.svg" "$resources/Codex/$plugin/assets/"
 )
 cp LICENSE "$resources/"
+cp 万籁有声.svg "$resources/Brand.svg"
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -798,7 +798,10 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private let state = NSTextField(labelWithString: "未连接")
     private let agentProjects = NSButton(), createButton = NSButton()
     private var home: NSHostingView<ProjectHome>?
+    private lazy var homeMark: NSImage = Bundle.main.url(forResource: "Brand", withExtension: "svg")
+        .flatMap { NSImage(contentsOf: $0) } ?? NSApp.applicationIconImage
     private var homeMessage = ""
+    private var homeRecovery: HomeRecovery?
     private let setup = NSButton(), recent = NSButton()
     private let recentPopover = NSPopover()
     private var history = UserDefaults.standard.stringArray(forKey: "recentPaths") ?? []
@@ -1162,6 +1165,10 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private func removeRecentPath(_ path: String) {
         guard !busy, history.contains(path) else { return }
         history.removeAll { $0 == path }
+        if homeRecovery?.path == path {
+            homeRecovery = nil
+            homeMessage = ""
+        }
         updateRecent()
     }
 
@@ -1186,7 +1193,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         guard !busy, history.contains(path) else { return }
         recentPopover.close()
         guard let key = historyKeys[path], !key.isEmpty else {
-            offerDirectory("旧版最近记录缺少目录身份，请重新选择。")
+            selectProject()
             return
         }
         openExisting(path, key: key)
@@ -1196,7 +1203,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         let url = URL(fileURLWithPath: path, isDirectory: true)
         let agent = source?.0 ?? AgentChoice.workspace(historyAgents[key])
         if project != url || console?.root_key != key || projectAgent != agent {
-            connect(url, key: key, agent: agent, item: source?.1)
+            connect(url, key: key, agent: agent, item: source?.1, reason: source == nil ? .recent : .selected)
         } else if needsReconnect {
             retryAction()
         } else if source != nil {
@@ -1397,8 +1404,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         state.toolTip = nil
     }
 
-    private func idle(_ info: String, _ label: String = "未连接") {
+    private func idle(_ info: String, _ label: String = "未连接", recovery: HomeRecovery? = nil) {
         detachConsole()
+        homeRecovery = recovery ?? project.map { HomeRecovery(path: $0.path, kind: .reconnect) }
         showLanding(info, label)
     }
 
@@ -1409,6 +1417,12 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
 
     private func refreshHome() {
         let showToolbar = console != nil
+        let onHome = !showToolbar
+        if window.titlebarAppearsTransparent != onHome {
+            window.titlebarAppearsTransparent = onHome
+            window.titlebarSeparatorStyle = showToolbar ? .automatic : .none
+            window.backgroundColor = showToolbar ? .windowBackgroundColor : ProjectHome.sky
+        }
         if window.toolbar?.isVisible != showToolbar { window.toolbar?.isVisible = showToolbar }
         if let web, !web.isHidden {
             home?.removeFromSuperview()
@@ -1417,10 +1431,9 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         }
         guard let content = window.contentView else { return }
         let rows = history.prefix(6).map { RecentProject(path: $0, key: historyKeys[$0], sources: historyAgents) }
-        let root = ProjectHome(icon: NSApp.applicationIconImage, projects: rows,
+        let root = ProjectHome(icon: homeMark, projects: rows,
                                message: busy ? state.stringValue : homeMessage,
-                               reconnect: projectKey == nil ? nil : project?.lastPathComponent,
-                               busy: busy) { [weak self] in self?.homeAction($0) }
+                               recovery: homeRecovery, busy: busy) { [weak self] in self?.homeAction($0) }
         if let home {
             home.rootView = root
         } else {
@@ -1441,7 +1454,17 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         case .agent(let choice): openAgentProjects(choice)
         case .recent(let path): openRecentPath(path)
         case .remove(let path): removeRecentPath(path)
-        case .retry: retryAction()
+        case .retry:
+            guard let recovery = homeRecovery else { return }
+            switch recovery.kind {
+            case .choose: selectProject()
+            case .recent: openRecentPath(recovery.path)
+            case .reconnect: retryAction()
+            }
+        case .dismiss:
+            homeRecovery = nil
+            homeMessage = ""
+            refreshHome()
         case .drop(let folder):
             guard let folder else {
                 notice("请拖入一个本机文件夹", "请使用项目所在的文件夹，或点「打开文件夹」选择目录。")
@@ -1461,7 +1484,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         folder.sizeToFit()
     }
 
-    private enum OpenReason { case selected, created, retry }
+    private enum OpenReason { case selected, recent, created, retry }
 
     // The directory exists. Keep its verified identity so a retry never repeats creation.
     private func recoverCreatedProject(_ path: URL, key: String, agent: AgentChoice?, error: Error) {
@@ -1470,7 +1493,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         guard let web else {
             setProject(path, key: key, agent: agent)
             selectedAgent = agent
-            idle("\(title)。点「重新连接」打开已有目录，无需再次创建。\n\(error.localizedDescription)", "连接失败")
+            idle("\(title)。\n\(error.localizedDescription)", "连接失败")
             return
         }
         window.makeFirstResponder(web)
@@ -1541,6 +1564,10 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                     } else if let web = self.web {
                         self.window.makeFirstResponder(web)
                         self.notice("未能打开「\(path.lastPathComponent)」，已保留当前项目", error.localizedDescription)
+                    } else if reason == .recent {
+                        let recovery = HomeRecovery.recentFailure(path.path, detail: error.localizedDescription)
+                        let detail = recovery.kind == .choose ? "请检查项目位置并重新选择文件夹。" : error.localizedDescription
+                        self.idle("未能打开「\(path.lastPathComponent)」。\(detail)", "连接失败", recovery: recovery)
                     } else if self.project != nil && !reconnecting {
                         // Keep the previous project's reconnect action attached to its own message.
                         self.notice("未能打开「\(path.lastPathComponent)」", error.localizedDescription)
@@ -1554,6 +1581,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
 
     private func display(_ session: Console, initialAgent: AgentChoice?) {
         homeMessage = ""
+        homeRecovery = nil
         console = session
         selectedAgent = initialAgent
         state.toolTip = services.owned[session.project] == session.instance
@@ -1773,6 +1801,11 @@ if CommandLine.arguments.contains("--self-test") {
         let secondRow = RecentProject(path: "/two/client", key: "b", sources: ["b": "DSH"])
         precondition(firstRow.name == secondRow.name && firstRow.parent != secondRow.parent && firstRow.id != secondRow.id)
         precondition(firstRow.source == .codex && secondRow.source == .dsh && !secondRow.needsSelection)
+        precondition(HomeRecovery.recentFailure(secondRow.id, detail: "本机服务未响应。")
+                     == HomeRecovery(path: secondRow.id, kind: .recent))
+        for detail in ["项目目录身份已变化，请刷新并重新选择", "项目目录已被替换", "[Errno 2] No such file or directory: '/one/client'"] {
+            precondition(HomeRecovery.recentFailure(firstRow.id, detail: detail).kind == .choose)
+        }
         precondition(RecentProject(path: "/old", key: "", sources: [:]).needsSelection)
         precondition(droppedFolder(FileManager.default.temporaryDirectory.resolvingSymlinksInPath()) != nil)
         precondition(droppedFolder(Bundle.main.executableURL) == nil && droppedFolder(nil) == nil)
