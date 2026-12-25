@@ -41,7 +41,11 @@ def plan(*steps, high=False):
 def review(prompt, verdict="pass"):
     artifact = re.search(r"sha256:[0-9a-f]{64}", prompt)[0]
     checks = [dict(id=1, method="独立核对 sample 文件和差异", expected="fixed", observed="fixed", passed=True)]
-    return answer(json.dumps(dict(decision=verdict, artifact=artifact, evidence="独立复验记录", checks=checks, gaps=[])))
+    data = dict(decision=verdict, artifact=artifact, evidence="独立复验记录", checks=checks, gaps=[])
+    if verdict == "pass" and "step_checks" in prompt:
+        layout = json.loads(prompt.split("\n分工：")[-1].splitlines()[0])
+        data["step_checks"] = [dict(checks[0], id=int(i), method=f"独立核对第 {i} 处的输入输出") for i in layout]
+    return answer(json.dumps(data))
 
 
 @unittest.skipUnless(os.name == "posix", "自动运行需要 POSIX")
@@ -144,6 +148,8 @@ class RunTest(unittest.TestCase):
                                 "codex", 3, False, threading.Event(), finish_ref="desk")
         self.assertEqual((out["state"],out["calls"]), ("done",3))
         self.assertEqual([c.kwargs["role"] for c in self.call.call_args_list], ["分析","评审","评审"])
+        self.assertIn("上一份复核记录未通过校验", self.call.call_args.args[2])
+        self.assertNotIn("检查通过", self.call.call_args.args[2])
         self.assertEqual(sum(e["action"] == "submit" for e in self.info()["events"]), 1)
 
     def test_live_direction_keeps_inputs_budget_and_discards_stale_answer(self):
@@ -188,6 +194,10 @@ class RunTest(unittest.TestCase):
                                    3, False, threading.Event(), steering=steering)
         self.assertEqual((result["calls"], result["unknown_calls"]), (3, 1))
         self.assertEqual(Path(result["path"]).read_text().strip(), "核对完毕")
+        self.assertEqual([c.get("tokens") for c in chats], [10, None, 10])
+        self.assertIsNone(result["tokens"])
+        self.assertIn("已知 20 tokens", self.info()["events"][-1]["note"])
+        self.assertNotIn("不能交付这个过期结论", str(chats[0]["events"]))
         self.assertEqual(steering.view(), {})
         self.assertTrue(chats[0]["redirected"])
         self.assertIn(("user", "核对来源"), [(e["kind"], e["text"]) for e in chats[0]["events"]])
@@ -444,7 +454,19 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
     def test_upstream_dedup_preserves_ids_and_distinct_tails(self):
         shared = "证据"*470
         context = runner.upstream_context({1: shared, 2: shared, 3: shared+"区别"}, [1, 2, 3])
-        self.assertEqual(json.loads(context.split("：", 1)[1]), {"1,2":shared[:900], "3":shared[:900]})
+        refs = json.loads(context.split("：", 1)[1])
+        self.assertEqual(set(refs), {"1,2", "3"})
+        self.assertTrue(refs["3"].endswith("区别"))
+        self.assertNotEqual(refs["1,2"], refs["3"])
+        for value in refs.values():
+            self.assertIn("省略", value)
+            self.assertLessEqual(len(value.encode("utf-16-le")), 1800)
+        self.assertEqual(runner.excerpt("📌"*450, 900), "📌"*450)
+        clipped = runner.excerpt("开头" + "📌"*455 + "结论", 900)
+        self.assertTrue(clipped.startswith("开头") and clipped.endswith("结论"))
+        self.assertNotIn("\ufffd", clipped)
+        self.assertLessEqual(len(clipped.encode("utf-16-le")), 1800)
+        self.assertNotIn("仅测试", runner.excerpt("记录\npassword=" + "仅测试"*130 + "\n末尾", 240))
         self.assertEqual(runner.upstream_context({}, []), "")
 
     def test_single(self):
@@ -630,6 +652,46 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
             item.update(expected=expected, observed=observed)
             with self.assertRaisesRegex(ValueError, "复核"):
                 runner.review_result(data, "v", ["重放"])
+
+    def test_multistep_review_requires_distinct_step_evidence(self):
+        first = dict(id=1, method="重放三次，核对事件列表", expected="仅有两项", observed="仅有两项", passed=True)
+        second = dict(first, id=2, method="从客户端核对列表")
+        record = dict(decision="pass", artifact="a", checks=[first], gaps=[])
+        for rows in (None, [], [first], [first, first], [first, dict(second, id=True)],
+                     [first, dict(first, id=2)], [first, dict(second, passed=False)],
+                     [first, dict(second, observed="三项")], [first, dict(second, method="未实际执行测试")]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "复核"):
+                runner.review_result(dict(record, step_checks=rows), "a", ["核对"], step_count=2)
+        record["step_checks"] = [first, second]
+        with self.assertRaisesRegex(ValueError, "产物不匹配"):
+            runner.review_result(record, "b", ["核对"], step_count=2)
+        self.assertIn("步骤 2", runner.review_result(record, "a", ["核对"], step_count=2)[1])
+        first["method"], second["method"] = "核对 a.py", "核对 apy"
+        self.assertEqual(runner.review_result(record, "a", ["核对"], step_count=2)[0], "pass")
+
+    def test_multistep_review_resumes_only_at_missing_evidence(self):
+        goal = "核对输入" + "的限制"*32 + "禁止遗漏尾部条件"
+        roles = []
+        def client(agent, path, prompt, timeout, role, **kw):
+            roles.append(role)
+            if role == "规划":
+                return plan(step(goal), step("复现输出", after=[1]))
+            if role == "评审":
+                self.assertIn("禁止遗漏尾部条件", prompt)
+                data = json.loads(review(prompt)["text"])
+                if roles.count(role) == 1:
+                    data.pop("step_checks", None)
+                return answer(json.dumps(data))
+            return done("已核对输入") if "只负责本步："+goal in prompt else answer("已复现输出")
+        self.call.side_effect = client
+        with self.assertRaisesRegex(ValueError, "复核"):
+            self.start("--level", "3", "--max-calls", "5", "--auto-finish")
+        task = self.info()
+        self.assertEqual(task["state"], "review")
+        result = self.start("1", "--resume")
+        self.assertEqual((result["state"], result["artifact"]), ("accept", task["artifact"]))
+        self.assertEqual(roles, ["规划", "分析", "分析", "评审", "评审"])
+        self.assertIn("步骤 2", self.info()["events"][-1]["note"])
 
     def test_long_review_retains_last_observation_on_same_delivery(self):
         def worker(agent, path, prompt, timeout, **kw):
@@ -1443,15 +1505,16 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertEqual(Path(result["path"]).read_text().strip(), "修订报告")
 
     def test_scoped_repair_preserves_unrelated_work(self):
-        for failure in ("verify", "review"):
+        for failure in ("verify", "review", "long"):
             log = []
             def work(agent, path, prompt, timeout, **kw):
                 if "只读规划" in prompt:
                     return plan(step("旁支", ["other"]), step("核心", ["sample"]), step("下游", after=[2]))
                 if "独立只读复核" in prompt:
-                    if failure=="review" and log.count("核心")==1:
+                    if failure!="verify" and log.count("核心")==1:
                         result = review(prompt, "reject")
-                        result["text"] = json.dumps(dict(json.loads(result["text"]), failed_steps=[2]))
+                        reason = dict(failed_steps=[2]) if failure=="review" else dict(evidence="复现输入 " + "对照"*300 + " sample 末行有误")
+                        result["text"] = json.dumps(dict(json.loads(result["text"]), **reason))
                         return result
                     self.assertEqual((path/"other").read_text(), "stable")
                     return review(prompt)
@@ -1460,6 +1523,9 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
                 if key=="旁支":
                     (path/"other").write_text("stable")
                 elif key=="核心":
+                    if failure=="long" and log.count(key)==2:
+                        self.assertIn("复现输入", prompt)
+                        self.assertIn("sample 末行有误", prompt)
                     self.assertIn('仅修改下列文件，不要提交：["sample"]', prompt)
                     bad = "wrong" if failure=="verify" else "fixed but incompatible"
                     (path/"sample").write_text(bad if log.count(key)==1 else "fixed")
@@ -1546,7 +1612,7 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         with self.assertRaisesRegex(ValueError, "前置|依赖"):
             self.start(str(ui))
         self.call.assert_not_called()
-        self.call.side_effect=[answer("接口返回字段 userId")]
+        self.call.side_effect=[answer("接口返回字段 userId\n"+"测试说明"*110+"\n禁止覆盖")]
         result = self.start(str(api))
         self.assertEqual(result["state"],"accept")
         with self.assertRaisesRegex(ValueError, "前置|依赖"):
@@ -1561,8 +1627,24 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertEqual(self.start(str(ui),"--resume")["state"],"accept")
         self.assertIn(result["artifact"], self.call.call_args.args[2])
         self.assertIn("userId", self.call.call_args.args[2])
+        self.assertIn("中间已省略", self.call.call_args.args[2])
+        self.assertIn("禁止覆盖", self.call.call_args.args[2])
         self.assertNotIn(str(self.project.parent), self.call.call_args.args[2])
         self.assertEqual(self.info(parent)["state"], "active")
+
+    def test_long_project_path_does_not_crowd_out_submission(self):
+        target = self.project.parent.joinpath(*("x"*60+str(i) for i in range(7)))
+        target.parent.mkdir(parents=True)
+        self.project.rename(target)
+        self.project = target
+        self.board = Board(runner.database_path(self.project))
+        self.call.return_value = answer("接口说明" + "📌"*120 + "保留原值")
+        result = self.start("--level", "0")
+        note = next(e["note"] for e in self.info()["events"] if e["action"] == "submit")
+        self.assertTrue(note.endswith("保留原值"))
+        self.assertLessEqual(len(note.encode("utf-16-le")), 1400)
+        self.assertIn("查看结果", note.splitlines()[1])
+        self.assertTrue(Path(result["path"]).is_file())
 
     def test_invalid_plans(self):
         for steps in [[step("a", after=[1])], [step("a", ["../x"])], [step("a", ["x"]), step("b", ["X"])]]:

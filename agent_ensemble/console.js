@@ -373,6 +373,8 @@ function interrupted(t){
 function roleIcon(role){
   return roleMark(role,'avatar')||`<span class="avatar fallback" aria-hidden="true">${esc(Array.from(role)[0])}</span>`;
 }
+const hasTokens=c=>Number.isSafeInteger(c.tokens)&&c.tokens>=0;
+const tokenLabel=c=>hasTokens(c)?count(c.tokens)+' Token':'用量未知';
 function inference(p,view='record'){
   if(!p)return '';
   const effort=s=>s==='xhigh'?'XHigh':String(s).replace(/^[a-z]/,c=>c.toUpperCase());
@@ -380,7 +382,7 @@ function inference(p,view='record'){
   const selected=p.model||p.effort;
   const request=selected?pair(p.model||'默认模型',p.effort||'默认强度'):'由客户端决定';
   if(view==='plan')return `<div class="small forecast">预估　${request}</div>`;
-  const usage=Number.isSafeInteger(p.tokens)&&p.tokens>=0?count(p.tokens)+' Token':'用量未知';
+  const usage=tokenLabel(p);
   const prior=String(p.previous||'').replace(/ · ([a-z]+)$/,(_,s)=>' · '+effort(s));
   const changed=prior?`<span class="muted">${esc(prior)} → </span>`:'';
   const differs=(p.model&&p.actual_model&&p.model!==p.actual_model)||
@@ -482,8 +484,9 @@ function chatHeading(c,name,asking=false,profile){
   const model=(name,level)=>[name,level&&'推理 '+(effortNames[level]||level)].filter(Boolean).join(' · ');
   const request=model(c.model,c.effort),actual=model(c.actual_model,c.actual_effort);
   const info=[agent,profile?.field,stepLabel(c,name)];
+  const usage=inProgress(c)&&!hasTokens(c)?'':' · '+tokenLabel(c);
   return `${roleIcon(name)}<span class="grow"><strong>${esc(name)}</strong>
-    <small class="chatModel">${esc(info.filter(Boolean).join(' · '))}　${actual?'实际 '+esc(actual):request?'请求 '+esc(request):'由客户端选模'}</small></span>
+    <small class="chatModel">${esc(info.filter(Boolean).join(' · '))}　${actual?'实际 '+esc(actual):request?'请求 '+esc(request):'由客户端选模'}${usage}</small></span>
     <span class="chatState"><span class="state ${tone}"><i class="dot"></i>${label}</span>${chatTime(c.updated||c.started)}</span>`;
 }
 function chatLinks(c){
@@ -499,7 +502,7 @@ function readChat(t,id,back){
   const title=[profile.name,profile.field,stepLabel(c,profile.name)].filter(Boolean).join(' · ');
   const events=chatRows(c).map(e=>chatEvent(e,c)).join('');
   popup('回看对话',`<div class="between group">${back?button('backToChats','返回列表','link','back','id="backToChats"'):''}
-    <small>本机记录 · 只读${c.truncated?' · 仅保留部分内容':''}</small>
+    <small>本机记录 · 只读 · ${tokenLabel(c)}${c.truncated?' · 仅保留部分内容':''}</small>
     ${button('copyChat','复制对话','link','copy')}</div>
     <div id="chatTranscript" data-task-id="${esc(t.id)}">${userRequest(t)}
     <h3 class="row">${roleIcon(profile.name)}${esc(title)}</h3>
@@ -515,17 +518,57 @@ function readChat(t,id,back){
   };
   if(back)$('backToChats').onclick=back;
 }
+function chatUsage(t,chats,more){
+  const profiles=roleProfiles(t,chats),groups=roleGroups(chats,profiles);
+  const stopped=new Map(chats.filter(wasRedirected).map(c=>[c.id,c]));
+  // 规划完成后可能改署「架构」。沿用原始分工和明确的接续关系，不按显示名猜测重做。
+  const redone=c=>!wasRedirected(c)&&Array.isArray(c.prior)&&c.prior.some(id=>{
+    const prior=stopped.get(id);
+    return prior&&prior.role===c.role&&prior.agent===c.agent&&prior.step===c.step&&prior.module===c.module;
+  });
+  function sum(rows){
+    const known=rows.filter(hasTokens),unknown=rows.length-known.length;
+    if(!known.length)return '用量未知';
+    const total=known.reduce((n,c)=>n+BigInt(c.tokens),0n).toLocaleString('zh-CN')+' Token';
+    return unknown?`已知 ${total} · ${unknown} 次未知`:total;
+  }
+  function row(label,rows,details=true){
+    const parts=details?[['因调整停止',rows.filter(wasRedirected)],['调整后重做',rows.filter(redone)]]:[];
+    return `<section><div class="between group"><strong>${esc(label)}</strong><span>${sum(rows)}</span></div>
+      ${parts.filter(([,items])=>items.length).map(([title,items])=>
+        `<small class="between group"><span>${title} ${items.length} 次</span><span>${sum(items)}</span></small>`).join('')}</section>`;
+  }
+  const total=t.conversationCount;
+  const scope=more||total>chats.length?`仅统计已加载的 ${chats.length}${total?' / '+count(total):''} 个会话`:`共 ${chats.length} 个会话`;
+  return '<small>按会话记录统计，不含建任务前的调用。</small>'+row(scope,chats,groups.size>1)+[...groups.values()].map(rounds=>{
+    const c=rounds[0],{name,module}=profiles.get(c.id);
+    return row([name,stepLabel(c,name),module,chatAgent(c),rounds.length+' 次'].filter(Boolean).join(' · '),rounds);
+  }).join('');
+}
 // 只索引已经可见的内容。关键词留在窗口内，翻页只发送当前任务和最早一条会话的编号。
-function chatIndex(t,view){
+function chatIndex(t,view={}){
   if(!t?.conversations?.length)return;
   const origin=instance,key=rootKey;
-  view??={chats:t.conversations.slice(),more:t.hasEarlier,query:'',scroll:0};
+  view={chats:t.conversations.slice(),more:t.hasEarlier,query:'',scroll:0,...view};
   popup('查找对话',`<div id="chatIndex" data-task-id="${esc(t.id)}">
-    <input id="chatQuery" type="search" aria-label="搜索已加载的会话" placeholder="搜索角色、模块、步骤或回复" autocomplete="off" autofocus>
+    <details id="chatUsage"><summary${view.usage?' autofocus':''}>各角色 Token 用量</summary>
+      <div id="usageRows" tabindex="0" role="region" aria-label="按分工统计已加载的会话"></div></details>
+    <input id="chatQuery" type="search" aria-label="搜索已加载的会话" placeholder="搜索角色、模块、步骤或回复" autocomplete="off"${view.usage?'':' autofocus'}>
     <p id="chatCount" class="small" role="status"></p><div id="chatMatches"></div>
     ${button('earlierChats','加载更早的会话','link','','id="earlierChats"')}</div>`);
   const host=$('chatIndex'),input=$('chatQuery'),list=$('chatMatches'),older=$('earlierChats');
   const valid=()=>modal.open&&modal.contains(list)&&instance===origin&&rootKey===key&&current?.id===t.id;
+  const usage=$('chatUsage'),rows=$('usageRows');
+  function refreshUsage(){
+    if(!usage.open||!valid())return;
+    const html=chatUsage(t,view.chats,view.more);
+    if(rows.renderedUsage===html)return;
+    const scroll=rows.scrollTop;
+    rows.innerHTML=rows.renderedUsage=html;
+    rows.scrollTop=scroll;
+  }
+  usage.open=!!view.usage;
+  usage.ontoggle=refreshUsage;
   const index=chats=>{
     const profiles=roleProfiles(t,chats);
     return chats.map(c=>{
@@ -571,7 +614,7 @@ function chatIndex(t,view){
     const c=current.conversations.find(x=>x.id===id)||view.chats.find(x=>x.id===id);
     if(!c)return;
     if(inProgress(c)){modal.close();selectChat(id);return}
-    view.scroll=list.scrollTop;view.query=input.value;
+    view.scroll=list.scrollTop;view.query=input.value;view.usage=usage.open;view.usageScroll=rows.scrollTop;
     readChat({...t,conversations:[c]},id,()=>chatIndex(t,view));
   };
   older.onclick=async()=>{
@@ -584,7 +627,7 @@ function chatIndex(t,view){
       view.chats.unshift(...page.conversations);
       entries.push(...index(page.conversations));
       view.more=page.hasEarlier&&page.conversations.length>0;
-      render();
+      render();refreshUsage();
     }catch(e){
       if(!valid())return;
       if(e.status===401)return locked();
@@ -601,9 +644,9 @@ function chatIndex(t,view){
     }else{
       view.chats.splice(offset,view.chats.length-offset,...t.conversations);
     }
-    entries=index(view.chats);render();
+    entries=index(view.chats);render();refreshUsage();
   };
-  host.refreshChats(current);list.scrollTop=view.scroll;
+  host.refreshChats(current);list.scrollTop=view.scroll;rows.scrollTop=view.usageScroll||0;
 }
 // 只把协作协议中的已知字段译成对话。普通回复和结构不完整的消息保持原文。
 function publicReply(text,role){
@@ -622,9 +665,12 @@ function publicReply(text,role){
       return value.cases.map(x=>`检查 ${x.id} · ${x.method}\n预期 ${x.expected}`).join('\n');
     if(['互测','评审'].includes(role)&&value.decision==='reject'&&value.evidence)
       return '建议退回 · '+value.evidence;
-    if(['互测','评审'].includes(role)&&['pass','reject'].includes(value.decision)&&Array.isArray(value.checks))
-      return [value.decision==='pass'?'建议通过':'建议退回',...value.checks.map(x=>`检查 ${x.id} · ${x.method}\n预期 ${x.expected}　实际 ${x.observed}`),
-        ...(value.gaps||[])].join('\n');
+    if(['互测','评审'].includes(role)&&['pass','reject'].includes(value.decision)&&Array.isArray(value.checks)){
+      const steps=role==='评审'&&value.decision==='pass'&&Array.isArray(value.step_checks)?value.step_checks:[];
+      const check=x=>`${x.id} · ${x.method}\n预期 ${x.expected}　实际 ${x.observed}`;
+      return [value.decision==='pass'?'建议通过':'建议退回',...value.checks.map(x=>'检查 '+check(x)),
+        ...steps.map(x=>'步骤 '+check(x)),...(value.gaps||[])].join('\n');
+    }
   }catch{}
   return text;
 }
@@ -904,6 +950,7 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
   const hint=$('activity');
   if(hint&&t.running)hint.textContent=activity(t);
   const panel=$('conversations'),chats=t.conversations||[];
+  $('showUsage').hidden=!chats.length;
   if(!chats.length){
     clearRoleShelf();
     const wait=collectingForecast(t)?'正在向 Open-Meteo 查询公开预报…':'正在等待客户端返回会话信息…';
@@ -1462,8 +1509,10 @@ function draw(t){
    </div>
    ${issue&&!oldLoginIssue?`<p class="warning body" role="status">${esc(issue)}</p>`:''}
    ${interrupted(t)}
-   ${deliveryPreview(t)}
-   <section id="conversations" data-task-id="${t.id}" aria-label="执行会话"${graphOpen?' class="showGraph"':''}></section>
+   <div class="reviewWorkspace">
+    ${deliveryPreview(t)}
+    <section id="conversations" data-task-id="${t.id}" aria-label="执行会话"${graphOpen?' class="showGraph"':''}></section>
+   </div>
    ${dependencyLinks(t)}
    <details class="originalPrompt"${!t.conversations?.length&&!t.running&&!t.deliveryResult&&!t.question?' open':''}><summary>需求与验收</summary>
    ${t.prompt?`<h3>原始需求</h3><p class="body">${esc(t.prompt)}</p>`:''}
@@ -1482,6 +1531,7 @@ function draw(t){
    <div class="between"><div class="group">
    <small>任务编号 #${t.id}</small>
    ${button('sessions','参与记录 · '+participants,'link','user')}
+   ${button('showUsage','Token 用量','link','','id="showUsage" hidden')}
    ${button('trace','追溯交接','link','branch')}
    ${t.control?'':iconBtn('handoff','复制交接','copy')}${iconBtn('export','导出会话索引','download')}</div>
    ${button('order',orderNewest?'最新在前':'最早在前','link')}</div>
@@ -1492,7 +1542,9 @@ function draw(t){
     const next=detail.querySelector('.resultPreview');
     if(next){
       next.open=priorResult.open;
-      next.querySelector('.body').scrollTop=priorResult.querySelector('.body').scrollTop;
+      const body=next.querySelector('.body'),priorBody=priorResult.querySelector('.body');
+      body.scrollTop=priorBody.scrollTop;
+      body.scrollLeft=priorBody.scrollLeft;
     }
   }
 }
@@ -1607,7 +1659,7 @@ async function sync(focus,seq,source){
     const stopped=!different&&current.running&&!t.running&&t.interruption==='interrupted'&&
       current.interruption_seq!==t.interruption_seq;
     if(different){visibleEvents=30;clearRoleShelf()}
-    const chatsChanged=different||current.conversationCount!==t.conversationCount||JSON.stringify(current.conversations)!==JSON.stringify(t.conversations);
+    const chatsChanged=different||current.conversationCount!==t.conversationCount||current.hasEarlier!==t.hasEarlier||JSON.stringify(current.conversations)!==JSON.stringify(t.conversations);
     if(different||relatedChanged||current.rev!==t.rev||!sameRun(current,t)||JSON.stringify(current.deliveryResult)!==JSON.stringify(t.deliveryResult)){
       const keep=different?[]:timelineState();
       const reading=!different&&$('content').querySelector('.originalPrompt[open]');
@@ -2737,6 +2789,7 @@ document.addEventListener('click',async e=>{
       case 'sessions':showSessions(current);break;
       case 'readChat':readChat(current,d.id);break;
       case 'chatIndex':chatIndex(current);break;
+      case 'showUsage':chatIndex(current,{usage:true});break;
       case 'copyChat':if($('chatTranscript'))await copy($('chatTranscript').copyText());break;
       case 'copySession':{
         const chat=current?.conversations?.find(c=>c.id===d.id);

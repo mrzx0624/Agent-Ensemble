@@ -62,6 +62,11 @@ header{height:64px;padding:0 clamp(18px,2vw,36px);background:var(--paper);border
 #chatTranscript{margin-top:12px;overflow-wrap:anywhere}
 #chatTranscript h3{margin:18px 0 6px}
 dialog:has(#chatTranscript,#chatIndex){width:min(640px,94vw)}
+#usageRows{max-height:30vh;overflow:auto;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#usageRows section{margin-top:7px;padding-top:7px;border-top:1px solid var(--line)}
+#usageRows .group{row-gap:2px}
+#usageRows small{margin-top:3px;padding-left:12px}
+#chatUsage[open]~#chatMatches{max-height:24vh}
 #chatQuery{margin:14px 0 6px}
 #chatCount{margin-bottom:6px}
 #chatMatches{max-height:54vh;overflow:auto;overscroll-behavior:contain}
@@ -115,7 +120,7 @@ textarea{resize:vertical;min-height:86px}
 .sideFoot button{color:var(--sub);font-size:13px}
 .sideFoot .ico{width:16px}
 #content{padding:clamp(20px,2.2vw,32px) clamp(24px,3.4vw,56px);flex:1;scroll-padding:24px}
-.details{max-width:980px;margin:auto}
+.details{max-width:980px;margin:auto;container:task / inline-size}
 .taskHeading{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
 .taskHeading .icon{margin-left:auto}
 .overline{display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:var(--sub);font-size:12px}
@@ -128,6 +133,15 @@ textarea{resize:vertical;min-height:86px}
 .resultPreview .between{margin-top:8px}
 .resultPreview .body{margin-top:8px;max-height:40vh;overflow:auto;scrollbar-width:thin}
 .resultPreview .diff{font:12px/1.7 ui-monospace,monospace;white-space:pre}
+.reviewWorkspace{display:contents}
+/* 仅在对话和已核对的交付预览同时打开时并排，切回架构时恢复全宽。 */
+@container task (min-width:880px){
+ .reviewWorkspace:has(>.resultPreview[open]):has(.conversation[open]){
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;align-items:start
+ }
+ .reviewWorkspace:has(.conversation[open])>.resultPreview[open]{grid-area:1/2;min-width:0}
+ .reviewWorkspace:has(.conversation[open])>.resultPreview[open] .body{max-height:clamp(220px,calc(100dvh - 370px),720px)}
+}
 #conversations:not(:empty){margin:16px 0 18px}
 #conversations h2{font-size:15px}
 /* 当前任务的角色独立滚动，任务选择和搜索始终保留。 */

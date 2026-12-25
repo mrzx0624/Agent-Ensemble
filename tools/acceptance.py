@@ -103,13 +103,19 @@ def verify(role, prompt):
     sums = [sum(pairs[i:i+2]) for i in range(0, len(pairs), 2)]
     results = [count, *pairs, *sums, total, total]
     report = [f"S{i}={n}" for i, n in enumerate(results, 1)]
-    check(observed == EXPECTED and re.findall(r"^S\d+=\d+$", prompt, re.M) == report, "报告不符")
+    actual_rows = re.findall(r"^S\d+=\d+$", prompt, re.M)
+    check(observed == EXPECTED and actual_rows == report, "报告不符")
     artifact = re.search(r"交付标识：(sha256:[a-f0-9]{64})", prompt)[1]
     checks = [dict(id=i, method=method, expected=e, observed=o, passed=True)
               for i, (e, o) in enumerate(zip(EXPECTED, observed), 1)]
     answer = dict(artifact=artifact, decision="pass", checks=checks, gaps=[])
     if role == "互测":
         answer["covered"] = list(range(1, len(AFTER)+1))
+    else:
+        check("step_checks" in prompt, "评审未要求逐步核验")
+        answer["step_checks"] = [
+            dict(id=i, method=f"复算步骤 {i} 并核对报告行", expected=row, observed=actual, passed=True)
+            for i, (row, actual) in enumerate(zip(report, actual_rows), 1)]
     return answer
 
 

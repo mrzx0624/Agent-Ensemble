@@ -1301,12 +1301,46 @@ assert.match(roleTest.unsafe,/&lt;b&gt;\[已遮盖\]/);
 assert.match(run("organizationChart({id:41,conversations:[{id:'a',role:'分析'}]})"),/orgChart single.*orgCanvas independent/s);
 assert.doesNotMatch(org,/orgChart single/);
 assert.match(run("publicReply(JSON.stringify({steps:[{module:'视图',goal:'复现',after:[]}]}),'规划')"),/1. 视图 · 复现/);
+const review="{decision:'pass',checks:[{id:1,method:'运行测试',expected:'通过',observed:'通过'}]}";
+const reviewText='建议通过\n检查 1 · 运行测试\n预期 通过　实际 通过';
+assert.equal(run(`publicReply(JSON.stringify(${review}),'评审')`),reviewText);
+assert.equal(run(`publicReply(JSON.stringify({...${review},step_checks:[
+  {id:2,method:'检查交付',expected:'两份',observed:'两份'}]}),'评审')`),reviewText+'\n步骤 2 · 检查交付\n预期 两份　实际 两份');
 assert.equal(run("publicReply('{invalid','规划')"),'{invalid');
 assert.match(run("chatEvent({kind:'user',text:'改为<点击>'})"),/你.*改为&lt;点击&gt;/);
 assert.match(run("chatEvent({kind:'handoff',text:'用户补充 · 杭州'})"),/class="chatEvent user".*你.*杭州/);
 assert.doesNotMatch(run("chatEvent({kind:'reasoning',text:'私有内容'})"),/私有内容/);
 assert.match(run("chatEvent({kind:'message',text:'我会核对',commentary:true},{role_label:'知微 · 分析'})"),/知微 · 进展.*我会核对/);
 assert.equal(run("publicReply(JSON.stringify({status:'needs_input',question:'哪个城市？'}),'分析')"),'哪个城市？');
+
+// 同名分工分开计量。只将有同分工调整前序的会话列为重做，连续调整也不重复计入。
+const usageReport=run(`(()=>{
+  const dev={agent:'codex',role:'开发',step:1,module:'界面<组件>',status:'completed'};
+  return chatUsage({},[
+    {...dev,id:'a',status:'cancelled',redirected:true,tokens:null},
+    {...dev,id:'b',status:'redirected',prior:['a'],tokens:12},
+    {...dev,id:'c',prior:['b'],tokens:3000},
+    {...dev,id:'d',prior:['c'],tokens:100},
+    {...dev,id:'e',step:2,prior:['b'],tokens:0},
+    {id:'f',role:'<评审>',tokens:'24'}
+  ]);
+})()`);
+assert.match(usageReport,/共 6 个会话.*已知 3,112 Token · 2 次未知/);
+assert.match(usageReport,/开发 · 步骤 1 · 界面&lt;组件&gt; · Codex · 4 次.*已知 3,112 Token · 1 次未知/);
+assert.match(usageReport,/因调整停止 2 次.*已知 12 Token · 1 次未知/);
+assert.match(usageReport,/调整后重做 1 次.*3,000 Token/);
+assert.match(usageReport,/开发 · 步骤 2 .*1 次.*>0 Token/);
+assert.match(usageReport,/&lt;评审&gt;.*用量未知/);
+assert.doesNotMatch(usageReport,/<组件>|<评审>|24 Token/);
+const plannedUsage=run(`chatUsage({},[
+  {id:'a',role:'规划',agent:'codex',role_label:'云舟 · 规划',redirected:true,tokens:7},
+  {id:'b',role:'规划',agent:'codex',role_label:'经纬 · 架构',prior:['a'],tokens:36},
+  {id:'c',role:'规划',agent:'dsh',role_label:'经纬 · 架构',prior:['a'],tokens:5}])`);
+assert.match(plannedUsage,/调整后重做 1 次.*36 Token/);
+assert.doesNotMatch(plannedUsage,/调整后重做 2 次/);
+const missingUsage=run("chatUsage({},[undefined,null,-1,NaN,1.25,true,2**53].map((tokens,id)=>({id,tokens})),true)");
+assert.match(missingUsage,/仅统计已加载的 7 个会话.*用量未知/);
+assert.doesNotMatch(missingUsage,/\d Token/);
 
 async function conversationsAndControl(){
   assert.match(run("maskChat('消耗 token: 5000，如何优化？')"),/5000/);
@@ -1325,7 +1359,7 @@ async function conversationsAndControl(){
   context.liveApi=async(name,data)=>{
     if(name.startsWith('tasks/41/conversations/')){
       pages.push(name);
-      return {id:41,hasEarlier:false,conversations:[{...chat,status:'completed',id:'early',role_label:'明澈 · 评审',
+      return {id:41,hasEarlier:false,conversations:[{...chat,status:'completed',id:'early',role_label:'明澈 · 评审',tokens:33,
         events:[{kind:'message',at,text:'更早的结果<old>'},{kind:'reasoning',at,text:'私有内容'}]}]};
     }
     if(name==='state')return {project:run('project'),instance:run('instance'),rootKey:run('rootKey'),tasks:[{...task},...otherTasks]};
@@ -1348,6 +1382,7 @@ async function conversationsAndControl(){
   run("loaded=true;api=liveApi;sync=refresh;tabAgent='codex';authChoice='auto';rootKey='e'.repeat(24);openTask()");
   await syncState();
   assert.match(actions.innerHTML,/暂停.*终止/s);
+  assert.equal(node('showUsage').hidden,true);
   assert.match(panel.innerHTML,/等待.*客户端/s);
   assert.doesNotMatch(panel.innerHTML,/预测一下明天的天气|chatLog/);
   assert.match(run(`activity({...current,events:[{agent:'Local',note:'正在查询两组公开预报 · Open-Meteo'}]})`),/两组公开预报/);
@@ -1357,6 +1392,7 @@ async function conversationsAndControl(){
   content.innerHTML='原页面';
   task.conversations=[chat];
   await syncState();
+  assert.equal(node('showUsage').hidden,false);
   assert.match(run("activity(current,Date.parse(current.conversations[0].updated)+120000)"),/Codex 执行中.*2 分钟前/);
   assert.strictEqual(run('current'),before);
   assert.equal(content.innerHTML,'原页面');
@@ -1516,7 +1552,7 @@ async function conversationsAndControl(){
   assert.equal((log.innerHTML.match(/正在重连/g)||[]).length,2);
   latest.onclick();
   panel.querySelectorAll=()=>[];
-  const finished={...chat,status:'completed',native:true,actual_model:'main',
+  const finished={...chat,status:'completed',native:true,actual_model:'main',tokens:1200,
     events:[...recovered,{at,kind:'tool',text:'运行测试'},{at,kind:'message',text:'说明<unsafe>'}]};
   await click('showOverview');
   task.conversations=[finished,{...chat,id:'two',prior:['one'],native:true,ref:ref+'?q=<unsafe>'}];
@@ -1552,9 +1588,11 @@ async function conversationsAndControl(){
   assert.match(panel.innerHTML,/跟随进度/);
   assert.match(panel.innerHTML,/data-id="one" aria-pressed="true"/);
   assert.match(panel.innerHTML,/main/);
+  assert.match(panel.innerHTML,/1,200 Token/);
   assert.doesNotMatch(panel.innerHTML,/在 Codex 回看|codex:\/\//);
   assert.match(panel.innerHTML,/回看对话/);
   await click('readChat',{id:'one'});
+  assert.match(modal.innerHTML,/只读 · 1,200 Token/);
   assert.match(modal.innerHTML,/预测一下明天的天气.*#mark-知微.*知微 · 分析.*说明&lt;unsafe&gt;/s);
   assert.doesNotMatch(modal.innerHTML,/重连（2\/5）/);
   assert.match(modal.innerHTML,/重连（3\/5）.*连接已恢复/s);
@@ -1568,6 +1606,15 @@ async function conversationsAndControl(){
   assert.match(panel.innerHTML,/共 3 个会话/);
   assert.match(panel.innerHTML,/查找对话/);
   await click('chatIndex');
+  const usage=node('chatUsage'),usageRows=node('usageRows');
+  assert.equal(usage.open,false);
+  assert.equal(usageRows.innerHTML,undefined);
+  usage.open=true;usage.ontoggle();
+  assert.match(usageRows.innerHTML,/仅统计已加载的 2 \/ 3 个会话.*已知 1,200 Token · 1 次未知/);
+  modal.close();
+  await click('showUsage');
+  assert.equal(usage.open,true);
+  assert.deepEqual(pages,[]);
   const search=node('chatQuery'),found=node('chatMatches'),older=node('earlierChats');
   assert.match(found.innerHTML,/#mark-知微.*知微 · 分析/s);
   assert.equal(older.hidden,false);
@@ -1575,6 +1622,9 @@ async function conversationsAndControl(){
   assert.doesNotMatch(found.innerHTML,/知微/);
   await Promise.all([older.onclick(),older.onclick()]);
   assert.deepEqual(pages,['tasks/41/conversations/one']);
+  assert.match(usageRows.innerHTML,/共 3 个会话.*已知 1,233 Token · 1 次未知/);
+  assert.match(usageRows.innerHTML,/明澈 · 评审.*33 Token/);
+  usageRows.scrollTop=24;
   assert.equal(older.hidden,true);
   assert.match(found.innerHTML,/#mark-明澈.*明澈 · 评审.*更早的结果.*&lt;old&gt;/s);
   assert.doesNotMatch(found.innerHTML,/私有内容|<old>|<unsafe>/);
@@ -1582,6 +1632,9 @@ async function conversationsAndControl(){
   search.value='最新结果';search.oninput();
   task.conversations=[finished,{...finished,id:'two',events:[{kind:'message',at,text:'最新结果'}]}];
   await syncState();
+  assert.match(usageRows.innerHTML,/共 3 个会话.*2,433 Token/);
+  assert.doesNotMatch(usageRows.innerHTML,/未知|重做/);
+  assert.equal(usageRows.scrollTop,24);
   assert.match(found.innerHTML,/最新结果/);
   assert.equal(run("chatSelection.get(current.id)"),'one');
   assert.doesNotMatch(found.innerHTML,/查看实时会话/);
@@ -1592,15 +1645,19 @@ async function conversationsAndControl(){
   task.conversationCount=4;
   await syncState();
   assert.match(node('chatCount').textContent,/已加载 4 \/ 4/);
+  assert.match(usageRows.innerHTML,/共 4 个会话.*3,633 Token/);
   assert.match(found.innerHTML,/明澈/);
   search.value='';search.oninput();
   assert.equal((found.innerHTML.match(/data-chat="two"/g)||[]).length,1);
   assert.match(found.innerHTML,/新开会话/);
   search.value='更早的结果';search.oninput();
   found.onclick({target:{closest:()=>({dataset:{chat:'early'}})}});
+  assert.match(modal.innerHTML,/只读 · 33 Token/);
   assert.match(modal.innerHTML,/回看对话.*更早的结果&lt;old&gt;/s);
   assert.doesNotMatch(modal.innerHTML,/私有内容/);
   node('backToChats').onclick();
+  assert.equal(usage.open,true);
+  assert.equal(usageRows.scrollTop,24);
   assert.equal(search.value,'更早的结果');
   search.value='私有内容';search.oninput();
   assert.doesNotMatch(found.innerHTML,/明澈/);
@@ -1608,12 +1665,14 @@ async function conversationsAndControl(){
   // 请求旧页时断线，重连后最新一页已不再和原先重叠。
   task.conversations=previous;
   await syncState();
-  await click('chatIndex');
+  await click('showUsage');
   const wait=older.onclick();
   run("current={...current,conversationCount:65,conversations:[{...current.conversations[1],id:'newest'}]};$('chatIndex').refreshChats(current)");
   await wait;
   assert.equal(older.hidden,false);
   assert.doesNotMatch(found.innerHTML,/更早的结果/);
+  assert.match(usageRows.innerHTML,/仅统计已加载的 1 \/ 65 个会话.*用量未知/);
+  assert.doesNotMatch(usageRows.innerHTML,/33 Token|明澈/);
   assert.match(node('chatCount').textContent,/1 \x2f 65/);
   run("current={...current,conversationCount:66,conversations:[{...current.conversations[0],id:'last'}]};$('chatIndex').refreshChats(current)");
   assert.equal((found.innerHTML.match(/查看实时会话/g)||[]).length,1);
@@ -1912,6 +1971,7 @@ async function conversationsAndControl(){
   run(`openTask({state:'done',next:[],delivery:2,artifact:'f1',deliveryResult:{kind:'report',text:'## 最终报告'},
       events:[...weather.events,{...weather.events[0],action:'finish',automatic:true,delivery:2,artifact:'f1',seq:2}]})`);
   assert.match(content.innerHTML,/resultPreview[^>]* open><summary>最终结果 · 独立复核通过.*<h4>最终报告/s);
+  assert.match(content.innerHTML,/class="reviewWorkspace">\s*<details class="resultPreview".*?<\/details>\s*<section id="conversations"[^>]*><\/section>\s*<\/div>/s);
   assert.doesNotMatch(actions.innerHTML,/完成验收|退回|补充记录/);
   run(`openTask({state:'accept',next:['finish','reject'],deliveryResult:{kind:'report',text:'结论<unsafe>',truncated:false}})`);
   assert.doesNotMatch(actions.innerHTML,/完成验收|退回|补充记录/);
@@ -1929,6 +1989,18 @@ async function conversationsAndControl(){
   content.querySelector=s=>s==='.resultPreview'?report:contentQuery(s);
   await click('viewResult');
   assert.ok(report.open&&report.visible);
+  // 同一交付刷新时保留补丁的横向阅读位置，换版不沿用。
+  const oldBody={scrollTop:64,scrollLeft:108},nextBody={scrollTop:0,scrollLeft:0};
+  const old={dataset:{taskId:'41',delivery:'2'},open:true,querySelector:()=>oldBody};
+  const next={open:false,querySelector:()=>nextBody};
+  let previewReads=0;
+  content.querySelector=s=>s==='.resultPreview'?(previewReads++?next:old):contentQuery(s);
+  run("openTask({...current,delivery:2})");
+  assert.deepEqual(nextBody,oldBody);
+  assert.equal(next.open,true);
+  previewReads=0;
+  run("openTask({...current,delivery:3})");
+  assert.equal(previewReads,1);
   content.querySelector=contentQuery;
   run(`openTask({state:'accept',next:['finish'],artifact:'sha256:'+'a'.repeat(64),delivery:2,events:[weather.events[0],
       {...weather.events[0],action:'submit',seq:2,ref:'run-1234567890abcdef',note:'提交'}]})`);

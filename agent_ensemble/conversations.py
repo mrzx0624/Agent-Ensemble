@@ -60,7 +60,22 @@ def _visible(text, limit=8192):
                 text = text.encode("utf-8","replace").decode()
         except (ValueError,RecursionError):
             text = _mask(text)
-    return text if len(text) <= limit else text[:limit]+"…（已截断）"
+    return text if limit is None or len(text) <= limit else text[:limit]+"…（已截断）"
+
+
+def excerpt(text, limit):
+    """先遮盖再节选，避免从敏感值中间切开。沿用工作流的 UTF-16 长度限制。"""
+    text = _visible(text, None)
+    raw = text.encode("utf-16-le")
+    if len(raw) <= limit*2:
+        return text
+    marker = "…（中间已省略）…"
+    available = limit - len(marker)
+    if available < 2:
+        return marker[:limit]
+    head = available * 3 // 5
+    return (raw[:head*2].decode("utf-16-le", "ignore") + marker
+            + raw[-(available-head)*2:].decode("utf-16-le", "ignore"))
 
 
 def history(db, task, *, before=None, names=None):
