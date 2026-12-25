@@ -55,6 +55,39 @@ struct HomeRecovery: Equatable {
     }
 }
 
+enum AppearanceMode: String, CaseIterable {
+    case auto, dark, light
+
+    static let key = "appearanceMode"
+    init(saved: String?) {
+        self = saved.flatMap(Self.init(rawValue:)) ?? .auto
+    }
+
+    var title: String {
+        switch self {
+        case .auto: return "自动"
+        case .dark: return "深色"
+        case .light: return "浅色"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .auto: return "circle.lefthalf.filled"
+        case .dark: return "moon"
+        case .light: return "sun.max"
+        }
+    }
+
+    var appearance: NSAppearance? {
+        switch self {
+        case .auto: return nil
+        case .dark: return NSAppearance(named: .darkAqua)
+        case .light: return NSAppearance(named: .aqua)
+        }
+    }
+}
+
 struct ProjectHome: View {
     static var hasRoleIcons: Bool { Voice.all.allSatisfy { $0.image?.isValid == true } }
 
@@ -66,6 +99,7 @@ struct ProjectHome: View {
 
     enum Action {
         case open, create, agent(AgentChoice), recent(String), remove(String), retry, dismiss, drop(URL?)
+        case appearance(AppearanceMode)
     }
 
     let icon: NSImage
@@ -73,6 +107,7 @@ struct ProjectHome: View {
     let message: String
     let recovery: HomeRecovery?
     let busy: Bool
+    var mode: AppearanceMode = .auto
     let perform: (Action) -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -120,6 +155,22 @@ struct ProjectHome: View {
             .padding(.vertical, compact ? 22 : 42)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background { Resonance(center: center, scale: scale, dark: dark, focus: focus) }
+        }
+        .overlay(alignment: .topLeading) {
+            Menu {
+                Picker("外观", selection: Binding(get: { mode }, set: { perform(.appearance($0)) })) {
+                    ForEach(AppearanceMode.allCases, id: \.self) { choice in
+                        Label(choice == .auto ? "自动（跟随系统）" : choice.title, systemImage: choice.symbol).tag(choice)
+                    }
+                }.pickerStyle(.inline).labelsHidden()
+            } label: {
+                Label(mode.title, systemImage: mode.symbol)
+                    .font(.system(size: 13, weight: .medium))
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            .accessibilityLabel("外观").accessibilityValue(mode.title)
+            .help("切换外观，自动模式跟随系统")
+            .padding(.leading, 22).padding(.top, 12)
         }
         .overlay {
             if dragging && !busy {

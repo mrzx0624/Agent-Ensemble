@@ -5,6 +5,58 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f7f7f9">
 <meta name="application-name" content="万籁有声 · Agent Ensemble">
+<!-- appearance -->
+<style>
+#appearancePicker{display:grid;place-items:center;flex:none;position:relative;margin:0;width:32px;height:32px;border-radius:8px;color:var(--sub)}
+#appearancePicker:hover,#appearancePicker:focus-within{background:var(--tint);color:var(--accent)}
+#appearancePicker:focus-within{outline:2px solid var(--accent);outline-offset:1px}
+#appearancePicker select{position:absolute;inset:0;opacity:0;margin:0;padding:0;min-height:0;width:100%;height:100%;cursor:pointer}
+#appearancePicker svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#appearancePicker g{display:none}
+[data-appearance="auto"] #appearancePicker .auto,[data-appearance="dark"] #appearancePicker .dark,[data-appearance="light"] #appearancePicker .light{display:inline}
+</style>
+<script id="appearance-init">
+// Set the palette before first paint. Desktop owns its preference, other pages use their own origin.
+(()=>{
+  const key='agent-ensemble.appearance',root=document.documentElement;
+  const system=matchMedia('(prefers-color-scheme: dark)');
+  const meta=document.querySelector('meta[name="theme-color"]'),light=meta.content;
+  const native=globalThis.webkit?.messageHandlers?.appearance;
+  let mode='auto',picker;
+  function render(){
+    const dark=mode==='auto'?system.matches:mode==='dark';
+    root.dataset.appearance=mode;
+    root.dataset.theme=dark?'dark':'light';
+    meta.content=dark?'#161622':light;
+    if(picker){
+      picker.value=mode;
+      picker.title='外观 · '+picker.selectedOptions[0].text;
+    }
+  }
+  function apply(value){
+    mode=value==='dark'||value==='light'?value:'auto';
+    render();
+  }
+  if(native){
+    globalThis.applyEnsembleAppearance=()=>apply(globalThis.ensembleAppearance);
+    globalThis.applyEnsembleAppearance();
+  }else{
+    try{apply(localStorage.getItem(key))}catch{apply('auto')}
+    window.addEventListener('storage',e=>{if(e.key===key||e.key===null)apply(e.newValue)});
+  }
+  system.addEventListener('change',()=>{if(mode==='auto')render()});
+  document.addEventListener('DOMContentLoaded',()=>{
+    picker=document.getElementById('appearance');
+    render();
+    picker.addEventListener('change',()=>{
+      apply(picker.value);
+      if(native)native.postMessage(mode);
+      else try{localStorage.setItem(key,mode)}catch{}
+    });
+  },{once:true});
+})();
+</script>
+<!-- appearance -->
 <title>万籁有声 · Agent Ensemble</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Cstyle%3E%40media(prefers-color-scheme%3Adark)%7Bsvg%20%23mid%7Bfill%3A%23eee8ff%7Dsvg%20%23pair%7Bfill%3A%23cbbbea%7D%7D%3C%2Fstyle%3E%3Cpath%20fill%3D%22%239e8ac0%22%20d%3D%22M1%206q1-2%202%200v3l-1%202-1-2Zm12%200q1-2%202%200v3l-1%202-1-2Z%22%2F%3E%3Cpath%20id%3D%22pair%22%20fill%3D%22%23746099%22%20d%3D%22M4%204q1-2%202%200v6l-1%203-1-3Zm6%200q1-2%202%200v6l-1%203-1-3Z%22%2F%3E%3Cpath%20id%3D%22mid%22%20fill%3D%22%23493b70%22%20d%3D%22M7%202q1-2%202%200v10l-1%203-1-3Z%22%2F%3E%3C%2Fsvg%3E">
 <style>
@@ -317,6 +369,7 @@ textarea{resize:vertical}
 }
 @media(max-width:375px){
  :root{--page:calc(100% - 24px)}
+ .tools .new .ico{display:none}
  .workspace{--pad:13px}
  .buttons button{padding:0 8px;gap:4px}
  .playrow{gap:4px}.speed{min-width:28px}
@@ -440,6 +493,51 @@ textarea{resize:vertical}
  .entry{padding:16px}.meta{gap:5px 12px}
  .entry .via[data-edit]{margin-left:0}
  .entry .meta:first-child .via{margin-left:0}
+}
+/* 深色仅用于屏幕，打印沿用浅色纸面。 */
+@media screen{
+ :root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#161622;--paper:#252434;--raised:#302f42;--line:#414056;--stroke:#605e78;
+  --fg:#f2f0fa;--sub:#bdb9d0;--dim:#aba7c1;--accent:#c2adf4;--tint:#38314f;--warn:#f6bd7a;
+ }
+ :root[data-theme="dark"] :is(header,.workspace,.member,.log,.empty,.stream,#control,.modalHead,.indexTabs .selected){background:var(--paper)}
+ :root[data-theme="dark"] :is(.brand,#play){color:var(--fg)}
+ :root[data-theme="dark"] .brand svg{filter:brightness(1.65) contrast(.82)}
+ :root[data-theme="dark"] :is(.brand,#play):hover{color:var(--accent)}
+ :root[data-theme="dark"] :is(#pick .ico,.stepBody,.entry p){color:var(--sub)}
+ :root[data-theme="dark"] :is(.iconbtn:hover,.textBtn:hover,.plan:hover,.speed,.level,.role,.downstream .via,.subbox){background:var(--raised);color:var(--fg)}
+ :root[data-theme="dark"] :is(.primary,.new,.current .stepState){background:#70539f;border-color:#70539f;color:white}
+ :root[data-theme="dark"] :is(.primary,.new):not(:disabled):hover{background:#7d5cb2}
+ :root[data-theme="dark"] :is(.outline,.mapHead .plan){background:var(--paper);color:var(--fg)}
+ :root[data-theme="dark"] :is(.outline,.mapHead .plan):not(:disabled):hover{background:var(--tint);color:var(--accent)}
+ :root[data-theme="dark"] :is(.option.pick,.option:hover,.pickRole.selected,.pickRole:hover,.entry:focus){background:var(--tint)}
+ :root[data-theme="dark"] :is(.option .ico:first-child,.finish){color:var(--accent)}
+ :root[data-theme="dark"] .divider,:root[data-theme="dark"] .step:not(:last-child):before{background:var(--line)}
+ :root[data-theme="dark"] .step.done:not(:last-child):before{background:#8674af}
+ :root[data-theme="dark"] .step:not(.current,.done) .stepState{background:var(--paper);color:var(--sub);border-color:var(--stroke)}
+ :root[data-theme="dark"] :is(.risk,.edge.problem){background:#493126;color:var(--warn);border-color:#9e6941}
+ :root[data-theme="dark"] .current.problem .stepState{background:#a54b20;border-color:#a54b20}
+ :root[data-theme="dark"] :is(.current.problem .stepBtn,.current.problem .stepBtn small,#indexError){color:var(--warn)}
+ :root[data-theme="dark"] #map{background-color:#1d1c2b;background-image:linear-gradient(#1d1c2b,transparent 18%,transparent 84%,#1d1c2b),radial-gradient(#39374d .8px,transparent 1px)}
+ :root[data-theme="dark"] #desk.solo #map{background:#1d1c2b}
+ :root[data-theme="dark"] .node{background:var(--paper)}
+ :root[data-theme="dark"] .node:not(.live,.problem,:hover){border-color:var(--stroke)}
+ :root[data-theme="dark"] :is(.node.live,.node:not(.problem):hover){border-color:var(--accent)}
+ :root[data-theme="dark"] .spot{background:var(--accent)}
+ :root[data-theme="dark"] .spot.wait{background:#817e99}
+ :root[data-theme="dark"] :is(.spot.flag,.node.problem .spot){background:var(--warn)}
+ :root[data-theme="dark"] .edge:not(.live,.problem){background:var(--paper);color:var(--sub);border-color:var(--stroke)}
+ :root[data-theme="dark"] .edge.live{background:var(--tint);color:var(--accent);border-color:#8872b6}
+ :root[data-theme="dark"] .edge:hover{border-color:currentColor;color:var(--fg)}
+ :root[data-theme="dark"] .wire{stroke:#84809c}
+ :root[data-theme="dark"] .wire.live{stroke:var(--accent)}
+ :root[data-theme="dark"] .wire.problem{stroke:var(--warn)}
+ :root[data-theme="dark"] .wire.future{stroke:#58556e}
+ :root[data-theme="dark"] :is(.indexTabs,input:not([type=checkbox]),textarea,select){background:var(--bg);border-color:var(--stroke)}
+ :root[data-theme="dark"] dialog{background:var(--paper);border-color:var(--line)}
+ :root[data-theme="dark"] dialog::backdrop{background:#08071299}
+ :root[data-theme="dark"] #toast{background:#e7dffb;color:#241e35}
 }
 </style>
 </head>
@@ -598,6 +696,18 @@ textarea{resize:vertical}
  <nav id="nav" aria-label="页面"></nav>
  <div class="tools row">
   <span id="localMode" class="mode" title="仅演练。实际运行请到控制台发起任务"><i></i>本地演练</span>
+  <!-- appearance-picker -->
+  <label id="appearancePicker">
+   <svg viewBox="0 0 24 24" aria-hidden="true">
+    <g class="auto"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor" stroke="none"/></g>
+    <g class="dark"><path d="M20.8 14.2A9 9 0 0 1 9.8 3.2a9 9 0 1 0 11 11Z"/></g>
+    <g class="light"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></g>
+   </svg>
+   <select id="appearance" aria-label="外观" autocomplete="off">
+    <option value="auto">自动（跟随系统）</option><option value="dark">深色</option><option value="light">浅色</option>
+   </select>
+  </label>
+  <!-- appearance-picker -->
   <button class="iconbtn" title="使用指南" aria-label="使用指南" data-act="guide" data-icon="help"></button>
   <button class="new" data-act="new" data-icon="plus">新建任务</button>
  </div>
@@ -1665,7 +1775,7 @@ function click(e){
 modal.addEventListener('click',e=>{if(e.target===modal){const r=modal.getBoundingClientRect();if(e.clientY<r.top||e.clientY>r.bottom||e.clientX<r.left||e.clientX>r.right)modal.close()}});
 document.addEventListener('click',click);
 document.addEventListener('keydown',e=>{
- if(page!=='desk'||modal.open||e.altKey||e.ctrlKey||e.metaKey)return;
+ if(page!=='desk'||modal.open||e.altKey||e.ctrlKey||e.metaKey||e.target.closest?.('select,input,textarea,[contenteditable]'))return;
  if(e.key==='Escape'&&wide){wide=false;drawDesk()}
  if(e.key==='ArrowRight'&&!task.done){pause();go(task.at+1)}
  if(e.key==='ArrowLeft'&&(task.done||task.at)){pause();go(task.done?task.at:task.at-1)}

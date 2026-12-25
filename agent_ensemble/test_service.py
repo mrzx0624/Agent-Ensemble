@@ -75,6 +75,12 @@ class ServiceTest(unittest.TestCase):
         self.assertIn(b"Agent Ensemble", page)
         symbols = (self.entry.parents[1] / "万籁有声.html").read_bytes().split(b"<!-- role-marks -->")[1]
         self.assertEqual(page.count(symbols), 1)
+        self.assertEqual(page.count(b'id="appearance"'), 1)
+        self.assertIn(b'<script src="/appearance.js">', page.split(b"</head>")[0])
+        self.assertNotIn(b'<script id="appearance-init">', page)
+        init = self.request("/appearance.js", Authorization="").read()
+        self.assertIn(b"prefers-color-scheme", init)
+        self.assertNotIn(self.token.encode(), init)
         self.assertNotIn(self.token.encode(), page)
         self.request("/api/state", status=401, Authorization="")
         for name in ("archive", "benchmark"):

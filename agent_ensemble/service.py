@@ -826,10 +826,18 @@ def _run(project, board, port, statefile, asset, key):
     marker = "<!-- role-marks -->"
     rehearsal = asset("万籁有声.html")
     _, symbols, _ = rehearsal.split(marker)
+    _, appearance, _ = rehearsal.split("<!-- appearance -->")
+    _, picker, _ = rehearsal.split("<!-- appearance-picker -->")
+    styles, init = appearance.split('<script id="appearance-init">')
+    # Keep the console's same-origin script policy and apply the saved palette before first paint.
+    init = init.split("</script>")[0]
     _, routing, _ = rehearsal.split("// automatic-routing")
     script = asset("agent_ensemble/topology.js") + "\n" + asset("agent_ensemble/console.js").replace("// automatic-routing", routing)
     page = asset("agent_ensemble/console.html").replace(marker, symbols)
+    page = page.replace("<!-- appearance -->", styles+'<script src="/appearance.js"></script>')
+    page = page.replace("<!-- appearance-picker -->", picker)
     files = {"/": ("text/html", page.encode()),
+             "/appearance.js": ("text/javascript", init.encode()),
              "/console.js": ("text/javascript", script.encode()),
              "/icon.svg": ("image/svg+xml", asset("万籁有声.svg").encode())}
     with _lock(statefile.with_suffix(".lock")) as acquired:

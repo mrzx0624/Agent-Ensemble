@@ -798,6 +798,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private let state = NSTextField(labelWithString: "未连接")
     private let agentProjects = NSButton(), createButton = NSButton()
     private var home: NSHostingView<ProjectHome>?
+    private var mode = AppearanceMode(saved: UserDefaults.standard.string(forKey: AppearanceMode.key))
     private lazy var homeMark: NSImage = Bundle.main.url(forResource: "Brand", withExtension: "svg")
         .flatMap { NSImage(contentsOf: $0) } ?? NSApp.applicationIconImage
     private var homeMessage = ""
@@ -822,6 +823,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     private var quitting = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = mode.appearance
         let preferences = UserDefaults.standard
         if let old = preferences.string(forKey: "projectPath") {
             history = recentPaths(history, adding: old)
@@ -1227,6 +1229,31 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         else { controls("未连接") }
         return true
     }
+    // Seed the first paint and any subsequent navigation, without reloading an open task.
+    private func installAppearance(_ controller: WKUserContentController) {
+        let script = "globalThis.ensembleAppearance = '\(mode.rawValue)';"
+        controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    private func setAppearance(_ choice: AppearanceMode) {
+        guard mode != choice, !quitting else { return }
+        mode = choice
+        UserDefaults.standard.set(choice.rawValue, forKey: AppearanceMode.key)
+        NSApp.appearance = choice.appearance
+        if home != nil { refreshHome() }
+        if let web {
+            installAppearance(web.configuration.userContentController)
+            web.evaluateJavaScript("globalThis.ensembleAppearance = '\(choice.rawValue)'; globalThis.applyEnsembleAppearance?.()")
+        }
+    }
+
+    @objc private func changeAppearance(_ sender: NSSegmentedControl) {
+        let modes = AppearanceMode.allCases
+        guard modes.indices.contains(sender.selectedSegment) else { return }
+        setAppearance(modes[sender.selectedSegment])
+    }
+
     @objc private func wizard() {
         guard !busy else { return }
         if !window.isVisible { showWindow() }
@@ -1234,6 +1261,15 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         let alert = NSAlert()
         alert.messageText = "选择要接入的 Agent"
         alert.informativeText = "\(project.path)\n\n选择客户端可查看接入方式，不会更改项目的默认 Agent。"
+        let choices = AppearanceMode.allCases
+        let picker = NSSegmentedControl(labels: choices.map(\.title), trackingMode: .selectOne,
+                                        target: self, action: #selector(changeAppearance(_:)))
+        picker.selectedSegment = choices.firstIndex(of: mode) ?? 0
+        picker.setAccessibilityLabel("外观")
+        picker.setToolTip("跟随系统外观", forSegment: 0)
+        let row = NSStackView(views: [NSTextField(labelWithString: "外观"), picker])
+        row.setFrameSize(row.fittingSize)
+        alert.accessoryView = row
         alert.addButton(withTitle: "暂不接入")
         for choice in AgentChoice.allCases { alert.addButton(withTitle: choice.rawValue + "…") }
         alert.beginSheetModal(for: window) { [weak self] response in
@@ -1397,6 +1433,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         web?.stopLoading()
         web?.configuration.userContentController.removeScriptMessageHandler(forName: "newProject")
         web?.configuration.userContentController.removeScriptMessageHandler(forName: "selectedAgent")
+        web?.configuration.userContentController.removeScriptMessageHandler(forName: "appearance")
         web?.configuration.userContentController.removeScriptMessageHandler(forName: "projectUnavailable")
         web?.removeFromSuperview()
         web = nil
@@ -1433,7 +1470,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         let rows = history.prefix(6).map { RecentProject(path: $0, key: historyKeys[$0], sources: historyAgents) }
         let root = ProjectHome(icon: homeMark, projects: rows,
                                message: busy ? state.stringValue : homeMessage,
-                               recovery: homeRecovery, busy: busy) { [weak self] in self?.homeAction($0) }
+                               recovery: homeRecovery, busy: busy, mode: mode) { [weak self] in self?.homeAction($0) }
         if let home {
             home.rootView = root
         } else {
@@ -1447,8 +1484,10 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     }
 
     private func homeAction(_ action: ProjectHome.Action) {
-        guard !busy, !quitting, home != nil, web == nil, window.attachedSheet == nil else { return }
+        guard !quitting, home != nil, web == nil, window.attachedSheet == nil else { return }
         switch action {
+        case .appearance(let choice): setAppearance(choice)
+        case _ where busy: return
         case .open: selectProject()
         case .create: newProject()
         case .agent(let choice): openAgentProjects(choice)
@@ -1589,10 +1628,13 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
             : "已连接独立启动的服务，退出应用后该服务仍会运行。"
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        installAppearance(config.userContentController)
+        config.userContentController.add(self, name: "appearance")
         config.userContentController.add(self, name: "newProject")
         config.userContentController.add(self, name: "selectedAgent")
         config.userContentController.add(self, name: "projectUnavailable")
         let page = WKWebView(frame: window.contentView!.bounds, configuration: config)
+        page.underPageBackgroundColor = .windowBackgroundColor
         page.autoresizingMask = [.width, .height]
         page.navigationDelegate = self
         page.uiDelegate = self
@@ -1627,12 +1669,14 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         }.resume()
     }
 
-    // Only the current main frame can request a picker or update its Agent label.
+    // Only the current main frame can request a picker or change appearance and Agent labels.
     // No filesystem paths or creation settings cross this bridge.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let web, message.webView === web, message.frameInfo.isMainFrame, !quitting,
               console?.allows(web.url) == true, let value = message.body as? String else { return }
         switch message.name {
+        case "appearance":
+            if let choice = AppearanceMode(rawValue: value) { setAppearance(choice) }
         case "newProject" where value == "choose" && window.isVisible: newProject()
         case "projectUnavailable" where value == "moved" || value == "available":
             health.projectUnavailable = value == "moved"
@@ -1813,6 +1857,10 @@ if CommandLine.arguments.contains("--self-test") {
         precondition(droppedFolder(URL(string: "https://example.invalid/")) == nil)
         precondition(droppedFolder(URL(string: "file://remote/Users")) == nil && droppedFolder(URL(fileURLWithPath: "/")) == nil)
         precondition(recentPaths(["a", "b", "c", "d", "e", "f", "g"], adding: "b") == ["b", "a", "c", "d", "e", "f"])
+        precondition(AppearanceMode(saved: nil) == .auto && AppearanceMode(saved: "unknown") == .auto)
+        precondition(AppearanceMode.auto.appearance == nil)
+        precondition(AppearanceMode(saved: "dark").appearance?.name == .darkAqua)
+        precondition(AppearanceMode(saved: "light").appearance?.name == .aqua)
         guard ProjectHome.hasRoleIcons else { throw ClientError("无法读取启动页角色图标。") }
         for file in ["install.py", "plugins/agent-ensemble/agent-ensemble.pyz", "plugins/agent-ensemble/LICENSE",
                      "plugins/agent-ensemble/assets/icon.svg"] {

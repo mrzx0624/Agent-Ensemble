@@ -29,6 +29,51 @@ const context = vm.createContext({
 });
 const run=script=>vm.runInContext(script,context,{timeout:2000});
 const rehearsal=fs.readFileSync(path.join(__dirname,'../万籁有声.html'),'utf8');
+// 启动时就要设置配色。切换外观只改根节点，不重新加载控制台或任务。
+function appearancePage(saved,systemDark,native=false){
+  const dataset={},meta={content:'#fafafc'},sent=[];
+  const handlers={},system={matches:systemDark,addEventListener(_,fn){handlers.system=fn}};
+  const labels=Object.fromEntries([...rehearsal.split('<!-- appearance-picker -->')[1]
+    .matchAll(/<option value="(\w+)">([^<]+)<\/option>/g)].map(([,value,text])=>[value,text]));
+  const picker={get selectedOptions(){return [{text:labels[this.value]}]},addEventListener(_,fn){handlers.pick=fn}};
+  const page={
+    matchMedia:()=>system,window:{addEventListener:(name,fn)=>handlers[name]=fn},
+    document:{documentElement:{dataset},querySelector:()=>meta,getElementById:()=>picker,
+      addEventListener:(name,fn)=>handlers[name]=fn},
+    localStorage:{getItem(){if(saved===null)throw Error();return saved},
+      setItem(key,value){if(saved===null)throw Error();sent.push([key,value])}}
+  };
+  if(native)Object.assign(page,{ensembleAppearance:saved,
+    webkit:{messageHandlers:{appearance:{postMessage:mode=>sent.push(mode)}}}});
+  vm.runInNewContext(rehearsal.split('<script id="appearance-init">')[1].split('</script>')[0],page);
+  assert.ok(dataset.theme);
+  handlers.DOMContentLoaded();
+  return {dataset,meta,sent,picker,handlers,choose(value){picker.value=value;handlers.pick()},
+    system(dark){system.matches=dark;handlers.system()},
+    desktop(value){page.ensembleAppearance=value;page.applyEnsembleAppearance()}};
+}
+{
+  const page=appearancePage('invalid',true);
+  assert.deepEqual(page.dataset,{appearance:'auto',theme:'dark'});
+  page.system(false);assert.equal(page.dataset.theme,'light');
+  page.choose('dark');page.system(true);page.system(false);
+  assert.equal(page.dataset.theme,'dark');
+  assert.equal(page.meta.content,'#161622');
+  assert.match(page.picker.title,/深色/);
+  assert.deepEqual(page.sent,[['agent-ensemble.appearance','dark']]);
+  const next=appearancePage(page.sent[0][1],false);
+  assert.equal(next.dataset.theme,'dark');
+  next.handlers.storage({key:'agent-ensemble.appearance',newValue:'light'});
+  assert.equal(next.dataset.theme,'light');
+  const denied=appearancePage(null,false);
+  denied.choose('dark');assert.equal(denied.dataset.theme,'dark');
+  const mac=appearancePage('light',true,true);
+  assert.equal(mac.dataset.theme,'light');
+  mac.choose('auto');assert.equal(mac.dataset.theme,'dark');
+  mac.desktop('dark');mac.system(false);assert.equal(mac.picker.value,'dark');
+  mac.desktop('light');assert.equal(mac.meta.content,'#fafafc');
+  assert.deepEqual(mac.sent,['auto']);
+}
 for(const [,id,roles] of rehearsal.matchAll(/<symbol id="(mark-[^"]+)"[^>]* data-roles="([^"]+)"/g))
   nodes.set(id,{dataset:{roles}});
 const routes=rehearsal.split('// automatic-routing')[1];
