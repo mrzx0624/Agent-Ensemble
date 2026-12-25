@@ -254,12 +254,14 @@ assert.equal(node('modelHint').hidden,false);
 assert.throws(()=>run("shellQuote('坏路径\\n')"),/控制字符/);
 run(`tasks=Array.from({length:1000},(_,i)=>({id:i+1,level:2,title:"日志 "+i,role:"行简",updated:"2026-01-02",state:"review"}));index()`);
 assert.equal(node('taskList').innerHTML.match(/data-task=/g).length,40);
+assert.doesNotMatch(node('taskList').innerHTML,/#\d+/);
 node('search').value='#1000';
 run('index()');
 assert.match(node('taskList').innerHTML,/data-task="1000"/);
 node('search').value='#1';
 run("index()");
 assert.equal((node('taskList').innerHTML.match(/data-task=/g)||[]).length,1);
+assert.match(node('taskList').innerHTML,/data-task="1".*title="独立复核 · 日志 0 · 任务编号 1">日志 0<\/strong>/s);
 node('search').value='知微';
 run("tasks[550].roles=['知微 · 分析','行简 · 开发'];index()");
 assert.match(node('taskList').innerHTML,/data-task="551"/);
@@ -340,13 +342,17 @@ assert.equal(run('scopeLabel("<bad>")'),'&lt;bad&gt;');
 run(`modal.open=false;current={id:7,level:2,title:"客户端",rev:1,parent:3,state:"ready",next:["claim"],
   lead:["local","lead"],depends_on:[4],waiting_for:[4],inputs:[],attention:"dependency",
   events:[{seq:1,role:"经纬 · 架构",action:"create",agent:"Local",ref:"lead",at:"2026-01-02"}]};
-  tasks=[{id:3,state:"active"},{id:4,parent:3,state:"ready",title:"接口<API>"},
+  tasks=[{id:3,state:"active",title:"主任务<API>"},{id:4,parent:3,state:"ready",title:"接口<API>"},
     {id:5,parent:3,state:"done",title:"旧任务"},{id:6,parent:2,state:"active",title:"其他组"},current];
   refreshInbox();draw(current)`);
 assert.equal(run('pendingItems[0].id'),7);
+run('fillInbox()');
+assert.match(node('inboxBody').innerHTML,/data-task-id="7".*任务编号 7">客户端<\/strong>/s);
+assert.doesNotMatch(node('inboxBody').innerHTML,/#7\b/);
 assert.equal(run('canRun(current)'),false);
 assert.doesNotMatch(node('actions').innerHTML,/data-step="claim"|data-do="run"/);
 assert.match(node('content').innerHTML,/等待前置/);
+assert.match(node('content').innerHTML,/data-do="parent"[^>]*title="主任务&lt;API&gt;"[^>]*>.*返回父任务/s);
 assert.match(node('content').innerHTML,/接口&lt;API&gt;/);
 assert.match(node('content').innerHTML,/data-task-id="4"/);
 assert.equal(run('canRun({id:3,state:"ready"})'),false);
@@ -649,7 +655,7 @@ async function quickTasks(){
   assert.equal(requests[4].mode,'auto');
   assert.equal(requests[4].agent,'');
   assert.equal(run('tabAgent'),'dsh');
-  assert.equal(notice.last,'已登记任务 #28');
+  assert.equal(notice.last,'已登记任务');
   run('promptDialog()');
   prompt.value='修改配置';quick.oninput();
   notice.last='';
@@ -938,6 +944,10 @@ async function existingRuns(){
   const click=(action,rev)=>listeners.click({target:{closest:()=>({dataset:{do:action,id:'41',rev:String(rev)}})}});
   const start=()=>click('run',1);
   assert.match(content.innerHTML,/预测一下明天的天气怎么样，请使用多种算法/);
+  const taskHeading=content.innerHTML.match(/<div class="taskHeading">([\s\S]*?)<\/div>/)[1];
+  assert.match(taskHeading,/只读调研.*待执行/s);
+  assert.doesNotMatch(taskHeading,/#41\b/);
+  assert.match(content.innerHTML,/<details class="historyPanel"><summary>交接记录[^<]*<\/summary>\s*<div class="between"><div class="group">\s*<small>任务编号 #41<\/small>/);
   assert.match(actions.innerHTML,/请选择 Agent[\s\S]*data-do="run"[^>]+disabled/);
   await start();
   assert.equal(requests.length,0);

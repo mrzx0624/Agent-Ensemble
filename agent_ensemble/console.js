@@ -194,6 +194,7 @@ function taskRoles(t,detail){
   const profiles=roleProfiles(detail,active),roles=active.map(c=>profiles.get(c.id).name);
   return {label:roles.length>1?roles.length+' 个会话进行中':roles[0],title:roles.join('、')};
 }
+const taskHint=t=>esc([levelBadge(t.level),t.title,'任务编号 '+t.id].filter(Boolean).join(' · '));
 function index(detail=current){
   const focused=document.activeElement?.dataset||{};
   $('total').textContent=tasks.length;
@@ -218,8 +219,8 @@ function index(detail=current){
   list.innerHTML=shown.slice(0,limit).map(t=>{
     const {label,title}=roles(t);
     return `<button class="task ${t.id===selected?'active':''} ${t.parent?'child':''}" data-task="${t.id}" aria-current="${t.id===selected}">
-    <span class="between"><strong title="${esc([levelBadge(t.level),t.title].filter(Boolean).join(' · '))}">${esc(t.title)}</strong>${time(t.updated,true)}</span>
-    <span class="between taskMeta"><span class="row small">#${t.id} ${badge(t)}${t.high?'<span class="blocked">高影响</span>':''}</span>
+    <span class="between"><strong title="${taskHint(t)}">${esc(t.title)}</strong>${time(t.updated,true)}</span>
+    <span class="between taskMeta"><span class="row small">${badge(t)}${t.high?'<span class="blocked">高影响</span>':''}</span>
       <small class="clip" data-task-role="${t.id}" title="${esc(title)}">${esc(label)}</small></span>
   </button>`}).join('')||`<div class="none"><p>没有符合条件的任务</p>${button('clear','查看全部','link')}</div>`;
   if(shown.length>limit)list.insertAdjacentHTML('beforeend','<div class="more">'+button('moreTasks','显示更多 · 还有 '+(shown.length-limit)+' 项','link','','data-limit="'+limit+'"')+'</div>');
@@ -1108,7 +1109,7 @@ function refreshInbox(){
   let notified=false;
   for(const t of issues){
     const key=t.id+'/'+t.attention+'/'+t.attention_seq;
-    if(knownIssues&&!knownIssues.has(key)&&!notified){toast('待办 #'+t.id+' · '+reasons[t.attention][0]);notified=true}
+    if(knownIssues&&!knownIssues.has(key)&&!notified){toast(reasons[t.attention][0]+' · '+t.title);notified=true}
     seen.add(key);
   }
   knownIssues=seen;
@@ -1125,7 +1126,7 @@ function fillInbox(){
   const priority=pendingItems.filter(t=>urgent.includes(t.attention));
   const others=pendingItems.filter(t=>!urgent.includes(t.attention));
   const section=(title,items)=>items.length?'<h3>'+title+' · '+items.length+'</h3>'+items.slice(0,inboxLimit).map(t=>
-    button('locate',`<div class="between"><strong class="clip">#${t.id}　${esc(t.title)}</strong>${time(t.since,true)}</div>
+    button('locate',`<div class="between"><strong class="clip" title="${taskHint(t)}">${esc(t.title)}</strong>${time(t.since,true)}</div>
       <div class="row"><span class="${urgent.includes(t.attention)?'warning':'activeState'}">${reasons[t.attention][0]}</span><small class="clip">${esc(t.role)}</small></div>
       <small>${reasons[t.attention][1]}</small>`,'queueItem','','data-task-id="'+t.id+'" data-seq="'+(['needs_input','resume','finish','paused','budget'].includes(t.attention)?0:t.attention_seq)+'"')
   ).join(''):'';
@@ -1157,7 +1158,7 @@ async function archiveAction(id,restore){
   if(modal.open)modal.close();
   if(restore){$('search').value='';filter='all'}
   await sync(restore?id:undefined);
-  toast(restore?'已恢复整组任务 #'+id:'已归档 · 可在项目待办中恢复');
+  toast(restore?'已恢复整组任务':'已归档 · 可在项目待办中恢复');
 }
 function confirmArchive(t){
   popup('归档已验收任务',`<h3>#${t.id}　${esc(t.title)}</h3>
@@ -1249,8 +1250,8 @@ async function controlTask(action,t){
   if(restore){$('search').value='';filter='all'}
   await sync(restore?t.id:undefined);
   if(action==='delete')toast('已移至「项目待办 → 回收站」');
-  if(restore)toast('已恢复任务 #'+t.id);
-  if(action==='reclaim')toast('已收回任务 #'+t.id+'，请核对当前进度。');
+  if(restore)toast('已恢复任务');
+  if(action==='reclaim')toast('已收回任务，请核对当前进度。');
 }
 function confirmControl(action,t){
   const origin=instance,key=rootKey,remove=action==='delete';
@@ -1453,7 +1454,7 @@ function draw(t){
    ${button('back','任务列表','link','back','id="mobileBack"')}
    <div class="taskHeading">
     <h1 class="title">${esc(t.title)}</h1>
-    <div class="overline">${parent?button('parent','父任务 #'+parent.id,'link','branch'):''}#${t.id}
+    <div class="overline">${parent?button('parent','返回父任务','link','branch',`title="${esc(parent.title)}"`):''}
     <span class="tag" title="${esc(t.route_reason||levelHints[t.level])}">${levelBadge(t.level)}</span>${badge(t)}
     ${t.running?esc(authReceipt(t)):''}
     ${t.high?'<span class="tag blocked">高影响</span>':''}${t.returns?'<span class="tag warning">退回 '+t.returns+' 次</span>':''}</div>
@@ -1479,6 +1480,7 @@ function draw(t){
      ${x.depends_on?.length?'<small>前置 '+x.depends_on.map(id=>'#'+id).join(' · ')+'</small>':''}</span>${badge(x)}</button>`).join('')}</section>`:''}
    <details class="historyPanel"><summary>交接记录　${t.events.length}</summary>
    <div class="between"><div class="group">
+   <small>任务编号 #${t.id}</small>
    ${button('sessions','参与记录 · '+participants,'link','user')}
    ${button('trace','追溯交接','link','branch')}
    ${t.control?'':iconBtn('handoff','复制交接','copy')}${iconBtn('export','导出会话索引','download')}</div>
@@ -2137,7 +2139,7 @@ async function startRun(id,rev,transfer=false,answer='',restored=false){
         current.jobId=result.jobId;
         if(current.control==='paused')delete current.control;
       }
-      if(result.codexAuth)toast('已发起任务 #'+result.id+authReceipt(result));
+      if(result.codexAuth)toast('已发起任务'+authReceipt(result));
     }
     if(launchNotice?.id===id)launchNotice=null;
   }catch(err){
@@ -2461,7 +2463,7 @@ function bindPrompt(form,initial){
     $('search').value='';filter='all';
     await sync(result.id);
     if(current?.id!==result.id||!current.launch_issue)
-      toast(result.reason||(result.started?'已发起任务 #':'已登记任务 #')+result.id+authReceipt(result));
+      toast(result.reason||(result.started?'已发起任务':'已登记任务')+authReceipt(result));
   };
   preview();
 }
@@ -2508,7 +2510,7 @@ function create(parent){
       }
       const result=await api('create',{...principal,title:a.title,check:a.check,high:!!a.high||!!parent?.high,
         ...(parent?{parent:parent.id}:{}),...(a.depends_on?{depends_on:a.depends_on}:{})});
-      $('search').value='';filter='all';await sync(result.id);toast('已创建任务 #'+result.id);
+      $('search').value='';filter='all';await sync(result.id);toast('已创建任务');
     });
   const form=modal.querySelector('form');
   const fields=form.elements;
