@@ -1,57 +1,83 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="262" viewBox="0 0 960 262" role="img" aria-labelledby="title desc">
-  <title id="title">万籁有声的三条验收路径</title>
-  <desc id="desc">只读调研和局部修改的常规首次交付可直接验收。独立复核、跨模块协作、返工交付和自主执行生成的补丁须先由未参与实现的会话复验。高影响或累计退回两次还要在开工前和终验前接受独立监督。</desc>
-  <rect x="1" y="1" width="958" height="260" rx="18" fill="#faf9fc" stroke="#e5e1ee"/>
-  <path d="M24 87.5H936M24 174.5H936" stroke="#e7e4ee"/>
-  <g font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif">
-    <g fill="#302a41" font-weight="600" font-size="17">
-      <text x="28" y="37">只读调研</text>
-      <text x="28" y="63">局部修改</text>
-      <text x="28" y="124">独立复核</text>
-      <text x="28" y="150">跨模块协作</text>
-      <text x="28" y="212">独立监督</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="380" viewBox="0 0 880 380" role="img" aria-labelledby="title desc">
+  <title id="title">重连日志去重的跨模块分工示例</title>
+  <desc id="desc">知微定位问题后，行简核对日志编号，修远修改时间线，观澜准备边界样例。合川合并验证后，由明澈独立复验同一份补丁。</desc>
+  <rect width="880" height="380" rx="20" fill="#f7f7fb"/>
+  <g fill="none" stroke="#aaa3c5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M440 74V108M152 108V91H728V108M152 180V197H728V180M440 180V214M440 272V306"/>
+    <path d="M147 102l5 5 5-5M435 102l5 5 5-5M723 102l5 5 5-5M435 208l5 5 5-5M435 300l5 5 5-5"/>
+  </g>
+  <g font-family="-apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif">
+    <g transform="translate(212 16)">
+      <rect width="456" height="58" rx="13" fill="#fff" stroke="#dfdeeb"/>
+      <g transform="translate(16 11)">
+        <rect width="36" height="36" rx="11" fill="#e6f0fa"/>
+        <g stroke="#416e98" fill="none" stroke-width="1.8" stroke-linecap="round">
+         <circle cx="16" cy="16" r="8.1"/><path d="m22 22 6 6"/>
+        </g>
+        <path d="M16 11c.7 3.5 1.5 4.3 5 5-3.5.7-4.3 1.5-5 5-.7-3.5-1.5-4.3-5-5 3.5-.7 4.3-1.5 5-5Z" fill="#5687ba"/>
+      </g>
+      <text x="66" y="35" font-size="18" font-weight="600" fill="#2d2941">知微 · 分析</text>
+      <text x="205" y="35" font-size="16" fill="#555467">对照原始事件与页面记录</text>
     </g>
-    <g fill="#655e75" font-size="14">
-      <text x="132" y="37">L0</text><text x="132" y="63">L1</text>
-      <text x="132" y="124">L2</text><text x="132" y="150">L3</text>
-      <text x="242" y="35" text-anchor="middle">常规首次交付</text>
-      <text x="242" y="122" text-anchor="middle">含返工和自动补丁</text>
-      <text x="28" y="237">高影响或累计退回两次</text>
+    <g transform="translate(20 108)">
+      <rect width="264" height="72" rx="13" fill="#fff" stroke="#dfdeeb"/>
+      <g transform="translate(16 18)">
+        <rect width="36" height="36" rx="11" fill="#f0eafb"/>
+        <g stroke="#75529d" stroke-width="1.65" fill="none" stroke-linejoin="round" stroke-linecap="round">
+         <path d="m8 28 3.7-13.2 9.5-3.6 4 4-3.7 9.3Z" fill="#e1d4f6"/>
+         <path d="m8 28 7.6-7.6m3.2-10.5 3.4-3.4 7.3 7.3-3.4 3.4Z"/>
+         <circle cx="17.2" cy="18.8" r="2.15" fill="#faf7ff"/>
+        </g>
+      </g>
+      <text x="66" y="30" font-size="18" font-weight="600" fill="#2d2941">行简 · 开发</text>
+      <text x="66" y="54" font-size="16" fill="#555467">核对重放时的事件编号</text>
     </g>
-    <g stroke="#aba2bd" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M174 44H824m-6-5 6 5-6 5 M174 131H824m-6-5 6 5-6 5 M289 218H824m-6-5 6 5-6 5"/>
-      <path d="M303 39l6 5-6 5m0 77 6 5-6 5m0 77 6 5-6 5 M419 39l6 5-6 5m0 77 6 5-6 5m0 77 6 5-6 5 M540 126l6 5-6 5m0 77 6 5-6 5 M679 213l6 5-6 5"/>
+    <g transform="translate(308 108)">
+      <rect width="264" height="72" rx="13" fill="#fff" stroke="#dfdeeb"/>
+      <g transform="translate(16 18)">
+        <rect width="36" height="36" rx="11" fill="#e3f1ee"/>
+        <g stroke="#34766f" stroke-width="1.65" fill="none" stroke-linejoin="round" stroke-linecap="round">
+         <path d="m6.2 25.8 7-12.1 7.5 12.1H6.2Z" fill="#c8e5dc"/>
+         <path d="m16.8 19.1 5-9.1 8.2 15.8H20M19.2 14.7l2.6 1.8 2.4-1.7"/>
+        </g>
+        <circle cx="10.6" cy="9.4" r="2.2" fill="#5e9c90"/>
+      </g>
+      <text x="66" y="30" font-size="18" font-weight="600" fill="#2d2941">修远 · 开发</text>
+      <text x="66" y="54" font-size="16" fill="#555467">按编号去除重复日志</text>
     </g>
-    <g text-anchor="middle" font-size="17" font-weight="550">
-      <g fill="#fff" stroke="#d7d2e2">
-        <rect x="315" y="23" width="90" height="42" rx="10"/><rect x="431" y="23" width="95" height="42" rx="10"/>
-        <rect x="315" y="110" width="90" height="42" rx="10"/><rect x="431" y="110" width="95" height="42" rx="10"/>
-        <rect x="315" y="197" width="90" height="42" rx="10"/><rect x="431" y="197" width="95" height="42" rx="10"/>
+    <g transform="translate(596 108)">
+      <rect width="264" height="72" rx="13" fill="#fff" stroke="#dfdeeb"/>
+      <g transform="translate(16 18)">
+        <rect width="36" height="36" rx="11" fill="#e6f1f5"/>
+        <path d="M6.6 19h5l3.5-10 5.4 18 3.6-12 2.1 4h3.2" stroke="#417b91" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
       </g>
-      <g fill="#423c53">
-        <text x="360" y="50">领取</text><text x="478" y="50">交付</text>
-        <text x="360" y="137">领取</text><text x="478" y="137">交付</text>
-        <text x="360" y="224">领取</text><text x="478" y="224">交付</text>
+      <text x="66" y="30" font-size="18" font-weight="600" fill="#2d2941">观澜 · 测试</text>
+      <text x="66" y="54" font-size="16" fill="#555467">构造同文不同编号的样例</text>
+    </g>
+    <g transform="translate(212 214)">
+      <rect width="456" height="58" rx="13" fill="#fff" stroke="#dfdeeb"/>
+      <g transform="translate(16 11)">
+        <rect width="36" height="36" rx="11" fill="#e2f2ed"/>
+        <g stroke="#307867" stroke-width="1.8" fill="#b9e2d5" stroke-linecap="round">
+         <path d="M9 12v1c0 7 9 3 9 11 0-8 9-4 9-11v-1M18 12v12" fill="none"/>
+         <circle cx="9" cy="10" r="2.2"/><circle cx="18" cy="10" r="2.2"/><circle cx="27" cy="10" r="2.2"/>
+         <circle cx="18" cy="26" r="2.7"/>
+        </g>
       </g>
-      <g fill="#eee9f9" stroke="#dacef1">
-        <rect x="552" y="110" width="113" height="42" rx="10"/><rect x="552" y="197" width="113" height="42" rx="10"/>
+      <text x="66" y="35" font-size="18" font-weight="600" fill="#2d2941">合川 · 集成</text>
+      <text x="205" y="35" font-size="16" fill="#555467">合并改动，运行重连测试</text>
+    </g>
+    <g transform="translate(212 306)">
+      <rect width="456" height="58" rx="13" fill="#fff" stroke="#bed8c8"/>
+      <g transform="translate(16 11)">
+        <rect width="36" height="36" rx="11" fill="#e7f2e8"/>
+        <g stroke="#447854" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+         <path d="M26 18.5a9.4 9.4 0 1 1-7.7-10.2"/><path d="m12.3 17 4 4.1 7-7.1"/>
+        </g>
+        <path d="M26 5.9c.6 2.9 1.4 3.8 4.4 4.4-3 .6-3.8 1.5-4.4 4.4-.6-2.9-1.4-3.8-4.4-4.4 3-.6 3.8-1.5 4.4-4.4Z" fill="#5b9069"/>
       </g>
-      <g fill="#584182">
-        <text x="609" y="137">独立复核</text><text x="609" y="224">独立复核</text>
-      </g>
-      <g fill="#fff2dc" stroke="#efdab6">
-        <rect x="184" y="197" width="105" height="42" rx="10"/><rect x="691" y="197" width="113" height="42" rx="10"/>
-      </g>
-      <g fill="#865111">
-        <text x="237" y="224">开工核验</text><text x="748" y="224">终验核验</text>
-      </g>
-      <g fill="#e3f4ed" stroke="#bee2d6">
-        <rect x="830" y="23" width="110" height="42" rx="10"/><rect x="830" y="110" width="110" height="42" rx="10"/>
-        <rect x="830" y="197" width="110" height="42" rx="10"/>
-      </g>
-      <g fill="#18674f">
-        <text x="885" y="50">统筹验收</text><text x="885" y="137">统筹验收</text><text x="885" y="224">统筹验收</text>
-      </g>
+      <text x="66" y="35" font-size="18" font-weight="600" fill="#2d2941">明澈 · 评审</text>
+      <text x="205" y="35" font-size="16" fill="#555467">独立重放，核对顺序与条数</text>
     </g>
   </g>
 </svg>
