@@ -1421,7 +1421,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         if window.titlebarAppearsTransparent != onHome {
             window.titlebarAppearsTransparent = onHome
             window.titlebarSeparatorStyle = showToolbar ? .automatic : .none
-            window.backgroundColor = showToolbar ? .windowBackgroundColor : ProjectHome.sky
+            window.backgroundColor = showToolbar ? .windowBackgroundColor : ProjectHome.backgroundTop
         }
         if window.toolbar?.isVisible != showToolbar { window.toolbar?.isVisible = showToolbar }
         if let web, !web.isHidden {
@@ -1813,6 +1813,7 @@ if CommandLine.arguments.contains("--self-test") {
         precondition(droppedFolder(URL(string: "https://example.invalid/")) == nil)
         precondition(droppedFolder(URL(string: "file://remote/Users")) == nil && droppedFolder(URL(fileURLWithPath: "/")) == nil)
         precondition(recentPaths(["a", "b", "c", "d", "e", "f", "g"], adding: "b") == ["b", "a", "c", "d", "e", "f"])
+        guard ProjectHome.hasRoleIcons else { throw ClientError("无法读取启动页角色图标。") }
         for file in ["install.py", "plugins/agent-ensemble/agent-ensemble.pyz", "plugins/agent-ensemble/LICENSE",
                      "plugins/agent-ensemble/assets/icon.svg"] {
             guard let url = Bundle.main.resourceURL?.appendingPathComponent("Codex/" + file),

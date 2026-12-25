@@ -37,6 +37,24 @@ mkdir -p "$resources/Codex/$plugin/assets"
 )
 cp LICENSE "$resources/"
 cp 万籁有声.svg "$resources/Brand.svg"
+# Share the console's role symbols. Use the glyphs alone so the app can tint them in dark mode.
+python3 -B - "$resources" <<'PY'
+from pathlib import Path
+from xml.etree import ElementTree as ET
+import re, sys
+page = Path("万籁有声.html").read_text(encoding="utf-8")
+for name in ("云舟", "知微", "行简", "观澜", "明澈"):
+    match = re.search(fr'<symbol id="mark-{name}" (.*?)</symbol>', page, re.S)
+    if not match:
+        sys.exit(f"缺少角色图标 {name}")
+    icon = ET.fromstring('<svg width="36" height="36" ' + match[1] + '</svg>')
+    icon.set("xmlns", "http://www.w3.org/2000/svg")
+    for background in icon.findall("rect"):
+        icon.remove(background)
+    for shape in icon.findall(".//g[@stroke]/*[@fill]"):
+        shape.set("fill", "none")
+    ET.ElementTree(icon).write(Path(sys.argv[1]) / f"{name}.svg", encoding="utf-8")
+PY
 cat > "$contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

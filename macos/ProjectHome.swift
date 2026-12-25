@@ -56,10 +56,12 @@ struct HomeRecovery: Equatable {
 }
 
 struct ProjectHome: View {
-    static let sky = NSColor(name: nil) { appearance in
+    static var hasRoleIcons: Bool { Voice.all.allSatisfy { $0.image?.isValid == true } }
+
+    static let backgroundTop = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             ? NSColor(srgbRed: 0.10, green: 0.10, blue: 0.175, alpha: 1)
-            : NSColor(srgbRed: 0.932, green: 0.923, blue: 0.978, alpha: 1)
+            : NSColor(srgbRed: 0.968, green: 0.966, blue: 0.99, alpha: 1)
     }
 
     enum Action {
@@ -74,6 +76,8 @@ struct ProjectHome: View {
     let perform: (Action) -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var focus: String?
     @ViewState private var dragging = false
     @ViewState private var hovered: String?
     private var dark: Bool { scheme == .dark }
@@ -86,10 +90,12 @@ struct ProjectHome: View {
             let margin = min(80, max(32, (width - 670) * 0.2))
             let panel = min(532, width * 0.49 + 42)
             let left = width - panel - margin
+            let scale = min(1.08, left / 445, box.size.height / 580)
+            let center = CGPoint(x: (box.size.width - width + left) / 2, y: box.size.height / 2 - 36 * scale)
             HStack(spacing: 0) {
-                wordmark(scale: min(1.14, left / 415, box.size.height / 605))
+                ensemble(scale: scale)
                     .frame(width: left)
-                    .offset(y: -min(box.size.height * 0.16, 145))
+                    .offset(y: -36 * scale)
                 VStack(alignment: .leading, spacing: compact ? 16 : 22) {
                     actions
                     if !message.isEmpty { notice }
@@ -105,16 +111,16 @@ struct ProjectHome: View {
                 .disabled(busy)
                 .background {
                     let card = RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    card.fill(dark ? Color(red: 0.15, green: 0.146, blue: 0.20) : .white)
-                        .shadow(color: .black.opacity(dark ? 0.2 : 0.06), radius: 30, y: 12)
+                    card.fill(dark ? Color(red: 0.145, green: 0.141, blue: 0.201) : .white)
+                        .shadow(color: .black.opacity(dark ? 0.2 : 0.06), radius: 28, y: 10)
                         .overlay(card.strokeBorder(Color.primary.opacity(0.07)))
                 }
                 .padding(.trailing, margin)
             }
             .padding(.vertical, compact ? 22 : 42)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { Resonance(center: center, scale: scale, dark: dark, focus: focus) }
         }
-        .background { Landscape(dark: dark).accessibilityHidden(true) }
         .overlay {
             if dragging && !busy {
                 RoundedRectangle(cornerRadius: 16).strokeBorder(violet, lineWidth: 3).padding(8).allowsHitTesting(false)
@@ -258,19 +264,67 @@ struct ProjectHome: View {
         .padding(.horizontal, -8)
     }
 
-    private func wordmark(scale: CGFloat) -> some View {
-        VStack(spacing: 0) {
+    private func ensemble(scale: CGFloat) -> some View {
+        ZStack {
+            Circle().stroke(violet.opacity(0.19), lineWidth: 1)
+                .frame(width: 256 * scale, height: 256 * scale)
+            let active = Voice.all.first { $0.name == focus }
+            let echo = active.map { dark ? $0.nightColor : $0.color } ?? violet
+            ForEach([70, 86, 102], id: \.self) { radius in
+                Circle().stroke(echo.opacity((active == nil ? 0.16 : 0.31) - Double(radius - 70) / 370), lineWidth: 0.9)
+                    .frame(width: 2 * CGFloat(radius) * scale, height: 2 * CGFloat(radius) * scale)
+                    .scaleEffect(active == nil || reduceMotion ? 1 : 1.12)
+            }
             Image(nsImage: icon).renderingMode(dark ? .template : .original)
                 .resizable().interpolation(.high).scaledToFit()
-                .frame(width: 68 * scale, height: 68 * scale)
+                .frame(width: 58 * scale, height: 58 * scale)
                 .foregroundStyle(LinearGradient(colors: [violet, .white, violet], startPoint: .leading, endPoint: .trailing))
+                .frame(width: 108 * scale, height: 108 * scale)
+                .background(Circle().fill(dark ? Color(red: 0.219, green: 0.193, blue: 0.337) : .white)
+                    .shadow(color: echo.opacity(0.20), radius: 15, y: 5))
+                .overlay(Circle().strokeBorder(violet.opacity(0.15)))
                 .accessibilityHidden(true)
-            Text("万籁有声").font(.custom("Songti SC", size: 40 * scale)).fontWeight(.semibold)
-                .tracking(6 * scale).padding(.leading, 6 * scale).padding(.top, 14 * scale)
-            Text("Agent Ensemble").font(.system(size: 14 * scale, weight: .medium))
-                .tracking(1.75 * scale).opacity(0.72).padding(.top, 7 * scale)
+            ForEach(Voice.all, id: \.name) { voice in
+                let highlighted = focus == voice.name
+                let tint = dark ? voice.nightColor : voice.color
+                let textOffset: CGFloat = voice.y > 0 ? 37 : -37
+                ZStack {
+                    Text(highlighted ? voice.label : voice.duty)
+                        .font(.system(size: max(11, 12.5 * scale), weight: .medium))
+                        .foregroundColor(highlighted ? violet : .primary.opacity(0.70))
+                        .fixedSize().offset(y: textOffset * scale)
+                        .accessibilityHidden(true)
+                    (voice.image.map(Image.init(nsImage:)) ?? Image(systemName: "person"))
+                        .renderingMode(dark ? .template : .original)
+                        .resizable().interpolation(.high)
+                        .frame(width: 36 * scale, height: 36 * scale)
+                        .foregroundColor(tint)
+                        .padding(3.5 * scale)
+                        .background(Circle().fill(voice.color.opacity(highlighted ? 0.17 : 0.05)))
+                        .background(Circle().fill(dark ? Color(red: 0.16, green: 0.15, blue: 0.235) : .white)
+                            .shadow(color: violet.opacity(0.14), radius: 7, y: 3))
+                        .overlay(Circle().strokeBorder(voice.color.opacity(highlighted ? 0.8 : 0.23)))
+                        .scaleEffect(highlighted && !reduceMotion ? 1.08 : 1)
+                        .contentShape(Circle())
+                        .onHover { inside in
+                            if inside { focus = voice.name }
+                            else if focus == voice.name { focus = nil }
+                        }
+                        .accessibilityLabel(voice.label)
+                }
+                .offset(x: voice.x * scale, y: voice.y * scale)
+            }
+            VStack(spacing: 6 * scale) {
+                Text("万籁有声").font(.custom("Songti SC", size: 39 * scale)).fontWeight(.semibold)
+                    .tracking(6 * scale).padding(.leading, 6 * scale)
+                Text("Agent Ensemble").font(.system(size: 14 * scale, weight: .medium))
+                    .tracking(1.75 * scale).opacity(0.72)
+            }
+            .foregroundColor(dark ? .white : Color(red: 0.22, green: 0.17, blue: 0.34))
+            .offset(y: 205 * scale)
         }
-        .foregroundColor(dark ? .white : Color(red: 0.22, green: 0.17, blue: 0.34))
+        .frame(width: 306 * scale, height: 306 * scale)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focus)
     }
 }
 
@@ -287,84 +341,95 @@ private struct HomeButton: ButtonStyle {
     }
 }
 
-// Scale the sun and sail uniformly while the mountains extend across the window.
-private struct Landscape: View {
+// One stroke per role with a few lighter echoes. Paths are built once in point coordinates.
+private struct Voice {
+    let name, duty: String
+    let color, nightColor: Color
+    let x, y: CGFloat
+    let image: NSImage?
+    let traces: [Path]
+    var label: String { "\(name) · \(duty)" }
+    static let extent: CGFloat = 217
+
+    init(_ name: String, _ duty: String, _ color: Color, _ x: CGFloat, _ y: CGFloat,
+         amplitude: CGFloat, period: CGFloat, phase: CGFloat) {
+        self.name = name
+        self.duty = duty
+        self.color = color
+        nightColor = Color(nsColor: NSColor(color).blended(withFraction: 0.42, of: .white) ?? .white)
+        self.x = x
+        self.y = y
+        image = Bundle.main.url(forResource: name, withExtension: "svg").flatMap { NSImage(contentsOf: $0) }
+        traces = (-1...1).map { step in
+            var trace = Path()
+            let echo = CGFloat(step) * 0.72
+            for t in stride(from: -Self.extent, through: Self.extent, by: 2) {
+                let envelope = exp(-pow((abs(t) - 109) / 95, 2))
+                let wave = sin(t / period + phase + echo * 0.48)
+                let point = CGPoint(x: t, y: (amplitude + 10 * echo) * envelope * wave)
+                if trace.isEmpty { trace.move(to: point) } else { trace.addLine(to: point) }
+            }
+            return trace
+        }
+    }
+
+    static let all = [
+        Voice("云舟", "统筹", Color(red: 0.48, green: 0.38, blue: 0.81), 0, -128, amplitude: 64, period: 31, phase: 0),
+        Voice("知微", "分析", Color(red: 0.28, green: 0.53, blue: 0.84), -116, -54, amplitude: 48, period: 33, phase: 1.9),
+        Voice("行简", "开发", Color(red: 0.67, green: 0.43, blue: 0.83), -78, 101, amplitude: 60, period: 35, phase: -1.2),
+        Voice("观澜", "测试", Color(red: 0.22, green: 0.65, blue: 0.73), 78, 101, amplitude: 48, period: 37, phase: 0.95),
+        Voice("明澈", "评审", Color(red: 0.30, green: 0.67, blue: 0.54), 116, -54, amplitude: 35, period: 39, phase: -2.2)
+    ]
+}
+
+// Sound traces meet under the brand mark. No audio, timers or project access.
+private struct Resonance: View {
+    let center: CGPoint
+    let scale: CGFloat
     let dark: Bool
+    let focus: String?
 
     var body: some View {
         Canvas { context, size in
-            let w = size.width, h = size.height, unit = min(w / 1100, h / 730)
-            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: w*x, y: h*y) }
-            let ink = dark ? Color(red: 0.055, green: 0.05, blue: 0.14) : Color(red: 0.245, green: 0.19, blue: 0.405)
-            let light = dark ? Color(red: 0.84, green: 0.82, blue: 1) : .white
-            let sky = dark ? [Color(nsColor: ProjectHome.sky), Color(red: 0.27, green: 0.255, blue: 0.40),
-                              Color(red: 0.46, green: 0.41, blue: 0.56), Color(red: 0.17, green: 0.165, blue: 0.29)] :
-                             [Color(nsColor: ProjectHome.sky), Color(red: 0.987, green: 0.98, blue: 0.987),
-                              Color(red: 1, green: 0.953, blue: 0.913), Color(red: 0.765, green: 0.758, blue: 0.877)]
-            let rect = Path(CGRect(origin: .zero, size: size))
-            context.fill(rect, with: .linearGradient(Gradient(colors: sky), startPoint: .zero, endPoint: point(0, 1)))
-            let sun = point(0.327, 0.59), radius = 32 * unit
-            let glow = dark ? light : Color(red: 1, green: 0.62, blue: 0.38)
-            context.fill(rect, with: .radialGradient(Gradient(colors: [glow.opacity(0.17), .clear]),
-                                                     center: sun, startRadius: 0, endRadius: 6 * radius))
-            let disc = CGRect(x: sun.x-radius, y: sun.y-radius, width: 2*radius, height: 2*radius)
-            context.fill(Path(ellipseIn: disc), with: .linearGradient(Gradient(colors: [glow.opacity(0.93), glow.opacity(0.42)]),
-                                                                      startPoint: point(0.327,0.54), endPoint: point(0.327,0.64)))
-            func ridge(_ heights: [CGFloat], opacity: Double, base: CGFloat) {
-                var path = Path()
-                path.move(to: point(0, base))
-                for i in 0...800 {
-                    let x = CGFloat(i) / 800, u = x * CGFloat(heights.count-1)
-                    let j = min(Int(u), heights.count-2), t = u-CGFloat(j)
-                    let drift = sin(x*169+base*17) + sin(x*313)/2 + sin(x*677)/3 + sin(x*1543)/5
-                    let y = heights[j] + (heights[j+1]-heights[j])*(t - sin(t*2*CGFloat.pi) * 0.068)
-                    path.addLine(to: point(x, y + drift * 0.0044))
+            let paper = Path(CGRect(origin: .zero, size: size))
+            let indigo = Color(red: 0.54, green: 0.43, blue: 0.93)
+            let blue = Color(red: 0.28, green: 0.7, blue: 0.91)
+            let base = dark ? Color(red: 0.086, green: 0.083, blue: 0.135) : Color(red: 0.994, green: 0.994, blue: 1)
+            context.fill(paper, with: .linearGradient(Gradient(colors: [Color(nsColor: ProjectHome.backgroundTop), base]),
+                                                         startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+            func haze(_ color: Color, x: CGFloat, y: CGFloat, radius: CGFloat) {
+                context.fill(paper, with: .radialGradient(Gradient(colors: [color, color.opacity(0)]),
+                             center: CGPoint(x: x, y: y), startRadius: 0, endRadius: radius * scale))
+            }
+            haze(indigo.opacity(dark ? 0.19 : 0.13), x: center.x-24, y: center.y-12, radius: 330)
+            haze(blue.opacity(dark ? 0.12 : 0.09), x: 0, y: center.y+100, radius: 290)
+            haze(indigo.opacity(dark ? 0.1 : 0.09), x: size.width*0.8, y: size.height, radius: 490)
+            context.translateBy(x: center.x, y: center.y)
+            context.scaleBy(x: scale, y: scale)
+            let bars = stride(from: -203, through: 203, by: 5)
+            for i in bars where abs(i) > 53 {
+                let x = CGFloat(i)
+                let envelope = exp(-pow((abs(x) - 92) / 75, 2))
+                let h = (10 + 14 * abs(cos(x * 0.73)) + 24 * abs(sin(x / 19))) * envelope
+                let bar = CGRect(x: x, y: -h, width: 2.6, height: 2*h)
+                context.fill(Path(roundedRect: bar, cornerRadius: 1.2), with: .color(indigo.opacity(focus == nil ? 0.17 : 0.09)))
+            }
+            for voice in Voice.all {
+                let active = focus == voice.name
+                let color = dark ? voice.nightColor : voice.color
+                let fade = Gradient(stops: [
+                    .init(color: color.opacity(0), location: 0), .init(color: color, location: 0.2),
+                    .init(color: color, location: 0.8), .init(color: color.opacity(0), location: 1)
+                ])
+                let stroke = GraphicsContext.Shading.linearGradient(fade, startPoint: CGPoint(x: -Voice.extent, y: 0),
+                                                                    endPoint: CGPoint(x: Voice.extent, y: 0))
+                for (i, trace) in voice.traces.enumerated() {
+                    let primary = i == voice.traces.count / 2
+                    context.opacity = (primary ? 0.72 : 0.25) * (active ? 1.38 : focus == nil ? 1 : 0.18)
+                    context.stroke(trace, with: stroke, lineWidth: primary ? (active ? 2.1 : 1.4) : 0.8)
                 }
-                path.addLine(to: point(1, base))
-                path.closeSubpath()
-                let gradient = Gradient(colors: [ink.opacity(opacity), ink.opacity(opacity * 0.04)])
-                context.fill(path, with: .linearGradient(gradient, startPoint: point(0, heights.min()!), endPoint: point(0, base)))
             }
-            ridge([0.54,0.58,0.57,0.62,0.60,0.66,0.64,0.67,0.69,0.66,0.63,0.64,0.58,0.61,0.63,0.58,0.53,0.56,0.50,0.56,0.49,0.51,0.45],
-                  opacity: 0.24, base: 0.78)
-            ridge([0.51,0.57,0.63,0.65,0.68,0.67,0.72,0.73,0.70,0.67,0.69,0.62,0.61,0.64,0.63,0.56,0.59,0.55,0.57,0.49],
-                  opacity: 0.39, base: 0.79)
-            ridge([0.63,0.67,0.665,0.714,0.738,0.759,0.76,0.75,0.74,0.73,0.76,0.735,0.68,0.70,0.66,0.673,0.62,0.55],
-                  opacity: 0.57, base: 0.805)
-            ridge([0.81,0.82,0.81,0.80,0.806,0.786,0.78,0.75,0.704,0.738,0.675,0.72,0.704,0.65,0.683,0.64,0.59],
-                  opacity: 0.66, base: 0.819)
-            for i in 0..<110 {
-                let t = CGFloat(i)
-                let x = 0.48 + sin(t*1.86)*0.47, y = 0.812+t*0.0018
-                let line = CGRect(x: w*x, y: h*y, width: w*(0.009+0.055*abs(sin(t))), height: unit*0.8)
-                context.fill(Path(line), with: .color(light.opacity(0.33)))
-            }
-            ridge([0.695,0.75,0.793,0.814,0.861,0.899,0.94,1.04,1.05,1.06,1.06,1.06,1.06,1.02,0.95,0.84,0.81,0.74,0.72],
-                  opacity: 0.82, base: 1.05)
-            ridge([0.793,0.858,0.891,0.954,1.01,1.04,1.1,1.1,1.1,1.1,1.1,1.04,0.994,0.96,0.88,0.846],
-                  opacity: 0.87, base: 1.18)
-            let detail = dark ? light : ink
-            for (x, y, span) in [(0.146,0.537,8.0), (0.164,0.526,5.8), (0.171,0.546,4.0)] {
-                let center = point(x,y), r = span * unit
-                var bird = Path()
-                bird.move(to: CGPoint(x: center.x-r, y: center.y-r*0.32))
-                bird.addQuadCurve(to: center, control: CGPoint(x: center.x-r*0.4, y: center.y-r*0.42))
-                bird.addQuadCurve(to: CGPoint(x: center.x+r, y: center.y-r*0.62),
-                                  control: CGPoint(x: center.x+r*0.3, y: center.y-r*0.6))
-                context.stroke(bird, with: .color(detail.opacity(0.58)), lineWidth: unit)
-            }
-            context.translateBy(x: 0.33*w, y: 0.869*h)
-            context.scaleBy(x: unit, y: unit)
-            var boat = Path()
-            boat.move(to: CGPoint(x: -23, y: 0))
-            boat.addQuadCurve(to: CGPoint(x: 23, y: -2), control: CGPoint(x: 0, y: 3))
-            boat.addQuadCurve(to: CGPoint(x: -23, y: 0), control: CGPoint(x: 0, y: 11))
-            boat.move(to: CGPoint(x: 1, y: -2))
-            boat.addLine(to: CGPoint(x: 1, y: -39))
-            boat.addQuadCurve(to: CGPoint(x: -12, y: -2), control: CGPoint(x: -4, y: -14))
-            boat.closeSubpath()
-            context.fill(boat, with: .color(detail.opacity(0.82)))
-            context.fill(Path(CGRect(x: -13, y: 9, width: 23, height: 1)), with: .color(detail.opacity(0.48)))
         }
+        .accessibilityHidden(true)
     }
 }
