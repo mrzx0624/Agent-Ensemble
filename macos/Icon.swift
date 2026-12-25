@@ -42,8 +42,7 @@ func compactPNG(_ png: Data, pixels: Int) -> Data {
 guard let mark = NSImage(contentsOfFile: CommandLine.arguments[1]) else {
     fatalError("无法读取万籁有声图标")
 }
-let base = NSColor(srgbRed: 0.942, green: 0.928, blue: 0.995, alpha: 1)
-let wash = NSGradient(starting: .white, ending: base)!
+let base = NSColor(srgbRed: 0.985, green: 0.981, blue: 1, alpha: 1)
 for (points, plain, retina) in [(16, "icp4", "ic11"), (32, "icp5", "ic12"),
                                 (128, "ic07", "ic13"), (256, "ic08", "ic14"), (512, "ic09", "ic10")] {
     for (scale, tag) in [(1, plain), (2, retina)] {
@@ -57,14 +56,15 @@ for (points, plain, retina) in [(16, "icp4", "ic11"), (32, "icp5", "ic12"),
         context.cgContext.scaleBy(x: CGFloat(pixels) / 1024, y: CGFloat(pixels) / 1024)
         let tile = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824),
                                 xRadius: 191, yRadius: 191)
-        wash.draw(in: tile, angle: -90)
+        base.setFill()
+        tile.fill()
         NSColor(srgbRed: 0.48, green: 0.40, blue: 0.70, alpha: 0.22).setStroke()
         tile.lineWidth = 4
         tile.stroke()
-        // 16、32 像素图标的声柱区分别占 10、20 像素，两侧留白对齐整像素。
-        // 大图略下移，平衡圆顶和笔尖的视觉重量。
+        // 各尺寸均居中并对齐整像素，避免细笔锋在缩放时发虚。
+        let inset: CGFloat = pixels <= 32 ? 192 : 184
         context.imageInterpolation = .high
-        mark.draw(in: NSRect(x: 192, y: pixels <= 32 ? 192 : 176, width: 640, height: 640))
+        mark.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024).insetBy(dx: inset, dy: inset))
         NSGraphicsContext.restoreGraphicsState()
         let png = bitmap.representation(using: .png, properties: [:])!
         icons.append(chunk(tag, compactPNG(png, pixels: pixels)))

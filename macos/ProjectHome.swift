@@ -321,17 +321,22 @@ struct ProjectHome: View {
                 .frame(width: 256 * scale, height: 256 * scale)
             let active = Voice.all.first { $0.name == focus }
             let echo = active.map { dark ? $0.nightColor : $0.color } ?? violet
-            ForEach([70, 86, 102], id: \.self) { radius in
-                Circle().stroke(echo.opacity((active == nil ? 0.16 : 0.31) - Double(radius - 70) / 370), lineWidth: 0.9)
-                    .frame(width: 2 * CGFloat(radius) * scale, height: 2 * CGFloat(radius) * scale)
-                    .scaleEffect(active == nil || reduceMotion ? 1 : 1.12)
-            }
-            Image(nsImage: icon).renderingMode(dark ? .template : .original)
+            Circle().stroke(echo.opacity(active == nil ? 0.14 : 0.32), lineWidth: 1)
+                .frame(width: 158 * scale, height: 158 * scale)
+                .scaleEffect(active == nil || reduceMotion ? 1 : 1.12)
+            let mark = Image(nsImage: icon)
+            mark.renderingMode(.original)
                 .resizable().interpolation(.high).scaledToFit()
-                .frame(width: 58 * scale, height: 58 * scale)
-                .foregroundStyle(LinearGradient(colors: [violet, .white, violet], startPoint: .leading, endPoint: .trailing))
+                .overlay {
+                    if dark {
+                        mark.renderingMode(.template).resizable().scaledToFit()
+                            .foregroundStyle(.white.opacity(0.4))
+                    }
+                }
+                .frame(width: 62 * scale, height: 62 * scale)
+                .scaleEffect(active == nil || reduceMotion ? 1 : 1.07)
                 .frame(width: 108 * scale, height: 108 * scale)
-                .background(Circle().fill(dark ? Color(red: 0.219, green: 0.193, blue: 0.337) : .white)
+                .background(Circle().fill(dark ? Color(red: 0.105, green: 0.095, blue: 0.19) : .white)
                     .shadow(color: echo.opacity(0.20), radius: 15, y: 5))
                 .overlay(Circle().strokeBorder(violet.opacity(0.15)))
                 .accessibilityHidden(true)
@@ -389,13 +394,13 @@ private struct HomeButton: ButtonStyle {
     }
 }
 
-// One stroke per role with a few lighter echoes. Paths are built once in point coordinates.
+// Each role has a single waveform, built once in point coordinates.
 private struct Voice {
     let name, duty: String
     let color, nightColor: Color
     let x, y: CGFloat
     let image: NSImage?
-    let traces: [Path]
+    let trace: Path
     var label: String { name == duty ? duty : "\(name) · \(duty)" }
     static let extent: CGFloat = 217
 
@@ -422,16 +427,12 @@ private struct Voice {
         nightColor = Color(nsColor: NSColor(color).blended(withFraction: 0.42, of: .white) ?? .white)
         self.x = x
         self.y = y
-        traces = (-1...1).map { step in
-            var trace = Path()
-            let echo = CGFloat(step) * 0.72
+        trace = Path { line in
             for t in stride(from: -Self.extent, through: Self.extent, by: 2) {
                 let envelope = exp(-pow((abs(t) - 109) / 95, 2))
-                let wave = sin(t / period + phase + echo * 0.48)
-                let point = CGPoint(x: t, y: (amplitude + 10 * echo) * envelope * wave)
-                if trace.isEmpty { trace.move(to: point) } else { trace.addLine(to: point) }
+                let point = CGPoint(x: t, y: amplitude * envelope * sin(t / period + phase))
+                if line.isEmpty { line.move(to: point) } else { line.addLine(to: point) }
             }
-            return trace
         }
     }
 
@@ -468,14 +469,6 @@ private struct Resonance: View {
             haze(indigo.opacity(dark ? 0.1 : 0.09), x: size.width*0.8, y: size.height, radius: 490)
             context.translateBy(x: center.x, y: center.y)
             context.scaleBy(x: scale, y: scale)
-            let bars = stride(from: -203, through: 203, by: 5)
-            for i in bars where abs(i) > 53 {
-                let x = CGFloat(i)
-                let envelope = exp(-pow((abs(x) - 92) / 75, 2))
-                let h = (10 + 14 * abs(cos(x * 0.73)) + 24 * abs(sin(x / 19))) * envelope
-                let bar = CGRect(x: x, y: -h, width: 2.6, height: 2*h)
-                context.fill(Path(roundedRect: bar, cornerRadius: 1.2), with: .color(indigo.opacity(focus == nil ? 0.17 : 0.09)))
-            }
             for voice in Voice.all {
                 let active = focus == voice.name
                 let color = dark ? voice.nightColor : voice.color
@@ -485,11 +478,8 @@ private struct Resonance: View {
                 ])
                 let stroke = GraphicsContext.Shading.linearGradient(fade, startPoint: CGPoint(x: -Voice.extent, y: 0),
                                                                     endPoint: CGPoint(x: Voice.extent, y: 0))
-                for (i, trace) in voice.traces.enumerated() {
-                    let primary = i == voice.traces.count / 2
-                    context.opacity = (primary ? 0.72 : 0.25) * (active ? 1.38 : focus == nil ? 1 : 0.18)
-                    context.stroke(trace, with: stroke, lineWidth: primary ? (active ? 2.1 : 1.4) : 0.8)
-                }
+                context.opacity = active ? 1 : focus == nil ? 0.62 : 0.14
+                context.stroke(voice.trace, with: stroke, lineWidth: active ? 2.1 : 1.35)
             }
         }
         .accessibilityHidden(true)

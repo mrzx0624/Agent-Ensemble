@@ -1,19 +1,8 @@
 <svg width="1024" height="1024" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" fill="none" role="img" aria-labelledby="title">
   <title id="title">万籁有声 · Agent Ensemble</title>
-  <defs>
-    <linearGradient id="reedSide" x2="0" y2="1">
-      <stop stop-color="#82B9F7"/><stop offset="1" stop-color="#526FD0"/>
-    </linearGradient>
-    <linearGradient id="reedMid" x2="0" y2="1">
-      <stop stop-color="#898DF2"/><stop offset="1" stop-color="#5049C6"/>
-    </linearGradient>
-    <linearGradient id="reedLead" x2="0" y2="1">
-      <stop stop-color="#9461E1"/><stop offset="1" stop-color="#492398"/>
-    </linearGradient>
-  </defs>
-  <path fill="url(#reedSide)" d="M1 29Q1 23 7 21Q9 20.5 9 23V36Q9 38.25 5 42Q1 38.25 1 36zM63 29Q63 23 57 21Q55 20.5 55 23V36Q55 38.25 59 42Q63 38.25 63 36z"/>
-  <path fill="url(#reedMid)" d="M13 21.5Q13 14 20.5 12Q22.5 11.5 22.5 14V42Q22.5 45.5 17.75 51Q13 45.5 13 42zM51 21.5Q51 14 43.5 12Q41.5 11.5 41.5 14V42Q41.5 45.5 46.25 51Q51 45.5 51 42z"/>
-  <path fill="url(#reedLead)" d="M26.5 8.5a5.5 5.5 0 0 1 11 0V49Q37.5 53.5 32 61Q26.5 53.5 26.5 49z"/>
-  <path fill="#FFF" opacity=".20" d="M1 36Q1 38.25 5 42V33.5zM55 36Q55 38.25 59 42V33.5zM13 42Q13 45.5 17.75 51V38.25zM41.5 42Q41.5 45.5 46.25 51V38.25zM26.5 49Q26.5 53.5 32 61V44z"/>
-  <path fill="#211247" opacity=".28" d="M9 36Q9 38.25 5 42V33.5zM63 36Q63 38.25 59 42V33.5zM22.5 42Q22.5 45.5 17.75 51V38.25zM51 42Q51 45.5 46.25 51V38.25zM37.5 49Q37.5 53.5 32 61V44z"/>
+  <path fill="#9CAFE0" d="M1 24a4 4 0 0 1 8 0v9l-4 8-4-8zm54 0a4 4 0 0 1 8 0v9l-4 8-4-8z"/>
+  <path fill="#797AC2" d="M13.5 16a4.5 4.5 0 0 1 9 0v23L18 50l-4.5-11zm28 0a4.5 4.5 0 0 1 9 0v23L46 50l-4.5-11z"/>
+  <path fill="#574492" d="M27 8a5 5 0 0 1 10 0v38l-5 15-5-15z"/>
+  <path fill="#25183D" opacity=".20" d="M5 41V31l4-2v4zM18 50V36.5l4.5-2.5v5zM32 61V43l5-3v6zM46 50V36.5l4.5-2.5v5zM59 41V31l4-2v4z"/>
+  <path fill="#FFF" opacity=".10" d="M5 41V31l-4 2zM18 50V36.5l-4.5 2.5zM32 61V43l-5 3zM46 50V36.5l-4.5 2.5zM59 41V31l-4 2z"/>
 </svg>
