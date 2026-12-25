@@ -58,7 +58,7 @@
 </script>
 <!-- appearance -->
 <title>万籁有声 · Agent Ensemble</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIHZpZXdCb3g9IjAgMCA2NCA2NCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsbGVkYnk9InRpdGxlIj4KICA8dGl0bGUgaWQ9InRpdGxlIj7kuIfnsYHmnInlo7AgwrcgQWdlbnQgRW5zZW1ibGU8L3RpdGxlPgogIDxkZWZzPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJpbmsiIHgxPSIwIiB5MT0iMCIgeDI9Ii44NSIgeTI9IjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjOTk4MEUzIi8+PHN0b3Agb2Zmc2V0PSIuNDgiIHN0b3AtY29sb3I9IiM2NjRCQzAiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMzNTI3NzMiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxwYXRoIGZpbGw9InVybCgjaW5rKSIgZD0iTTMyIDBDNDYgMCA1My41IDAgNTguNyA1LjNTNjQgMTggNjQgMzJzMCAyMS41LTUuMyAyNi43UzQ2IDY0IDMyIDY0cy0yMS41IDAtMjYuNy01LjNTMCA0NiAwIDMyIDAgMTAuNSA1LjMgNS4zIDE4IDAgMzIgMFoiLz4KICA8ZyBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS13aWR0aD0iNSI+CiAgICA8cGF0aCBzdHJva2U9IiNDRUJGRkYiIGQ9Ik0xMCAzM3E0LTEgNS02TTU0IDMxcS00IDEtNSA2Ii8+CiAgICA8cGF0aCBzdHJva2U9IiNGMkVGRkYiIGQ9Ik0xNCA0MWMxMC0zIDYtMTggMTUtMjJNNTAgMjNjLTEwIDMtNiAxOC0xNSAyMiIvPgogICAgPHBhdGggc3Ryb2tlPSIjRkZGIiBzdHJva2Utd2lkdGg9IjUuNSIgZD0iTTIzIDQ4QzM1IDQyIDI5IDIyIDQxIDE2Ii8+CiAgPC9nPgo8L3N2Zz4=">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHZpZXdCb3g9IjAgMCA2NCA2NCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIiBmaWxsPSJub25lIiByb2xlPSJpbWciIGFyaWEtbGFiZWxsZWRieT0idGl0bGUiPgogIDx0aXRsZSBpZD0idGl0bGUiPuS4h+exgeacieWjsCDCtyBBZ2VudCBFbnNlbWJsZTwvdGl0bGU+CiAgIDxwYXRoIGZpbGw9IiNBNTk2QzUiIGQ9Ik0xIDI0YTQgNCAwIDAgMSA4IDB2OWwtNCA4LTQtOHptNTQgMGE0IDQgMCAwIDEgOCAwdjlsLTQgOC00LTh6Ii8+CiAgIDxwYXRoIGZpbGw9IiM3ODY2OUYiIGQ9Ik0xMy41IDE2YTQuNSA0LjUgMCAwIDEgOSAwdjIzTDE4IDUwbC00LjUtMTF6bTI4IDBhNC41IDQuNSAwIDAgMSA5IDB2MjNMNDYgNTBsLTQuNS0xMXoiLz4KICAgPHBhdGggZmlsbD0iIzQ5M0I3MCIgZD0iTTI3IDhhNSA1IDAgMCAxIDEwIDB2MzhsLTUgMTUtNS0xNXoiLz4KICAgPHBhdGggZmlsbD0iIzI1MTgzRCIgb3BhY2l0eT0iLjE5IiBkPSJNNSA0MXYtOWw0LTN2NHptMTMgOVYzN2w0LjUtM3Y1em0xNCAxMVY0M2w1LTN2NnptMTQtMTFWMzdsNC41LTN2NXptMTMtOXYtOWw0LTN2NHoiLz4KICA8L3N2Zz4K">
 <style>
 :root{
  color-scheme:light;--bg:#f7f7f9;--fg:#24232c;--sub:#62616e;--dim:#6e6d79;--line:#e6e5eb;--accent:#5d4b89;--tint:#f0edf8;--stroke:#dad9e3;
@@ -503,6 +503,7 @@ textarea{resize:vertical}
  }
  :root[data-theme="dark"] :is(header,.workspace,.member,.log,.empty,.stream,#control,.modalHead,.indexTabs .selected){background:var(--paper)}
  :root[data-theme="dark"] :is(.brand,#play){color:var(--fg)}
+ :root[data-theme="dark"] .brand svg{filter:brightness(1.65) contrast(.82)}
  :root[data-theme="dark"] :is(.brand,#play):hover{color:var(--accent)}
  :root[data-theme="dark"] :is(#pick .ico,.stepBody,.entry p){color:var(--sub)}
  :root[data-theme="dark"] :is(.iconbtn:hover,.textBtn:hover,.plan:hover,.speed,.level,.role,.downstream .via,.subbox){background:var(--raised);color:var(--fg)}
@@ -685,19 +686,12 @@ textarea{resize:vertical}
 <!-- role-marks -->
 <header><div class="bar">
  <button class="brand" data-page="desk" aria-label="万籁有声 · Agent Ensemble 首页" title="万籁有声 · Agent Ensemble">
-  <svg aria-hidden="true" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="ink" x1="0" y1="0" x2=".85" y2="1">
-      <stop stop-color="#9980E3"/><stop offset=".48" stop-color="#664BC0"/><stop offset="1" stop-color="#352773"/>
-    </linearGradient>
-  </defs>
-  <path fill="url(#ink)" d="M32 0C46 0 53.5 0 58.7 5.3S64 18 64 32s0 21.5-5.3 26.7S46 64 32 64s-21.5 0-26.7-5.3S0 46 0 32 0 10.5 5.3 5.3 18 0 32 0Z"/>
-  <g fill="none" stroke-linecap="round" stroke-width="5">
-    <path stroke="#CEBFFF" d="M10 33q4-1 5-6M54 31q-4 1-5 6"/>
-    <path stroke="#F2EFFF" d="M14 41c10-3 6-18 15-22M50 23c-10 3-6 18-15 22"/>
-    <path stroke="#FFF" stroke-width="5.5" d="M23 48C35 42 29 22 41 16"/>
-  </g>
-</svg><span>万籁有声<small lang="en">Agent Ensemble</small></span>
+  <svg aria-hidden="true" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" fill="none">
+   <path fill="#A596C5" d="M1 24a4 4 0 0 1 8 0v9l-4 8-4-8zm54 0a4 4 0 0 1 8 0v9l-4 8-4-8z"/>
+   <path fill="#78669F" d="M13.5 16a4.5 4.5 0 0 1 9 0v23L18 50l-4.5-11zm28 0a4.5 4.5 0 0 1 9 0v23L46 50l-4.5-11z"/>
+   <path fill="#493B70" d="M27 8a5 5 0 0 1 10 0v38l-5 15-5-15z"/>
+   <path fill="#25183D" opacity=".19" d="M5 41v-9l4-3v4zm13 9V37l4.5-3v5zm14 11V43l5-3v6zm14-11V37l4.5-3v5zm13-9v-9l4-3v4z"/>
+  </svg><span>万籁有声<small lang="en">Agent Ensemble</small></span>
  </button>
  <nav id="nav" aria-label="页面"></nav>
  <div class="tools row">

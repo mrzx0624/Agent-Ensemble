@@ -33,7 +33,10 @@ const rehearsal=fs.readFileSync(path.join(__dirname,'../万籁有声.html'),'utf
 const brandIcon=fs.readFileSync(path.join(__dirname,'../万籁有声.svg'),'utf8').trim();
 const favicon=rehearsal.match(/<link rel="icon"[^>]*;base64,([^"]+)"/)[1];
 assert.equal(Buffer.from(favicon,'base64').toString().trim(),brandIcon);
-assert.ok(rehearsal.includes(brandIcon.slice(brandIcon.indexOf('<defs>'),brandIcon.indexOf('</svg>'))));
+const brandDrawing=svg=>svg.match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/)[1].replace(/<title\b[^>]*>[^<]*<\/title>/,'').trim();
+const inlineBrand=rehearsal.match(/<button class="brand"[^>]*>([\s\S]*?)<\/button>/)[1];
+assert.ok(brandDrawing(brandIcon));
+assert.equal(brandDrawing(inlineBrand),brandDrawing(brandIcon));
 // 启动时就要设置配色。切换外观只改根节点，不重新加载控制台或任务。
 function appearancePage(saved,systemDark,native=false){
   const dataset={},meta={content:'#fafafc'},sent=[];

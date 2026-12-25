@@ -53,8 +53,14 @@ for (points, plain, retina) in [(16, "icp4", "ic11"), (32, "icp5", "ic12"),
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
         context.cgContext.scaleBy(x: CGFloat(pixels) / 1024, y: CGFloat(pixels) / 1024)
-        context.imageInterpolation = .high
-        mark.draw(in: NSRect(x: 100, y: 100, width: 824, height: 824))
+        NSColor(red: 0.98, green: 0.97, blue: 1, alpha: 1).setFill()
+        let tile = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824),
+                                xRadius: 184, yRadius: 184)
+        tile.fill()
+        NSColor(red: 0.77, green: 0.74, blue: 0.86, alpha: 0.7).setStroke()
+        tile.lineWidth = 4
+        tile.stroke()
+        mark.draw(in: NSRect(x: 182, y: 182, width: 660, height: 660))
         NSGraphicsContext.restoreGraphicsState()
         let png = bitmap.representation(using: .png, properties: [:])!
         icons.append(chunk(tag, compactPNG(png, pixels: pixels)))
