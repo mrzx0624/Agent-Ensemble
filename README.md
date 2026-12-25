@@ -2,11 +2,12 @@
   <img src="万籁有声.svg" width="60" height="60" alt="">
 </p>
 <h1 align="center">万籁有声 · Agent Ensemble</h1>
-<p align="center"><strong>用一句话发起开发任务，在本机查看角色分工、实时对话和独立复核结果。</strong></p>
+<p align="center"><strong>用一句话发起开发任务，在桌面客户端或 Web 控制台查看角色分工、实时对话和复核结果。</strong></p>
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
   <a href="#查看分工与交接">分工示例</a> ·
-  <a href="#macos-客户端">macOS</a> ·
+  <a href="#web-控制台">Web 控制台</a> ·
+  <a href="#桌面客户端">桌面客户端</a> ·
   <a href="#codex-原生插件">Codex 插件</a> ·
   <a href="#dsh-与其他-agent">DSH</a> ·
   <a href="docs/guide.md">使用指南</a>
@@ -14,9 +15,9 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/home-dark.jpg">
-  <img src="docs/home-light.jpg" width="100%" alt="万籁有声 Mac 启动页。左侧是五位示例角色，右侧可打开文件夹、新建项目，或从 Codex、DSH 和最近项目进入。">
+  <img src="docs/home-light.jpg" width="100%" alt="万籁有声桌面客户端启动页。左侧是五位示例角色，右侧可打开文件夹、新建项目，或从 Codex、DSH 和最近项目进入。">
 </picture>
-<p align="center"><sub>Mac 启动页，使用示例项目。<a href="docs/home-light.jpg">浅色</a> · <a href="docs/home-dark.jpg">深色</a></sub></p>
+<p align="center"><sub>桌面客户端启动页 · 示例项目 · <a href="docs/home-light.jpg">浅色</a> · <a href="docs/home-dark.jpg">深色</a></sub></p>
 
 你选择项目和 Agent，万籁有声根据需求安排工作。简单问题可以直接分析，涉及多个模块时按依赖拆分、并行处理。普通独立任务通过另一个会话的复核后，控制台会直接展示报告或候选补丁。**是否合入代码，由你决定。**
 
@@ -25,11 +26,13 @@
 | 想做什么 | 从这里开始 |
 | --- | --- |
 | 先体验一次协作 | 下载 [万籁有声.html](万籁有声.html) 原文件，用浏览器打开。演练使用示例数据，不调用模型 |
-| 管理本机任务 | 启动下方的独立后台，在 Web 控制台发起任务、查看对话和结果 |
-| 在 Mac 上使用 | [构建或打开客户端](#macos-客户端)，从 Codex、DSH、最近项目或本机文件夹进入 |
+| 在浏览器中管理任务 | 启动独立后台，在 [Web 控制台](#web-控制台)发起任务、查看对话和结果 |
+| 新建或打开项目 | 使用[桌面客户端](#桌面客户端)，从 Codex、DSH、最近项目或本机文件夹进入 |
 | 在已有会话中协作 | 安装 [Codex 原生插件](#codex-原生插件)，或给 [DSH 等客户端](#dsh-与其他-agent) 配置 MCP |
 
-**启动 Web 控制台**需要 Python 3.9 或更高版本，无需安装第三方 Python 包。以下命令以本仓库为示例。要处理其他项目，把最后一行的 `"$PWD"` 换成目标目录的绝对路径。
+### Web 控制台
+
+独立后台需要 Python 3.9 或更高版本，无需安装桌面客户端或第三方 Python 包。以下命令以本仓库为示例。要处理其他项目，把最后一行的 `"$PWD"` 换成目标目录的绝对路径。
 
 ```sh
 git clone https://github.com/mrzx0624/Agent-Ensemble.git
@@ -39,7 +42,7 @@ python3 -B agent_ensemble/cli.py --project "$PWD" start
 
 打开终端返回的完整 `url`。后台只监听本机，链接含临时访问凭据，请勿分享。查看任务和仅登记需求无需模型。
 
-**首次执行前**，请先[配置所选客户端](docs/guide.md#自主执行)。Mac 上可使用已有的 Codex 登录或 API Key。DSH 使用 `DEEPSEEK_API_KEY`。调用模型可能产生费用。
+**首次执行前**，请[检查 Agent 的登录状态与配置](docs/guide.md#自主执行)。Codex 支持 API Key，在支持的环境中也可沿用本机登录。DSH 使用 `DEEPSEEK_API_KEY`。调用模型可能产生费用。
 
 <details>
 <summary>单文件运行、查看状态与停止后台</summary>
@@ -58,7 +61,7 @@ python3 dist/agent-ensemble.pyz --project "/目标项目绝对路径" start
 
 ### 新建项目
 
-在 Mac 启动页点「新建项目」或按 `⌘N`，选择保存位置并命名。默认创建本地 Git 仓库和一次空提交。也可以取消勾选，只建空目录。已有项目可直接拖入启动页，或从 [Agent 项目列表](docs/guide.md#打开已有项目)打开。
+在[桌面客户端](#桌面客户端)启动页点「新建项目」，选择保存位置并命名。默认创建本地 Git 仓库和一次空提交。也可以取消勾选，只建空目录。已有项目可直接拖入启动页，或从 [Agent 项目列表](docs/guide.md#打开已有项目)打开。
 
 ### 一句话发起任务
 
@@ -86,7 +89,7 @@ python3 dist/agent-ensemble.pyz --project "/目标项目绝对路径" start
 
 ## 自主执行
 
-Mac 与 Web 默认最多调用模型 9 次，规划、重试、返工和复核都计入预算。系统在所选 Agent 内按职责、复杂度和执行结果[调整模型与推理强度](docs/engines.md#模型与推理强度)。独立复核使用新的会话。生产部署等高影响任务需要先经过监督。
+从桌面客户端或 Web 控制台发起任务时，每项任务默认最多调用模型 9 次，规划、重试、返工和复核都计入预算。系统在所选 Agent 内按职责、复杂度和执行结果[调整模型与推理强度](docs/engines.md#模型与推理强度)。独立复核使用新的会话。生产部署等高影响任务需要先经过监督。
 
 | 任务状态 | 可以做什么 |
 | --- | --- |
@@ -99,21 +102,17 @@ Mac 与 Web 默认最多调用模型 9 次，规划、重试、返工和复核�
 
 [暂停、终止与回收站](docs/guide.md#任务控制) · [断点与恢复](docs/guide.md#处理执行中断) · [待办与追溯](docs/guide.md#待办与追溯) · [跨模块协作](docs/guide.md#跨模块协作) · [复核与用量](docs/guide.md#复核与协作成效)
 
-## macOS 客户端
+## 桌面客户端
 
-支持 Apple 芯片 Mac、macOS 13 及以上，需要本机 Python 3.9 或更高版本。已有 `Agent-Ensemble-macOS-arm64.zip` 时，解压并打开「万籁有声.app」。从源码构建需要 Xcode 或命令行开发工具。
+桌面客户端内置本机后台和 Web 控制台。安装前请查看[支持的系统与安装步骤](docs/guide.md#桌面客户端)。
 
-```sh
-bash macos/build.sh dist
-```
+打开或[新建项目](#新建项目)后即可发起任务。点启动页左上角的外观菜单，可选择自动、浅色或深色。
 
-在访达打开 `dist/万籁有声.app`。应用内置后台和控制台，使用本机临时签名，未经 Apple 公证。点启动页左上角的外观菜单，可选择自动、浅色或深色。
-
-关闭窗口后任务继续运行。按 `⌘Q` 退出时，应用会停止由它启动的项目服务。独立启动的后台需单独停止。详见 [Mac 设置与常见问题](macos/README.md)。
+关闭窗口后任务继续运行。退出应用时，由它启动的项目服务会一起停止。独立启动的后台需单独停止。[查看后台管理说明](docs/guide.md#后台管理)
 
 ## Codex 原生插件
 
-在仓库根目录运行以下命令。需要支持 `codex plugin` 的 Codex CLI。每个 Codex 用户配置同时绑定一个项目，切换 Mac 窗口中的项目不会改变插件绑定。
+在仓库根目录运行以下命令。需要支持 `codex plugin` 的 Codex CLI。每个 Codex 用户配置一次只能绑定一个项目。在桌面客户端切换项目不会改变插件绑定。
 
 ```sh
 python3 -B tools/codex_plugin.py install --mcp-only --project "/目标项目绝对路径"
@@ -124,7 +123,7 @@ codex plugin list --marketplace agent-ensemble-local
 
 > 只读查看绑定项目，列出待复核的任务、最近一次交付和还缺的证据。
 
-插件提供查询、创建和推进任务的 MCP 工具。通过插件登记任务不会自动启动模型。需要自主执行时，在同一目录打开 Mac 或 Web 控制台。[插件安装、换绑与卸载](docs/guide.md#codex-原生插件)
+插件提供查询、创建和推进任务的 MCP 工具。通过插件登记任务不会自动启动模型。需要自主执行时，用桌面客户端或 Web 控制台打开同一项目。[插件安装、换绑与卸载](docs/guide.md#codex-原生插件)
 
 ## DSH 与其他 Agent
 
