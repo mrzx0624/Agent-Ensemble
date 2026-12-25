@@ -73,7 +73,11 @@ class ServiceTest(unittest.TestCase):
     def test_access(self):
         page = self.request("/", Authorization="").read()
         self.assertIn(b"Agent Ensemble", page)
-        symbols = (self.entry.parents[1] / "万籁有声.html").read_bytes().split(b"<!-- role-marks -->")[1]
+        # 被测入口也可以是安装包内的 pyz，预期资源始终取自待发布的源码。
+        source = Path(__file__).resolve().parents[1]
+        icon = self.request("/icon.svg", Authorization="").read()
+        self.assertEqual(icon, (source / "万籁有声.svg").read_bytes())
+        symbols = (source / "万籁有声.html").read_bytes().split(b"<!-- role-marks -->")[1]
         self.assertEqual(page.count(symbols), 1)
         self.assertEqual(page.count(b'id="appearance"'), 1)
         self.assertIn(b'<script src="/appearance.js">', page.split(b"</head>")[0])
