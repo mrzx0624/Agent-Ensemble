@@ -112,6 +112,7 @@ struct ProjectHome: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var introProgress: CGFloat = 0
     @ViewState private var focus: String?
     @ViewState private var dragging = false
     @ViewState private var hovered: String?
@@ -325,6 +326,7 @@ struct ProjectHome: View {
                 .frame(width: 158 * scale, height: 158 * scale)
                 .scaleEffect(active == nil || reduceMotion ? 1 : 1.12)
             let mark = Image(nsImage: icon)
+            let side = 62 * scale
             mark.renderingMode(.original)
                 .resizable().interpolation(.high).scaledToFit()
                 .overlay {
@@ -333,7 +335,11 @@ struct ProjectHome: View {
                             .foregroundStyle(.white.opacity(0.4))
                     }
                 }
-                .frame(width: 62 * scale, height: 62 * scale)
+                .frame(width: side, height: side)
+                .modifier(VoiceRipple(animatableData: introProgress, side: side, still: reduceMotion))
+                .onAppear {
+                    withAnimation(reduceMotion ? nil : .linear(duration: 0.64)) { introProgress = 1 }
+                }
                 .scaleEffect(active == nil || reduceMotion ? 1 : 1.07)
                 .frame(width: 108 * scale, height: 108 * scale)
                 .background(Circle().fill(dark ? Color(red: 0.105, green: 0.095, blue: 0.19) : .white)
@@ -378,6 +384,31 @@ struct ProjectHome: View {
         }
         .frame(width: 306 * scale, height: 306 * scale)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focus)
+    }
+}
+
+// Split the 64-unit mark in the gaps between voices only during the opening beat.
+private struct VoiceRipple: ViewModifier, Animatable {
+    var animatableData: CGFloat
+    let side: CGFloat
+    let still: Bool
+
+    func body(content: Content) -> some View {
+        if still || animatableData <= 0 || animatableData >= 1 {
+            content
+        } else {
+            let unit = side / 64
+            let edges: [CGFloat] = [0, 11, 25, 39, 53, 64]
+            ZStack {
+                ForEach(0..<5) { i in
+                    let phase = min(1, max(0, 2 * animatableData - CGFloat(i) / 4))
+                    let lift = sin(.pi * phase)
+                    let slice = CGRect(x: edges[i] * unit, y: 0,
+                                       width: (edges[i + 1] - edges[i]) * unit, height: side)
+                    content.clipShape(Path(slice)).offset(y: -5 * unit * lift * lift)
+                }
+            }
+        }
     }
 }
 

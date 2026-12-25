@@ -55,13 +55,13 @@ for (points, plain, retina) in [(16, "icp4", "ic11"), (32, "icp5", "ic12"),
         NSGraphicsContext.current = context
         context.cgContext.scaleBy(x: CGFloat(pixels) / 1024, y: CGFloat(pixels) / 1024)
         let tile = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824),
-                                xRadius: 191, yRadius: 191)
+                                xRadius: 244, yRadius: 244)
         base.setFill()
         tile.fill()
         NSColor(srgbRed: 0.48, green: 0.40, blue: 0.70, alpha: 0.22).setStroke()
         tile.lineWidth = 4
         tile.stroke()
-        // 各尺寸均居中并对齐整像素，避免细笔锋在缩放时发虚。
+        // 各尺寸均居中并对齐整像素，避免声柱边缘在缩放时发虚。
         let inset: CGFloat = pixels <= 32 ? 192 : 184
         context.imageInterpolation = .high
         mark.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024).insetBy(dx: inset, dy: inset))

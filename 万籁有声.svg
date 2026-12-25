@@ -1,8 +1,9 @@
 <svg width="1024" height="1024" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" fill="none" role="img" aria-labelledby="title">
   <title id="title">万籁有声 · Agent Ensemble</title>
-  <path fill="#9CAFE0" d="M1 24a4 4 0 0 1 8 0v9l-4 8-4-8zm54 0a4 4 0 0 1 8 0v9l-4 8-4-8z"/>
-  <path fill="#797AC2" d="M13.5 16a4.5 4.5 0 0 1 9 0v23L18 50l-4.5-11zm28 0a4.5 4.5 0 0 1 9 0v23L46 50l-4.5-11z"/>
-  <path fill="#574492" d="M27 8a5 5 0 0 1 10 0v38l-5 15-5-15z"/>
-  <path fill="#25183D" opacity=".20" d="M5 41V31l4-2v4zM18 50V36.5l4.5-2.5v5zM32 61V43l5-3v6zM46 50V36.5l4.5-2.5v5zM59 41V31l4-2v4z"/>
-  <path fill="#FFF" opacity=".10" d="M5 41V31l-4 2zM18 50V36.5l-4.5 2.5zM32 61V43l-5 3zM46 50V36.5l-4.5 2.5zM59 41V31l-4 2z"/>
+  <rect x="1" y="27" width="8" height="21" rx="4" fill="#9CAFE0"/>
+  <rect x="13.5" y="8.5" width="9" height="36" rx="4.5" fill="#797AC2"/>
+  <rect x="27" y="3" width="10" height="58" rx="5" fill="#574492"/>
+  <rect x="41.5" y="19.5" width="9" height="36" rx="4.5" fill="#797AC2"/>
+  <rect x="55" y="16" width="8" height="21" rx="4" fill="#9CAFE0"/>
+  <path fill="#25183D" opacity=".16" d="M1 37.4C3.7 37.8 6.3 36.5 9 34.5V44a4 4 0 0 1-8 0ZM13.5 30.7C16.5 28.2 19.5 26.3 22.5 26.5V40a4.5 4.5 0 0 1-9 0ZM27 28.1C30.3 30.1 33.7 33.9 37 35.9V56a5 5 0 0 1-10 0ZM41.5 37.5C44.5 37.7 47.5 35.8 50.5 33.3V51a4.5 4.5 0 0 1-9 0ZM55 29.5C57.7 27.5 60.3 26.2 63 26.6V33a4 4 0 0 1-8 0Z"/>
 </svg>
