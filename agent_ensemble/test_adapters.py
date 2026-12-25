@@ -289,6 +289,45 @@ print('{"type":"turn.completed","usage":{"input_tokens":2,"output_tokens":3}}')
 
 
 class LiveConversationTest(unittest.TestCase):
+    def test_external_review_keeps_protocol_session_for_history(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE role_sessions(task INTEGER,id TEXT,data TEXT,pid INTEGER)")
+        ref = "review+team@host~".ljust(180, "a")
+        check = dict(id=1, method="对照总行数", expected="12", observed="12", passed=True)
+        rows = [dict(check, id=i, method=f"核实第 {i} 步", expected="x"*900+str(i), observed="x"*900+str(i))
+                for i in range(1,13)]
+        text = json.dumps(dict(decision="pass", artifact="v1", checks=[check], step_checks=rows, gaps=[]))
+        reply = dict(protocol=adapters.PROTOCOL, session=ref, text=text, tokens=0)
+        call = conversations.Conversation(None,None,"评审","external","",0,[],{})
+        call.finish(adapters._external_answer(json.dumps(reply).encode()), False, None)
+        self.assertEqual(call.data["ref"], ref)
+        db.execute("INSERT INTO role_sessions VALUES(?,?,?,?)", (1,call.data["id"],json.dumps(call.data),os.getpid()))
+        event = dict(agent="External", ref=ref, role="评审", action="approve", inference={}, note="复核通过",
+                     review_detail="\n".join(f"步骤 {r['id']}. {r['method']} → {r['observed']}" for r in rows))
+        row, = conversations.history(db,dict(id=1,events=[event]))
+        message = row["events"][-1]["text"]
+        self.assertLessEqual(len(message),8192)
+        for i in range(1,13):
+            self.assertIn(f"核实第 {i} 步",message)
+            self.assertIn("x"*8+str(i),message)
+
+    def test_session_rules_remain_client_specific(self):
+        for agent in ("codex","dsh"):
+            call = conversations.Conversation(None,None,"分析",agent,"",1,[],{})
+            for ref in ("valid+session","x"*161):
+                call.identify(ref)
+                self.assertEqual(call.data["ref"],"")
+            call.identify("native:1")
+            self.assertEqual(call.data["ref"],"native:1")
+        call = conversations.Conversation(None,None,"分析","external","",1,[],{})
+        for ref in ("native:1","x"*181):
+            call.identify(ref)
+            self.assertEqual(call.data["ref"],"")
+            reply = dict(protocol=adapters.PROTOCOL, session=ref, text="ok", tokens=1)
+            with self.assertRaises(ValueError):
+                adapters._external_answer(json.dumps(reply).encode())
+
     def test_team_order_survives_reversed_starts_and_custom_handoffs(self):
         from workflow import display_events
         db = sqlite3.connect(":memory:")

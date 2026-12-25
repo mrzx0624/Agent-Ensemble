@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 import codex_auth
-from conversations import CODEX_TOOLS, ClientBlocked, client_error, incomplete, reconnect
+from conversations import CODEX_TOOLS, EXTERNAL_SESSION, ClientBlocked, client_error, incomplete, reconnect
 from inference import DSH, EFFORTS, MODEL_ID
 from process_scope import client_command, scoped_command
 
@@ -259,7 +259,7 @@ def _external_answer(output):
     data = json.loads(output.decode("utf-8"), object_pairs_hook=unique)
     if (type(data) is not dict or data.keys() != {"protocol", "session", "text", "tokens"}
             or data["protocol"] != PROTOCOL or not isinstance(data["session"], str)
-            or not re.fullmatch(r"[-A-Za-z0-9_.@+~]{1,180}", data["session"])
+            or not EXTERNAL_SESSION.fullmatch(data["session"])
             or not isinstance(data["text"], str) or not data["text"].strip().encode()
             or "\0" in data["text"] or type(data["tokens"]) is not int
             or not 0 <= data["tokens"] < 2**53):

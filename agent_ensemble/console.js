@@ -471,6 +471,7 @@ const stepLabel=(c,name)=>c.step&&name!=='开发 · 步骤 '+c.step?'步骤 '+c.
 function chatState(c,asking=false){
   if(wasRedirected(c))return {tone:'stopped',label:'因调整停止'};
   const events=c.events||[];
+  if(events.some(e=>e.review_issue))return {tone:'warning',label:'复核未通过'};
   const reconnecting=inProgress(c)&&c.reconnecting;
   const tone=reconnecting||asking?'warning':inProgress(c)?'activeState':c.status==='completed'?'done':'warning';
   const label=asking?'待你回复':reconnecting?'正在重连':
@@ -521,10 +522,11 @@ function readChat(t,id,back){
 function chatUsage(t,chats,more){
   const profiles=roleProfiles(t,chats),groups=roleGroups(chats,profiles);
   const stopped=new Map(chats.filter(wasRedirected).map(c=>[c.id,c]));
+  const moduleOf=c=>c.module??profiles.get(c.id).module;
   // 规划完成后可能改署「架构」。沿用原始分工和明确的接续关系，不按显示名猜测重做。
   const redone=c=>!wasRedirected(c)&&Array.isArray(c.prior)&&c.prior.some(id=>{
     const prior=stopped.get(id);
-    return prior&&prior.role===c.role&&prior.agent===c.agent&&prior.step===c.step&&prior.module===c.module;
+    return prior&&prior.role===c.role&&prior.agent===c.agent&&prior.step===c.step&&moduleOf(prior)===moduleOf(c);
   });
   function sum(rows){
     const known=rows.filter(hasTokens),unknown=rows.length-known.length;
@@ -649,7 +651,7 @@ function chatIndex(t,view={}){
   host.refreshChats(current);list.scrollTop=view.scroll;rows.scrollTop=view.usageScroll||0;
 }
 // 只把协作协议中的已知字段译成对话。普通回复和结构不完整的消息保持原文。
-function publicReply(text,role){
+function publicReply(text,role,issue){
   if(!text.startsWith('{'))return text;
   try{
     const value=JSON.parse(text);
@@ -668,7 +670,7 @@ function publicReply(text,role){
     if(['互测','评审'].includes(role)&&['pass','reject'].includes(value.decision)&&Array.isArray(value.checks)){
       const steps=role==='评审'&&value.decision==='pass'&&Array.isArray(value.step_checks)?value.step_checks:[];
       const check=x=>`${x.id} · ${x.method}\n预期 ${x.expected}　实际 ${x.observed}`;
-      return [value.decision==='pass'?'建议通过':'建议退回',...value.checks.map(x=>'检查 '+check(x)),
+      return [issue?'原始核查项':value.decision==='pass'?'建议通过':'建议退回',...value.checks.map(x=>'检查 '+check(x)),
         ...steps.map(x=>'步骤 '+check(x)),...(value.gaps||[])].join('\n');
     }
   }catch{}
@@ -699,7 +701,8 @@ function chatLine(e,c,question){
   const kind=followup?'user':e.kind;
   let text=followup?e.text.slice(e.text.indexOf(' · ')+3):e.text;
   if(kind==='message'){
-    text=publicReply(text,c?.role).replace(/^待补充[\s·:：，,]+/,'');
+    text=publicReply(text,c?.role,e.review_issue).replace(/^待补充[\s·:：，,]+/,'');
+    if(e.review_issue)text=(e.review_issue+'\n'+text).trim();
     // 正在等待答复时，问题只显示在回复框上方，避免同一问题在三处出现。
     if(question&&text.trim()===question.trim())return '';
   }
@@ -1491,7 +1494,14 @@ function draw(t){
   const positions=chatPositions(t);
   rememberChart(t);
   const graphOpen=$('conversations')?.dataset?.taskId===String(t.id)&&$('conversations').classList.contains?.('showGraph');
+  // 先保存位置。替换内容后，旧节点已脱离文档，读取滚动位置会得到零。
   const priorResult=detail.querySelector('.resultPreview');
+  let preview;
+  if(priorResult?.dataset?.taskId===String(t.id)&&priorResult.dataset.delivery===String(t.delivery)&&t.deliveryResult){
+    const {scrollTop,scrollLeft}=priorResult.querySelector('.body');
+    preview={open:priorResult.open,scrollTop,scrollLeft,
+      tables:Array.from(priorResult.querySelectorAll('.reportTable'),table=>table.scrollLeft)};
+  }
   // 跟随执行时，优先显示新交付。回看旧对话或手动翻阅证据时不抢位置。
   const arrival=t.deliveryResult&&!priorResult||t.question&&!detail.querySelector('.interrupted');
   const showResult=arrival&&!chatSelection.has(t.id)&&!detail.querySelector('.historyPanel[open],.originalPrompt[open]')&&
@@ -1536,16 +1546,15 @@ function draw(t){
    ${t.control?'':iconBtn('handoff','复制交接','copy')}${iconBtn('export','导出会话索引','download')}</div>
    ${button('order',orderNewest?'最新在前':'最早在前','link')}</div>
    <div class="timeline">${timeline(t)}</div></details>${advanced}</div>`;
+  const next=preview&&detail.querySelector('.resultPreview');
+  if(next)next.open=preview.open;
   renderConversations(t,[],positions);
   if(showResult)detail.scrollTop=0;
-  if(priorResult?.dataset?.taskId===String(t.id)&&priorResult.dataset.delivery===String(t.delivery)&&t.deliveryResult){
-    const next=detail.querySelector('.resultPreview');
-    if(next){
-      next.open=priorResult.open;
-      const body=next.querySelector('.body'),priorBody=priorResult.querySelector('.body');
-      body.scrollTop=priorBody.scrollTop;
-      body.scrollLeft=priorBody.scrollLeft;
-    }
+  if(next&&preview.open){
+    const body=next.querySelector('.body');
+    body.scrollTop=preview.scrollTop;
+    body.scrollLeft=preview.scrollLeft;
+    next.querySelectorAll('.reportTable').forEach((table,i)=>table.scrollLeft=preview.tables[i]||0);
   }
 }
 let orderNewest=true,stream=null,retry,connected=false,syncFailed=false;
@@ -1659,8 +1668,10 @@ async function sync(focus,seq,source){
     const stopped=!different&&current.running&&!t.running&&t.interruption==='interrupted'&&
       current.interruption_seq!==t.interruption_seq;
     if(different){visibleEvents=30;clearRoleShelf()}
-    const chatsChanged=different||current.conversationCount!==t.conversationCount||current.hasEarlier!==t.hasEarlier||JSON.stringify(current.conversations)!==JSON.stringify(t.conversations);
-    if(different||relatedChanged||current.rev!==t.rev||!sameRun(current,t)||JSON.stringify(current.deliveryResult)!==JSON.stringify(t.deliveryResult)){
+    // 分工记录可能先于新会话到达，查找对话和用量分组也要同步。
+    const revisionChanged=different||current.rev!==t.rev;
+    const chatsChanged=revisionChanged||current.conversationCount!==t.conversationCount||current.hasEarlier!==t.hasEarlier||JSON.stringify(current.conversations)!==JSON.stringify(t.conversations);
+    if(revisionChanged||relatedChanged||!sameRun(current,t)||JSON.stringify(current.deliveryResult)!==JSON.stringify(t.deliveryResult)){
       const keep=different?[]:timelineState();
       const reading=!different&&$('content').querySelector('.originalPrompt[open]');
       const historyOpen=!different&&$('content').querySelector('.historyPanel[open]');

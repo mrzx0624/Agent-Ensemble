@@ -467,6 +467,12 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertNotIn("\ufffd", clipped)
         self.assertLessEqual(len(clipped.encode("utf-16-le")), 1800)
         self.assertNotIn("仅测试", runner.excerpt("记录\npassword=" + "仅测试"*130 + "\n末尾", 240))
+        text = "开始" + "📌"*180 + "\npassword=仅测试\nsample:13 空值应返回 0\n" + "📌"*140 + "结尾"
+        focused = runner.excerpt(text, 360, focus=runner.file_mention(["sample"]))
+        self.assertLessEqual(len(focused.encode("utf-16-le")), 720)
+        self.assertIn("sample:13 空值应返回 0", focused)
+        self.assertNotIn("仅测试", focused)
+        self.assertNotIn("\ufffd", focused)
         self.assertEqual(runner.upstream_context({}, []), "")
 
     def test_single(self):
@@ -647,8 +653,10 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         item = dict(id=1, method="重放三次，核对事件列表", expected="未复现原故障", observed="未复现原故障", passed=True)
         data = dict(decision="pass", artifact="v", gaps=[], checks=[item])
         self.assertEqual(runner.review_result(data, "v", ["重放"])[0], "pass")
+        item.update(method="查询待核实记录数量", expected="待核实项为 0 条", observed="待核实项为 0 条")
+        self.assertEqual(runner.review_result(data, "v", ["重放"])[0], "pass")
         for expected, observed in [("0", "1"), ("0", "5 项测试均失败"), ("5 项测试均失败", "5 项测试均失败"),
-                                   ("没有运行测试", "没有运行测试")]:
+                                   ("没有运行测试", "没有运行测试"), ("待核实", "待核实")]:
             item.update(expected=expected, observed=observed)
             with self.assertRaisesRegex(ValueError, "复核"):
                 runner.review_result(data, "v", ["重放"])
@@ -659,9 +667,21 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         record = dict(decision="pass", artifact="a", checks=[first], gaps=[])
         for rows in (None, [], [first], [first, first], [first, dict(second, id=True)],
                      [first, dict(first, id=2)], [first, dict(second, passed=False)],
-                     [first, dict(second, observed="三项")], [first, dict(second, method="未实际执行测试")]):
+                     [first, dict(second, observed="三项")], [first, dict(second, method="未实际执行测试")],
+                     [first, dict(second, method="未实际核实第二步")],
+                     [first, dict(second, method="没有核查第二步")],
+                     [first, dict(second, expected="无法核验", observed="无法核验")],
+                     [first, dict(second, expected="无法核实", observed="无法核实")],
+                     [first, dict(second, method="检查方法", expected="预期值", observed="预期值")],
+                     [first, dict(second, method=first["method"]+"。")]):
             with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "复核"):
                 runner.review_result(dict(record, step_checks=rows), "a", ["核对"], step_count=2)
+        for opts in (dict(step_count=1), dict(coverage=1)):
+            self.assertEqual(runner.review_result(dict(record, covered=[1], step_checks=[]),
+                                                  "a", ["核对"], **opts)[0], "pass")
+            with self.assertRaisesRegex(ValueError, "复核"):
+                runner.review_result(dict(record, covered=[1], step_checks=[dict(first, passed=False)]),
+                                     "a", ["核对"], **opts)
         record["step_checks"] = [first, second]
         with self.assertRaisesRegex(ValueError, "产物不匹配"):
             runner.review_result(record, "b", ["核对"], step_count=2)
@@ -670,6 +690,7 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertEqual(runner.review_result(record, "a", ["核对"], step_count=2)[0], "pass")
 
     def test_multistep_review_resumes_only_at_missing_evidence(self):
+        from service import _snapshot
         goal = "核对输入" + "的限制"*32 + "禁止遗漏尾部条件"
         roles = []
         def client(agent, path, prompt, timeout, role, **kw):
@@ -692,13 +713,16 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertEqual((result["state"], result["artifact"]), ("accept", task["artifact"]))
         self.assertEqual(roles, ["规划", "分析", "分析", "评审", "评审"])
         self.assertIn("步骤 2", self.info()["events"][-1]["note"])
+        before, after = [c for c in _snapshot(self.board, 1)["conversations"] if c["role"] == "评审"]
+        self.assertIn("每个步骤", before["events"][-1]["review_issue"])
+        self.assertNotIn("review_issue", after["events"][-1])
 
     def test_long_review_retains_last_observation_on_same_delivery(self):
         def worker(agent, path, prompt, timeout, **kw):
             if "独立只读复核" not in prompt:
                 return answer("报告")
             data = json.loads(review(prompt)["text"])
-            data["checks"][0]["method"] = "检查日志记录"*110
+            data["checks"][0]["method"] = "检查日志记录"*1500
             data["checks"].append(dict(id=2, method="核对保留条目", expected="共 17 项", observed="共 17 项", passed=True))
             return answer(json.dumps(data))
         self.call.side_effect = worker
@@ -708,6 +732,11 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertIn("2. 核对保留条目 → 共 17 项", approval["review_detail"])
         self.assertNotIn("review_detail", finish)
         self.assertLessEqual(len(approval["note"]), 700)
+        from service import _snapshot
+        message = _snapshot(self.board, 1)["conversations"][-1]["events"][-1]["text"]
+        self.assertIn("2. 核对保留条目 → 共 17 项", message)
+        self.assertLessEqual(len(message), 8192)
+        self.assertFalse(message.startswith("{"))
 
     def test_console_resolves_optional_questions_without_promoting_a_question_to_delivery(self):
         from service import _snapshot
@@ -1505,21 +1534,28 @@ print(json.dumps(dict(protocol=request['protocol'], session='review' if role=='�
         self.assertEqual(Path(result["path"]).read_text().strip(), "修订报告")
 
     def test_scoped_repair_preserves_unrelated_work(self):
-        for failure in ("verify", "review", "long"):
+        for failure in ("verify", "review", "long", "middle"):
             log = []
             def work(agent, path, prompt, timeout, **kw):
                 if "只读规划" in prompt:
-                    return plan(step("旁支", ["other"]), step("核心", ["sample"]), step("下游", after=[2]))
+                    return plan(step("旁支", ["other"]), step("核心", ["sample"]),
+                                step("下游", ["derived"] if failure=="middle" else [], after=[2]))
                 if "独立只读复核" in prompt:
                     if failure!="verify" and log.count("核心")==1:
                         result = review(prompt, "reject")
                         reason = dict(failed_steps=[2]) if failure=="review" else dict(evidence="复现输入 " + "对照"*300 + " sample 末行有误")
+                        if failure=="middle":
+                            reason = dict(evidence="复现输入 sample 的内容\n" + "例"*320 + "\nsample:13 空值应返回 0\n" + "附录"*150)
                         result["text"] = json.dumps(dict(json.loads(result["text"]), **reason))
                         return result
                     self.assertEqual((path/"other").read_text(), "stable")
                     return review(prompt)
                 key = prompt.split("只负责本步：")[1].splitlines()[0]
                 log.append(key)
+                if failure=="middle" and log.count(key)==2:
+                    self.assertIn("sample:13 空值应返回 0", prompt)
+                    self.assertIn("复现输入", prompt)
+                    self.assertIn("附录", prompt)
                 if key=="旁支":
                     (path/"other").write_text("stable")
                 elif key=="核心":

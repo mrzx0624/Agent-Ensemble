@@ -15,6 +15,8 @@ from workflow import DEVELOPMENT_LABELS, RoleNames, has_table, role_label
 
 CODEX_TOOLS = {"command_execution":"运行命令","file_change":"修改文件",
                "mcp_tool_call":"调用工具","web_search":"检索资料"}
+EXTERNAL_SESSION = re.compile(r"[-A-Za-z0-9_.@+~]{1,180}")
+_NATIVE_SESSION = re.compile(r"[\w.:-]{1,160}")
 
 
 def _now():
@@ -63,7 +65,7 @@ def _visible(text, limit=8192):
     return text if limit is None or len(text) <= limit else text[:limit]+"…（已截断）"
 
 
-def excerpt(text, limit):
+def excerpt(text, limit, *, focus=None):
     """先遮盖再节选，避免从敏感值中间切开。沿用工作流的 UTF-16 长度限制。"""
     text = _visible(text, None)
     raw = text.encode("utf-16-le")
@@ -74,8 +76,51 @@ def excerpt(text, limit):
     if available < 2:
         return marker[:limit]
     head = available * 3 // 5
-    return (raw[:head*2].decode("utf-16-le", "ignore") + marker
-            + raw[-(available-head)*2:].decode("utf-16-le", "ignore"))
+    tail = available - head
+    parts = (raw[:head*2], raw[-tail*2:])
+    # 返工时为定位到的文件及相邻诊断预留一段。按遮盖后的文本定位，不增加总长度。
+    # 文件可能先出现在概述里，优先保留带有行号的实际诊断。
+    def diagnostic_rank(found):
+        after = text[found.end():found.end()+48]
+        if re.match(r"(?:[:：]\d+|#L\d+|[（(]\d+|\s*第\s*\d+\s*行)", after):
+            return 2
+        return int(bool(re.search(r"错误|失败|异常|有误|error|failed", after.split("\n",1)[0], re.I)))
+    match = max(focus.finditer(text), key=diagnostic_rank, default=None) if focus else None
+    if match and available > len(marker)+8:
+        offset = len(text[:match.start()].encode("utf-16-le")) // 2
+        units = len(raw) // 2
+        if offset+min(len(match[0])+48, head//2) > head and offset < units-tail:
+            edge = (available-len(marker)) // 4
+            window = available-len(marker)-2*edge
+            start = max(edge, min(offset-window//5, units-edge-window))
+            parts = (raw[:edge*2], raw[start*2:(start+window)*2], raw[-edge*2:])
+    return marker.join(p.decode("utf-16-le", "ignore") for p in parts)
+
+
+def _review_message(row, record):
+    """只修正公开回放。会话完成不代表其中的复核意见已获采纳。"""
+    if not record or row["role"] not in ("评审","互测") or row["status"] != "completed":
+        return
+    message = next((e for e in reversed(row["events"]) if e["kind"] == "message"
+                    and not (e.get("partial") or e.get("interrupted") or e.get("commentary"))), None)
+    if not message:
+        return
+    verdict = record.get("cross_verdict") or {"approve":"pass","reject":"reject"}.get(record["action"])
+    if not verdict:
+        message["review_issue"] = _visible(record["note"],400)
+    if message["text"].endswith("…（已截断）"):
+        if not verdict:
+            message["text"] = "原始答复过长，仅保留了部分内容。"
+            return
+        # 截断的 JSON 不能可靠解析。直接引用本次复核已登记的证据，保留末项观测。
+        label = "复核通过" if verdict == "pass" else "建议退回"
+        detail = _visible(record.get("review_detail") or record["note"], None)
+        if verdict == "pass" and len(detail.encode("utf-16-le")) > 16000:
+            # 每项分配独立篇幅，避免较长的方法把中间步骤挤出摘要。
+            rows = re.split(r"\n(?=(?:步骤 )?[0-9]+\. )", detail)
+            if 1 < len(rows) <= 64:
+                detail = "\n".join(excerpt(s,8000//len(rows)-1) for s in rows)
+        message["text"] = label + " · 证据摘要（详见交接记录）\n" + excerpt(detail,8000)
 
 
 def history(db, task, *, before=None, names=None):
@@ -133,11 +178,15 @@ def history(db, task, *, before=None, names=None):
     def actor(item):
         return item["agent"].casefold(), (item["ref"] or "").casefold()
 
-    labels, planning = {}, {}
+    labels, planning, reviews = {}, {}, {}
     planner, architect = role_label("规划"), role_label("架构")
     for event in task["events"]:
         key = actor(event)
         labels.setdefault(key, set()).add(event["role"])
+        if key[1] and "inference" in event and (event.get("action") in ("approve","reject")
+                or event.get("cross_verdict")
+                or event.get("action") == "note" and event.get("note","").startswith("复核记录无效")):
+            reviews[key] = event
         # 执行器在跨模块规划完成后登记为架构。优先使用内部执行记录，旧任务取最早的对应交接。
         if event["role"] in (planner, architect):
             internal = "inference" in event or "planned_level" in event
@@ -162,6 +211,7 @@ def history(db, task, *, before=None, names=None):
 
     for row in sessions():
         key = actor(row)
+        _review_message(row,reviews.get(key))
         recorded = labels.get(key, set())
         label = role_label(row["role"])
         if label == "开发":
@@ -323,7 +373,8 @@ class Conversation:
             self.last_key = self.last_reply = None
 
     def identify(self, ref):
-        if not self.data["ref"] and isinstance(ref,str) and re.fullmatch(r"[\w.:-]{1,160}",ref):
+        pattern = EXTERNAL_SESSION if self.data["agent"] == "external" else _NATIVE_SESSION
+        if not self.data["ref"] and isinstance(ref,str) and pattern.fullmatch(ref):
             self.data.update(ref=ref,status="running")
             self.dirty = True
 

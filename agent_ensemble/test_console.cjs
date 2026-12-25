@@ -1307,6 +1307,13 @@ assert.equal(run(`publicReply(JSON.stringify(${review}),'评审')`),reviewText);
 assert.equal(run(`publicReply(JSON.stringify({...${review},step_checks:[
   {id:2,method:'检查交付',expected:'两份',observed:'两份'}]}),'评审')`),reviewText+'\n步骤 2 · 检查交付\n预期 两份　实际 两份');
 assert.equal(run("publicReply('{invalid','规划')"),'{invalid');
+const invalidChat={status:'completed',role:'评审',role_label:'明澈 · 评审',events:[
+  {kind:'message',text:'{"decision":"pass","checks":[]}',review_issue:'复核记录无效 · 未核实<边界>'}]};
+context.invalidChat=invalidChat;
+assert.equal(run('chatState(invalidChat).label'),'复核未通过');
+const invalidLine=run('chatEvent(invalidChat.events[0],invalidChat)');
+assert.match(invalidLine,/未核实&lt;边界&gt;/);
+assert.doesNotMatch(invalidLine,/建议通过/);
 assert.match(run("chatEvent({kind:'user',text:'改为<点击>'})"),/你.*改为&lt;点击&gt;/);
 assert.match(run("chatEvent({kind:'handoff',text:'用户补充 · 杭州'})"),/class="chatEvent user".*你.*杭州/);
 assert.doesNotMatch(run("chatEvent({kind:'reasoning',text:'私有内容'})"),/私有内容/);
@@ -1338,6 +1345,15 @@ const plannedUsage=run(`chatUsage({},[
   {id:'c',role:'规划',agent:'dsh',role_label:'经纬 · 架构',prior:['a'],tokens:5}])`);
 assert.match(plannedUsage,/调整后重做 1 次.*36 Token/);
 assert.doesNotMatch(plannedUsage,/调整后重做 2 次/);
+// 旧会话未保存模块。跨版本续作时，只有唯一匹配的历史分工可以补齐它。
+const resumedUsage=run(`(()=>{
+  const dev={agent:'codex',role:'开发',step:1};
+  const chats=[{...dev,id:'a',redirected:true},{...dev,id:'b',module:'接口',prior:['a'],tokens:36}];
+  const report=modules=>chatUsage({events:modules.map(module=>({team:[{...dev,module}]}))},chats);
+  return [report(['接口']),report(['接口','页面']),report(['页面'])];
+})()`);
+assert.match(resumedUsage[0],/调整后重做 1 次.*36 Token/);
+assert.doesNotMatch(resumedUsage[1]+resumedUsage[2],/调整后重做/);
 const missingUsage=run("chatUsage({},[undefined,null,-1,NaN,1.25,true,2**53].map((tokens,id)=>({id,tokens})),true)");
 assert.match(missingUsage,/仅统计已加载的 7 个会话.*用量未知/);
 assert.doesNotMatch(missingUsage,/\d Token/);
@@ -1625,6 +1641,16 @@ async function conversationsAndControl(){
   assert.match(usageRows.innerHTML,/共 3 个会话.*已知 1,233 Token · 1 次未知/);
   assert.match(usageRows.innerHTML,/明澈 · 评审.*33 Token/);
   usageRows.scrollTop=24;
+  // 调度先登记分工，下一次调用还没开始。保持已加载的会话、查询和阅读位置。
+  context.document.getElementById=id=>['traceBody','sessionCards'].includes(id)?null:node(id);
+  task={...task,rev:task.rev+1,team:[{agent:'codex',step:1,role:'分析',module:'接口'}]};
+  await syncState();
+  context.document.getElementById=node;
+  assert.equal(modal.open,true);
+  assert.match(usageRows.innerHTML,/知微 · 分析 · 步骤 1 · 接口 · Codex · 2 次/);
+  assert.match(usageRows.innerHTML,/共 3 个会话.*已知 1,233 Token/);
+  assert.equal(usageRows.scrollTop,24);
+  assert.equal(search.value,'更早的结果');
   assert.equal(older.hidden,true);
   assert.match(found.innerHTML,/#mark-明澈.*明澈 · 评审.*更早的结果.*&lt;old&gt;/s);
   assert.doesNotMatch(found.innerHTML,/私有内容|<old>|<unsafe>/);
@@ -1993,10 +2019,19 @@ async function conversationsAndControl(){
   const oldBody={scrollTop:64,scrollLeft:108},nextBody={scrollTop:0,scrollLeft:0};
   const old={dataset:{taskId:'41',delivery:'2'},open:true,querySelector:()=>oldBody};
   const next={open:false,querySelector:()=>nextBody};
+  const table={scrollLeft:91},newTable={scrollLeft:0};
+  old.querySelectorAll=()=>[table];next.querySelectorAll=()=>[newTable];
   let previewReads=0;
   content.querySelector=s=>s==='.resultPreview'?(previewReads++?next:old):contentQuery(s);
+  // 模拟真实 DOM，替换 innerHTML 后已移除的节点不再拥有滚动区域。
+  let html=content.innerHTML;
+  Object.defineProperty(content,'innerHTML',{configurable:true,get(){return html},set(value){
+    html=value;oldBody.scrollTop=oldBody.scrollLeft=table.scrollLeft=0;
+  }});
   run("openTask({...current,delivery:2})");
-  assert.deepEqual(nextBody,oldBody);
+  Object.defineProperty(content,'innerHTML',{configurable:true,writable:true,value:html});
+  assert.deepEqual(nextBody,{scrollTop:64,scrollLeft:108});
+  assert.equal(newTable.scrollLeft,91);
   assert.equal(next.open,true);
   previewReads=0;
   run("openTask({...current,delivery:3})");

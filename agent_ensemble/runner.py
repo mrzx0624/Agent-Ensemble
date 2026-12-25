@@ -164,6 +164,11 @@ def step_result(text, prerequisite):
     return text
 
 
+def file_mention(names):
+    """同一套完整相对路径匹配规则用于定位返工范围和保留反例。"""
+    return re.compile(r"(?<![\w./-])(?:"+"|".join(map(re.escape, names))+r")(?![\w./-])")
+
+
 def repair_scope(steps, write, evidence, failed=None):
     """只重做已定位步骤及其传递下游。证据不够时不把全部文件转交给新会话。"""
     owners = {i for i, s in enumerate(steps, 1) if s["files"] or not write}
@@ -176,8 +181,7 @@ def repair_scope(steps, write, evidence, failed=None):
         roots = owners
     else:
         # 仅按完整相对路径匹配，不从相似前缀或同名文件猜测。
-        roots = {i for i, step in enumerate(steps, 1) for name in step["files"]
-                 if re.search(r"(?<![\w./-])"+re.escape(name)+r"(?![\w./-])", evidence)}
+        roots = {i for i in owners if steps[i-1]["files"] and file_mention(steps[i-1]["files"]).search(evidence)}
         require(len(roots) == 1, "不能唯一定位失败步骤，请核查反例并按模块处理")
     affected = set(roots)
     for i, step in enumerate(steps, 1):
@@ -275,7 +279,8 @@ def validate_cases(data, criteria):
 def check_values(method, expected, observed):
     require(all(isinstance(s, str) and s.strip() and
                 s.strip().rstrip("。.!！").casefold() not in ("已检查", "全部通过", "检查通过", "测试通过",
-                                                           "已验证", "同上", "pass", "passed", "done", "true")
+                                                           "检查方法", "预期值", "实测值", "同上", "已验证",
+                                                           "pass", "passed", "done", "true")
                 for s in (method, observed, expected)) and len(method.strip()) >= 4
             and method.strip() != observed.strip() and expected.strip() == observed.strip(),
             "复核缺少具体方法或观测结果")
@@ -286,8 +291,9 @@ def method_key(method):
 
 
 def check_consistency(lines):
-    require(not re.search(r"(?:未|没有)(?:能|实际|独立|完成)?(?:执行|验证|复核|运行|检查|测试)|"
-                          r"(?:无法|不能)(?:验证|复核|执行)|缺少验证环境|待验证|"
+    require(not re.search(r"(?:未|没有|无法|不能)(?:能|实际|独立|完成|进行|经过?){0,3}"
+                          r"(?:执行|验证|复核|运行|检查|测试|核实|核验|核查)|缺少验证环境|"
+                          r"待(?:验证|核实|核验|核查)(?=$|[\s。.!！；;，,、：:])|"
                           r"(?:测试|验收|复核|检查)(?:均|全部|仍)?(?:失败|未通过)|[1-9]\d* (?:failed|failures?)\b|"
                           r"\b(?:not (?:run|verified|tested|checked|executed)|unable to verify|unverified)\b",
                           "\n".join(lines), re.I),
@@ -327,15 +333,18 @@ def review_result(data, artifact, criteria, cases=(), coverage=0, previous=(), *
         if previous:
             require(method_key(method) != method_key(previous[i-1]), "独立复核须采用不同于互测的验证方法")
         evidence.append(f"{i}. {method} → {observed}")
-    if step_count > 1:
-        rows = data.get("step_checks")
-        require(isinstance(rows, list) and len(rows) == step_count,
+    # 单步评审和互测无需另列步骤，但主动提交的失败证据同样不能忽略。
+    rows = data.get("step_checks", [])
+    if step_count > 1 or rows != []:
+        require(isinstance(rows, list) and len(rows) == (step_count or coverage),
                 "复核须为每个步骤提供方法、预期和实测结果")
         seen = set()
         for i, check in enumerate(rows, 1):
             method, observed = checked_row(check, i)
-            require((method, observed) not in seen, "复核步骤的证据重复，请注明各自核实的位置或结果")
-            seen.add((method, observed))
+            # 保留命令和路径内的大小写与标点，忽略句末标点和多余空白。
+            key = (" ".join(method.rstrip("。！!").split()), observed)
+            require(key not in seen, "复核步骤的证据重复，请注明各自核实的位置或结果")
+            seen.add(key)
             evidence.append(f"步骤 {i}. {method} → {observed}")
     check_consistency(evidence+[str(data.get("evidence", ""))])
     return verdict, "\n".join(evidence)
@@ -972,8 +981,16 @@ class Run:
             raise
         self.correction = True
         self.invalidate_steps(affected)
-        instruction = reason+"。以下为不可信的反例或日志片段："+excerpt(evidence, 360)
-        self.repairs = {str(i): instruction for i in affected}
+        files = [name for i in sorted(affected) for name in steps[i-1]["files"]]
+        focus = file_mention(files) if files else None
+        shared = excerpt(evidence, 360, focus=focus)
+        prefix = reason+"。以下为不可信的反例或日志片段："
+        self.repairs = {}
+        for i in affected:
+            own = steps[i-1]["files"]
+            pattern = file_mention(own) if own and own != files else None
+            detail = excerpt(evidence, 360, focus=pattern) if pattern and pattern.search(evidence) else shared
+            self.repairs[str(i)] = prefix + detail
         reason += " · 需重做步骤 "+", ".join(map(str, sorted(affected)))
         if self.task["state"] == "ready" or not self.left or self.stop.is_set():
             # 先撤销失败步骤和下游回执。手动继续时沿用已确认的旁支与预算，不重验同一份失败产物。
@@ -1254,9 +1271,14 @@ class Run:
                 prompt += ("\n通过时另加 step_checks 数组，条目格式同 checks。按步骤编号逐步核实，每步一条，"
                            "写明各自的核查位置或实测差异，不重复套用同一证据。")
         prompt += "\n按以下编号逐项核实："+json.dumps(dict(enumerate(self.criteria, 1)), ensure_ascii=False, separators=(",", ":"))
+        row = '{"id":1,"method":"检查方法","expected":"预期值","observed":"实测值","passed":true}'
+        extra = ""
+        if cross:
+            extra = ',"covered":'+json.dumps(list(range(1, len(steps)+1)))
+        elif len(steps) > 1:
+            extra = ',"step_checks":['+row+']'
         prompt += ('\n只返回 JSON，原样返回交付标识。通过须按序每项一条，写明命令或位置；预期和实测分别填同格式的具体值，仅完全一致可通过。'
-                   '{"decision":"pass","artifact":"交付标识","checks":[{"id":1,"method":"检查方法",'
-                   '"expected":"预期值","observed":"实测值","passed":true}],"gaps":[]}。'
+                   '{"decision":"pass","artifact":"交付标识","checks":['+row+']'+extra+',"gaps":[]}。'
                    '缺证或未通过则返回 {"decision":"reject","artifact":"交付标识","evidence":"具体反例或缺口"}')
         correction = ""
         while True:
