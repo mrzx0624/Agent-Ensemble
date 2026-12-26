@@ -89,10 +89,10 @@ class CallLimitError(ValueError):
         super().__init__(f"本次任务至少需要 {minimum} 次调用，请调整调用上限")
 
 
-def _run_options(task, calls=None):
+def _run_options(task, calls=None, *, reopen=False):
     """仅根据已保存的任务决定执行范围。网页不能传入目标、写权限、程序路径或验证命令。"""
     resume = task.get("resumable", False)
-    require(task.get("control") != "terminated", "任务已终止")
+    require(reopen == (task.get("control") == "terminated"), "请在手动终止的任务中选择恢复任务")
     require(not task["high"], "高影响任务需要独立监督，不能直接启动")
     require(task["state"] == "ready" or resume and task["state"] == "review", "当前任务不能启动，请刷新查看进度")
     require(not task["waiting_for"], "请先完成前置任务的验收")
@@ -155,15 +155,23 @@ def _answer(task, data):
     return answer.strip()
 
 
-def _resume_feedback(task, project, key):
+def _resume_feedback(task, project, key, *, confirm_review=False):
     # 沿用旧版任务的停止记录，仅用于展示。执行器仍在实际隔离副本上校验断点。
     eligible = task.pop("resume_refreshable", False)
     source = task.pop("resume_source", None)
     if not source or task.get("resume_issue"):
         return
     # 类型可在两次读取之间恢复。这里仅检查目录身份和类型，不在每次刷新时扫描项目。
-    if source != (key, plain_directory(project)):
+    plain = plain_directory(project)
+    if source[0] != key or source[1].startswith("plain:") != plain:
         task["resume_issue"] = "identity"
+        if (source[0] and plain and source[1].startswith("plain:") and task.get("control") == "terminated"
+                and task["state"] == "review" and task.get("resume_mode") == "read" and task["level"] == 0):
+            task["resume_issue"] = "confirm_review"
+            if confirm_review:
+                # 只在用户明确确认原路径时检查内容，派发后在隔离副本上再验一次。
+                from workspace import _plain_snapshot
+                require(_plain_snapshot(project)[0] == source[1], "项目内容已变化，不能复用原报告。请用原需求新建任务。")
         return
     if not task.get("interruption_seq"):
         return
@@ -215,8 +223,7 @@ def _snapshot(board, task_id=None, *, before=None):
                 return dict(id=task_id,conversations=chats,hasEarlier=page["hasEarlier"])
             task = dict(summary(t, db, detail=True), **run_status(t), check=t["check"], lead=t["lead"], events=events,
                         upstream=t["upstream"], children=dict(db.execute("SELECT id,state FROM tasks WHERE parent=?", (task_id,))))
-            if task.get("control") != "terminated":
-                task.update(resume_info(db,t,include_source=True))
+            task.update(resume_info(db,t,include_source=True))
             # 当前、历史分工和会话沿用同一署名。保留原始 role 供模块匹配。
             for snapshot in (task, *events):
                 for member in snapshot.get("team") or ():
@@ -297,11 +304,11 @@ class ConsoleHTTP(ThreadingHTTPServer):
             running.update(self.jobs)
             return [dict(t, **running[t["id"]].view()) if t["id"] in running else t for t in rows] if running else rows
 
-    def task(self, ident):
+    def task(self, ident, *, confirm_review=False):
         # 读取期间可能刚好结束。旧快照仍显示“终止中”，避免提前开放删除和重启。
         before = self.jobs.get(ident)
         task = _snapshot(self.board, ident)
-        _resume_feedback(task, self.project, self.root_key)
+        _resume_feedback(task, self.project, self.root_key, confirm_review=confirm_review)
         if forecast.request(task.get("prompt", "")) is not None:
             if task.get("question") and forecast.asks_city(task["question"]):
                 task["weather_city_needed"] = True
@@ -317,18 +324,23 @@ class ConsoleHTTP(ThreadingHTTPServer):
                         chat["adjust"] = controls[chat["id"]]
             if job.auth:
                 task["codexAuth"] = job.auth
-        if task.get("control") == "terminated":
-            return task
-        if task["state"] in ("accept", "done") and task.get("artifact"):
+        stopped = task.get("control") == "terminated"
+        if (task["state"] in ("accept", "done") or stopped and task["state"] == "review") and task.get("artifact"):
             result = conversations.delivery(self.board.path, task)
             if result:
                 task["deliveryResult"] = result
+                # 旧目录标识可能已经失效。仅允许原路径的普通目录报告在用户确认后重新只读复核。
+                if task.get("resume_issue") == "confirm_review" and (result["kind"] != "report" or
+                        task["events"][task["delivery"]-1]["note"].splitlines()[1:2] != [result["path"]]):
+                    task["resume_issue"] = "identity"
+            elif stopped:
+                task["resume_issue"] = "invalid"
         # 只预览本人手动停写后的选择。派发时仍须核对实际的 ready 状态及最新版本。
         owner = task["owner"]
         manual = task["state"] == "active" and owner and owner[0] == "local" and not owner[1].startswith("run-")
-        if manual or task["state"] == "ready" or task.get("resumable"):
+        if manual or task["state"] == "ready" or task.get("resumable") or stopped:
             try:
-                options = _run_options(dict(task, state="ready") if manual else task)
+                options = _run_options(dict(task, state="ready") if manual else task, reopen=stopped)
                 task["run_modes"] = {agent: plan[0] for agent, plan in options.items()}
             except ValueError as exc:
                 task["run_blocked"] = str(exc)
@@ -383,7 +395,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
                         action="release",note="统筹确认原执行进程已停止，已核对项目和任务的执行锁。"),
                         recover=True,reclaim_owner=data["owner"])
             if not job:
-                require("jobId" not in data and action in ("delete", "restore", "terminate"), "任务运行状态已改变，请刷新")
+                require("jobId" not in data and action in ("delete", "restore", "terminate", "reopen"), "任务运行状态已改变，请刷新")
                 if action == "terminate":
                     require(self.task(ident).get("control") == "paused", "只能终止运行中或暂停的任务")
                 return self.board.control(ident, rev, action)
@@ -438,7 +450,11 @@ class ConsoleHTTP(ThreadingHTTPServer):
     def prompt(self, data, *, existing=False):
         """新需求与已有任务共用派发锁、回执、并发限制和停服清理。"""
         required = {"rootKey", "agent", "requestId"} | ({"id", "rev"} if existing else {"prompt", "ref"})
-        optional = {"calls", "answer", "ref"} if existing else {"calls", "mode", "high"}
+        optional = {"calls", "answer", "ref", "reopen", "confirmReview"} if existing else {"calls", "mode", "high"}
+        reopen = data.get("reopen", False)
+        confirm_review = data.get("confirmReview", False)
+        require(type(reopen) is bool and type(confirm_review) is bool and (not confirm_review or reopen),
+                "请核对恢复操作")
         if data.get("agent") == "codex":
             optional.add("codexAuth")
         preference = data.get("codexAuth", "auto")
@@ -474,11 +490,15 @@ class ConsoleHTTP(ThreadingHTTPServer):
             finish_ref = None
             if existing:
                 ident = data["id"]
-                task = self.board.invoke(TOOL_PREFIX+"list", dict(id=ident))
+                task = self.task(ident, confirm_review=confirm_review) if reopen else self.board.invoke(TOOL_PREFIX+"list", dict(id=ident))
                 require(task["rev"] == rev, "任务版本已变，请刷新后重试")
                 _check_private(task.get("prompt", ""))
                 require(ident not in self.jobs, "任务已启动，请勿重复执行")
-                options = _run_options(task, data.get("calls"))
+                options = _run_options(task, data.get("calls"), reopen=reopen)
+                if reopen:
+                    issue = task.get("resume_issue")
+                    require(issue not in ("identity","invalid"), "原目录或交付不匹配，无法恢复此断点")
+                    require(confirm_review == (issue == "confirm_review"), "请确认原项目目录后再复核")
                 # 只有本机原统筹主动接续独立任务才可自动验收。外部任务与旧调用保留原交接方式。
                 if "ref" in data:
                     ref = data["ref"]
@@ -486,6 +506,9 @@ class ConsoleHTTP(ThreadingHTTPServer):
                     if task["lead"] == ["local", ref.casefold()] and not task["parent"]:
                         finish_ref = ref
                 answer = _answer(task, data)
+                if confirm_review:
+                    require(finish_ref and task["state"] == "review" and task.get("deliveryResult"),
+                            "请使用原任务的本机署名重新复核")
                 require(agent in options, "此断点只支持 Codex，请切换 Agent 后继续")
                 launch = options[agent]
                 mode = launch[0]
@@ -545,12 +568,12 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 from runner import Steering
                 steering = Steering()
                 paused = task.get("control") == "paused"
-                if paused:
-                    rev = self.board.control(ident, rev, "resume")["rev"]
+                if paused or reopen:
+                    rev = self.board.control(ident, rev, "reopen" if reopen else "resume")["rev"]
                 stop = threading.Event()
                 thread = threading.Thread(target=self._execute, args=(ident, agent, calls, write, stop),
                                           kwargs=dict(plain=plain, rev=rev, resume=resume, launch=launch, answer=answer,
-                                                      codex_auth=auth, steering=steering,
+                                                      codex_auth=auth, steering=steering, confirm_review=confirm_review,
                                                       transition_lock=self.launch_lock, finish_ref=finish_ref), daemon=False)
                 self.jobs[ident] = Job(thread, stop, write, auth.selected if auth else None, steering=steering)
                 self.job_epoch += 1
@@ -562,8 +585,8 @@ class ConsoleHTTP(ThreadingHTTPServer):
                 except RuntimeError:
                     self.jobs.pop(ident)
                     self.job_epoch += 1
-                    if paused:
-                        self.board.control(ident, rev, "pause")
+                    if paused or reopen:
+                        self.board.control(ident, rev, "terminate" if reopen else "pause")
                     if existing:
                         raise ValueError("后台未能启动执行，请稍后重试") from None
                     reply["reason"] = "任务已登记，后台未能启动执行，请检查后重试"

@@ -190,16 +190,17 @@ def resume_info(db, task, *, include_source=False):
     if mode in ("read", "write"):
         try:
             settings = json.loads(raw)
-        except (ValueError, RecursionError):
-            return {}
+        except (ValueError, TypeError, RecursionError):
+            settings = None
         if not isinstance(settings, dict):
-            return {}
+            # 有当前任务的计量记录时，不能因断点损坏就按全新预算重新派发。
+            return dict(resume_issue="invalid",run_blocked="断点已损坏，无法核对原用量。请用原需求新建任务。")
         result = dict(resumable=True, resume_mode=mode, resume_tokens=cap, resume_rigorous=bool(settings.get("rigorous")),
                       resume_reserve=settings.get("reservation"))
         if include_source:
             if not {"patch", "meter", "digest"} <= columns or patch_size is None or not usage:
                 result["resume_issue"] = "invalid"
-            result["resume_source"] = (settings.get("root_key"), str(settings.get("head", "")).startswith("plain:"))
+            result["resume_source"] = (settings.get("root_key"), str(settings.get("head", "")))
         if mode == "read" and phase == "work" and patch_size == 0 and refreshable_read(task, settings):
             result["resume_refreshable"] = True
         steps, output = settings.get("steps"), settings.get("output")

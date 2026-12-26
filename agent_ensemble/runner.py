@@ -489,7 +489,14 @@ class Run:
         self.progress = Progress(self.board, t["id"])
         self.guard()
         data, patch, used = self.progress.load()
-        require(data.get("root_key") == a.root_key, "项目目录身份已变化或旧断点缺少目录标识，请核对后重新发起任务")
+        confirm_review = getattr(a, "confirm_review", False)
+        if confirm_review:
+            # 仅用于控制台明确确认过的同路径只读报告。不得迁移补丁、执行中间步骤或更换基线。
+            require(a.quick and self.finish_ref and t["state"] == "review" and t["level"] == 0
+                    and self.ws.plain and not a.write and not patch and not data["allowed"]
+                    and data.get("root_key") and data["head"] == self.ws.head, "原目录或报告内容已变化，不能继续复核")
+        else:
+            require(data.get("root_key") == a.root_key, "项目目录身份已变化或旧断点缺少目录标识，请核对后重新发起任务")
         require(str(data["head"]).startswith("plain:") == self.ws.plain, "目录类型已变化，请核对原项目后重新发起")
         require(data["verify"] == command_id(a.argv), "验证命令与断点不一致，请使用原验证命令")
         refreshed = data["head"] != self.ws.head
@@ -1508,7 +1515,7 @@ def project_lock(project, key, write):
         os.close(fd)
 
 
-def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=False, rev=1, resume=False, launch=None,
+def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=False, rev=1, resume=False, launch=None, confirm_review=False,
                codex_auth=None, transition_lock=None, answer=None, steering=None, finish_ref=None):
     """只运行服务端确定的内置流程，不接受网页提供的命令或程序路径。"""
     parser = argparse.ArgumentParser()
@@ -1522,6 +1529,7 @@ def run_prompt(project, board, ident, key, agent, calls, write, stop, *, plain=F
         argv += ["--write", "--verify", PROMPT_VERIFY]
     args = parser.parse_args(argv)
     args.quick = True
+    args.confirm_review = confirm_review
     args.finish_ref = finish_ref
     # 交互任务按真实进展续等，保留绝对上限。终端显式超时和独立验证保持原样。
     args.session_timeout = 1800

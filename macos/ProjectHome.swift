@@ -35,7 +35,13 @@ func droppedFolder(_ url: URL?) -> URL? {
 
 // A retry of a recent item must use that entry's verified key, even after another service stopped.
 struct HomeRecovery: Equatable {
-    enum Kind { case reconnect, recent, choose }
+    enum Kind: Equatable { case reconnect, recent, choose(Reason) }
+    enum Reason: String {
+        case unverified = "需要确认原项目文件夹"
+        case changed = "目录标识已变化，请核对文件夹"
+        case missing = "原目录不可用，请选择项目所在的文件夹"
+        case access = "目录访问受限，请重新选择并允许访问"
+    }
     let path: String
     let kind: Kind
 
@@ -43,15 +49,38 @@ struct HomeRecovery: Equatable {
         switch kind {
         case .reconnect: return "重新连接"
         case .recent: return "重试打开"
-        case .choose: return "重新选择"
+        case .choose: return "确认文件夹"
         }
     }
 
+    var selectionMessage: String? {
+        guard case .choose(let reason) = kind else { return nil }
+        return "「\((path as NSString).lastPathComponent)」\(reason.rawValue)。"
+    }
+
+    // Only position the system picker. Never authorize a parent, alternate or same-named folder here.
+    var selectionURL: URL? {
+        guard case .choose(let reason) = kind, reason != .missing,
+              path.hasPrefix("/"), path != "/", !(path as NSString).pathComponents.contains("..") else { return nil }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        return folder.resolvingSymlinksInPath().path == path ? folder : nil
+    }
+
     static func recentFailure(_ path: String, detail: String) -> Self {
-        // These CLI diagnostics require a fresh directory selection. Unknown errors keep identity checks intact.
-        let choose = detail.contains("重新选择") || detail.contains("项目目录已被替换")
-            || detail.contains("项目目录不存在") || (detail.contains("[Errno 2]") && detail.contains(path))
-        return Self(path: path, kind: choose ? .choose : .recent)
+        // A stale service, a busy port, or a missing executable cannot be fixed by granting access.
+        let kind: Kind
+        if detail.contains("项目目录身份已变化") || detail.contains("项目目录已被替换") {
+            kind = .choose(.changed)
+        } else if detail.contains("项目目录不存在") || detail.contains("项目目录不可用或含软链接")
+                    || (detail.contains("[Errno 2]") && detail.contains("'\(path)'")) {
+            kind = .choose(.missing)
+        } else if (detail.contains("[Errno 1]") || detail.contains("[Errno 13]"))
+                    && (detail.contains("'\(path)'") || detail.contains("'\(path)/")) {
+            kind = .choose(.access)
+        } else {
+            kind = .recent
+        }
+        return Self(path: path, kind: kind)
     }
 }
 

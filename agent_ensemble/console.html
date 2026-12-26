@@ -206,15 +206,19 @@ aside:has(#roleShelf:not([hidden])) .task strong{-webkit-line-clamp:1}
 .conversation summary .avatar{width:36px;height:36px}
 .conversation summary strong{font-size:15px}
 .chatState time,.chatEvent time{font-size:11px;color:var(--dim)}
-.conversation summary{display:flex;align-items:center;gap:11px;padding:15px 0 10px;cursor:pointer;list-style:none;overflow-wrap:anywhere}
-.conversation summary::-webkit-details-marker{display:none}
-.conversation summary:after{content:"";width:6px;height:6px;flex:none;border:solid var(--dim);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 2px 4px}
-.conversation[open] summary:after{transform:rotate(225deg);margin-bottom:-2px}
+.conversation>summary{display:flex;align-items:center;gap:11px;padding:15px 0 10px;cursor:pointer;list-style:none;overflow-wrap:anywhere}
+.conversation>summary::-webkit-details-marker{display:none}
+.conversation>summary:after{content:"";width:6px;height:6px;flex:none;border:solid var(--dim);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 2px 4px}
+.conversation[open]>summary:after{transform:rotate(225deg);margin-bottom:-2px}
 .conversation summary:hover strong{color:var(--accent)}
 .conversation strong{font-weight:600}
 .chatModel{display:block;margin-top:2px}
 .chatState{display:grid;justify-items:end;gap:2px}
-.chatLinks{justify-content:space-between;row-gap:4px;padding-top:5px}
+.chatLinks{gap:4px 14px;padding-top:5px}
+.chatRun[open]{flex-basis:100%;min-width:0}
+.chatRun summary{width:fit-content;cursor:pointer;font-size:12px;color:var(--sub)}
+.chatRun summary:hover,.chatRun[open] summary{color:var(--accent)}
+.runLog{max-height:25vh;overflow:auto;scrollbar-width:thin;padding:0 6px 8px 0}
 .chatLinks:empty{display:none}
 .chatLinks .link{font-size:12px;color:var(--sub)}
 .chatLinks .icon{margin-left:auto;width:26px;height:26px}
@@ -281,7 +285,7 @@ aside:has(#roleShelf:not([hidden])) .task strong{-webkit-line-clamp:1}
  .details:has(.orgOverview) .resultPreview:not([open]){margin:8px 0;padding:7px 12px}
  .orgToolbar{margin-bottom:8px}
  .roleTopology{max-height:45vh}
- .conversation:has(.steerBox) summary{padding:6px 0}
+ .conversation:has(.steerBox)>summary{padding:6px 0}
  .chatGoal{padding-block:4px}
  .chatEvent{margin-top:6px}
  .steerBox{margin-top:9px;padding:6px 9px}
@@ -292,7 +296,7 @@ aside:has(#roleShelf:not([hidden])) .task strong{-webkit-line-clamp:1}
 @media(max-width:520px){
  .conversation summary .avatar{width:30px;height:30px}
  .conversation summary strong,.chatEvent.message>.body,.chatEvent.user p{font-size:14px}
- .conversation summary{gap:7px}
+ .conversation>summary{gap:7px}
  .chatEvent{gap:6px}
  .chatEvent.message,.chatEvent.user{row-gap:3px}
 }

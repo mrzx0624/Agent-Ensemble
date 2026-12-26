@@ -159,7 +159,7 @@ const time=(iso,short=false)=>{
   const day=pad(dt.getMonth()+1)+'/'+pad(dt.getDate()),clock=pad(dt.getHours())+':'+pad(dt.getMinutes());
   return `<time title="${esc(dt.toLocaleString())}" datetime="${esc(iso)}">${today?clock:short?day:day+' '+clock}</time>`;
 };
-const controlLabels={__proto__:null,paused:'已暂停',pausing:'暂停中',terminating:'终止中',terminated:'已终止'};
+const controlLabels={__proto__:null,paused:'已暂停',pausing:'暂停中',terminating:'终止中',terminated:'手动终止'};
 const stoppedLabel=t=>!t.running&&!t.control&&(t.budget_blocked||t.attention==='budget'?'预算不足':
   t.interruption==='needs_input'?'待补充':t.interruption==='interrupted'?'已中断':'');
 const stageName=t=>controlLabels[t.control]||stoppedLabel(t)||(t.running&&t.state==='ready'?'已调度':t.running&&t.state==='review'?'复核中':
@@ -316,7 +316,8 @@ function deliveryPreview(t){
   if(!['report','patch'].includes(result?.kind)||!result.text)return '';
   const patch=result.kind==='patch',verified=automaticallyDone(t);
   const show=verified?!chatSelection.has(t.id):!patch&&!t.conversations?.length;
-  const title=verified?(patch?'候选补丁 · 复核通过，未合入':'最终结果 · 独立复核通过'):(patch?'补丁预览':'交付报告');
+  const title=t.state==='review'?'待复核 · '+(patch?'补丁预览':'报告预览'):
+    verified?(patch?'候选补丁 · 复核通过，未合入':'最终结果 · 独立复核通过'):(patch?'补丁预览':'交付报告');
   const path=result.path?button('copyArtifactPath','复制原文件路径','link','folder'):'';
   return `<details class="resultPreview" data-task-id="${esc(t.id)}" data-delivery="${esc(t.delivery)}"${show?' open':''}><summary>${title}${result.truncated?' · 仅显示部分内容':''}</summary>
     <div class="between group"><small>${patch?'预览仅供阅读。应用补丁请使用原文件。':'预览可能遮盖敏感信息。'}</small>
@@ -341,6 +342,7 @@ function interruptionReason(t){
     .replace(/\s*·\s*0 次调用，已知 0 tokens，.*$/,'').trim();
 }
 const resumeReasons={__proto__:null,
+  confirm_review:'目录标识有变化，请确认原目录后继续复核。',
   baseline:'项目内容与上次执行时不同，旧断点无法直接使用。',
   verify:'验证方式已变化，不能沿用原来的检查结果。',
   repair:'检查未通过，无法确定需要返工的步骤。请先查看失败原因，再核对新任务的范围。',
@@ -490,25 +492,34 @@ function chatHeading(c,name,asking=false,profile){
     <small class="chatModel">${esc(info.filter(Boolean).join(' · '))}　${actual?'实际 '+esc(actual):request?'请求 '+esc(request):'由客户端选模'}${usage}</small></span>
     <span class="chatState"><span class="state ${tone}"><i class="dot"></i>${label}</span>${chatTime(c.updated||c.started)}</span>`;
 }
-function chatLinks(c){
+function chatLinks(c,details=chatRows(c).details,expanded=false){
   const ref=c.ref?iconBtn('copySession','复制会话 ID','copy',`data-id="${esc(c.id)}"`):'';
   const open=!inProgress(c)?button('readChat','回看对话','link','',`data-id="${esc(c.id)}"`):
     c.agent==='codex'?'<span class="sessionHint" title="只在万籁有声中查看这次对话">隔离会话</span>':'';
-  return `${open}${ref}`;
+  return chatDetails(c,details,expanded)+open+ref;
+}
+function chatDetails(c,details,expanded=false){
+  if(!details.length)return '';
+  return `<details class="chatRun"${expanded?' open':''}><summary>运行详情</summary>
+    <div class="runLog" tabindex="0">${details.map(e=>chatEvent(e,c)).join('')}</div></details>`;
+}
+function chatGoal(t,c){
+  if(!c.goal||c.goal===t.title||t.prompt?.startsWith(c.goal.replace(/…（已截断）$/,'')))return '';
+  return `<p class="body chatGoal"><strong>目标</strong>　${esc(maskChat(c.goal))}</p>`;
 }
 function readChat(t,id,back){
   const c=t?.conversations?.find(item=>item.id===id);
   if(!c||inProgress(c))return;
   const profile=roleProfiles(t,[c]).get(id);
   const title=[profile.name,profile.field,stepLabel(c,profile.name)].filter(Boolean).join(' · ');
-  const events=chatRows(c).map(e=>chatEvent(e,c)).join('');
+  const {rows,details}=chatRows(c);
+  const events=rows.map(e=>chatEvent(e,c)).join('');
   popup('回看对话',`<div class="between group">${back?button('backToChats','返回列表','link','back','id="backToChats"'):''}
     <small>本机记录 · 只读 · ${tokenLabel(c)}${c.truncated?' · 仅保留部分内容':''}</small>
     ${button('copyChat','复制对话','link','copy')}</div>
     <div id="chatTranscript" data-task-id="${esc(t.id)}">${userRequest(t)}
     <h3 class="row">${roleIcon(profile.name)}${esc(title)}</h3>
-    ${c.goal?'<p class="body">'+esc(maskChat(c.goal))+'</p>':''}
-    ${events||'<p>这次会话没有可回看的公开回复。</p>'}</div>`);
+    ${chatGoal(t,c)}${events||'<p>这次会话没有可回看的公开回复。</p>'}${chatDetails(c,details)}</div>`);
   // 从同一组已遮盖的公开消息复制，保留表格、代码等原始标记。
   $('chatTranscript').copyText=()=>{
     const plain=e=>{
@@ -682,18 +693,24 @@ function maskChat(text){
   const secret=/sk-[\w-]{8,}|(?:bearer\s+|\b[\w-]*(?:api[ _-]?key|token|password|secret)\s*["']?\s*[:=：]\s*)(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|“[^”]*”?|‘[^’]*’?|\S+)/;
   return text.replace(new RegExp('('+usage.source+')|'+secret.source,'gi'),(_,count)=>count||'[已遮盖]');
 }
-// 只合并相邻的重连进度。恢复、其他错误和最终失败各自保留，复制仍使用原始记录。
+// 普通运行记录在对话外按需展开。真正的失败和用户补充留在正文，复制仍使用完整公开记录。
 function chatRows(c){
-  if(c.agent!=='codex')return c.events;
-  const rows=[];
+  const rows=[],details=[];
   let retrying=false;
   for(const e of c.events){
-    const retry=e.kind==='error'&&/^连接中断，Codex 正在重连(?:（\d{1,3}\/\d{1,3}）)?$/.test(e.text);
-    if(retry&&retrying)rows.pop();
-    rows.push(retry?{...e,kind:'status'}:e);
+    const retry=c.agent==='codex'&&e.kind==='error'&&/^连接中断，Codex 正在重连(?:（\d{1,3}\/\d{1,3}）)?$/.test(e.text);
+    if(retry&&retrying)details.pop();
+    if(retry)details.push({...e,kind:'status'});
+    else if(e.kind==='status'&&/^(?:已开始处理|连接已恢复|会话已静默|本次会话已停止|已收到调整)/.test(e.text)||
+            e.kind==='tool'&&!/(?:失败|退出码 -?[1-9]\d*)$/.test(e.text))details.push(e);
+    else if(chatKinds[e.kind]&&e.text)rows.push(e);
     retrying=retry;
   }
-  return rows;
+  return {rows,details};
+}
+function sameChatEvent(a,b){
+  return a?.kind===b?.kind&&a?.at===b?.at&&a?.text===b?.text&&a?.partial===b?.partial&&
+    a?.interrupted===b?.interrupted&&a?.commentary===b?.commentary&&a?.review_issue===b?.review_issue;
 }
 function chatLine(e,c,question){
   if(!chatKinds[e.kind]||!e.text)return '';
@@ -853,14 +870,13 @@ function roundMenu(t,rounds,c){
   }).reverse().join('')}</select>`;
 }
 const atLatest=log=>log.scrollTop+log.clientHeight>=log.scrollHeight-5;
-function syncChatScroll(card,log,c,saved){
+function syncChatScroll(card,log,rows,saved){
   const latest=card.querySelector('.chatLatest');
   if(!latest)return;
   // 末条消息可能逐段到达，不能只按事件数判断是否有更新。
-  const tail=c.events.at(-1);
+  const tail=rows.at(-1);
   log.lastActivity=tail;
-  log.unread=saved?.unread||!!(saved?.lastActivity&&tail&&
-    (saved.lastActivity.at!==tail.at||saved.lastActivity.text!==tail.text||saved.lastActivity.partial!==tail.partial));
+  log.unread=saved?.unread||!!(saved&&tail&&!sameChatEvent(saved.lastActivity,tail));
   const refresh=()=>{
     if(!card.open)return;
     latest.hidden=atLatest(log);
@@ -882,6 +898,7 @@ function chatPositions(t){
   if(panel?.dataset?.taskId===String(t.id))for(const card of panel.querySelectorAll('details.conversation')){
     const log=card.querySelector('.chatLog');
     positions.set(card.dataset.call,{open:card.open,scroll:atLatest(log)?null:log.scrollTop,
+      expanded:card.querySelector('.chatRun')?.open,runScroll:card.querySelector('.runLog')?.scrollTop,
       lastActivity:log.lastActivity,unread:log.unread,
       focus:[...card.querySelectorAll(chatFocusable)].indexOf(document.activeElement),
       caret:document.activeElement?.selectionStart,end:document.activeElement?.selectionEnd});
@@ -987,7 +1004,7 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
   const profile=profiles.get(c.id),name=profile.name;
   const asking=needsAnswer(t,c);
   const renderEvent=e=>chatEvent(e,c,asking?t.question:'');
-  const rows=chatRows(c);
+  const {rows,details}=chatRows(c);
   const body=()=>userRequest(t)+rows.map(renderEvent).join('');
   const old=previous.find(x=>x.id===c.id),saved=positions.get(c.id);
   const card=panel.querySelectorAll('details.conversation')[0];
@@ -1020,21 +1037,22 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
     }
     if(JSON.stringify(old)===JSON.stringify(c))return;
     card.querySelector('summary').innerHTML=chatHeading(c,name,asking,profile);
-    if(c.ref!==old.ref||inProgress(c)!==inProgress(old))card.querySelector('.chatLinks').innerHTML=chatLinks(c);
+    const {rows:priorRows,details:priorDetails}=chatRows(old);
+    if(c.ref!==old.ref||inProgress(c)!==inProgress(old)||!!details.length!==!!priorDetails.length)
+      card.querySelector('.chatLinks').innerHTML=chatLinks(c,details,saved?.expanded);
+    else if(details.length!==priorDetails.length||details.some((e,i)=>!sameChatEvent(e,priorDetails[i])))
+      card.querySelector('.runLog').innerHTML=details.map(e=>chatEvent(e,c)).join('');
     const log=card.querySelector('.chatLog');
-    const priorRows=chatRows(old);
-    if(priorRows.every((e,j)=>e.at===rows[j]?.at&&e.kind===rows[j]?.kind&&e.text===rows[j]?.text&&
-       e.partial===rows[j]?.partial&&e.commentary===rows[j]?.commentary&&e.interrupted===rows[j]?.interrupted))
-      log.insertAdjacentHTML('beforeend',rows.slice(priorRows.length).map(renderEvent).join(''));
-    else log.innerHTML=body();
+    if(priorRows.every((e,j)=>sameChatEvent(e,rows[j]))){
+      if(rows.length>priorRows.length)log.insertAdjacentHTML('beforeend',rows.slice(priorRows.length).map(renderEvent).join(''));
+    }else log.innerHTML=body();
   }else{
     const earlier=(c.prior||[]).filter(id=>profiles.has(id)).map(id=>{
       const link=wasRedirected(chats.find(item=>item.id===id))?'查看调整前的对话':'承接 '+esc(profiles.get(id).name);
       return button('previousChat',link,'link','branch',`data-id="${esc(id)}"`);
     }).join('');
     const open=saved?.open??true;
-    const goal=c.goal&&c.goal!==t.title&&c.goal!==t.prompt&&!t.prompt?.startsWith(c.goal.replace(/…（已截断）$/,''))?
-      `<p class="body chatGoal"><strong>目标</strong>　${esc(maskChat(c.goal))}</p>`:'';
+    const goal=chatGoal(t,c);
     panel.innerHTML=`<div class="chatOverview">${overview()}</div>
       <details class="conversation" data-call="${esc(c.id)}"${open?' open':''}>
         <summary title="双击返回组织架构">${chatHeading(c,name,asking,profile)}</summary>
@@ -1043,7 +1061,7 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
         <div class="chatViewport"><div class="chatLog" role="log" aria-label="${esc(name)}会话内容" tabindex="0">${body()}</div>
           <button type="button" class="chatLatest" hidden>回到最新 ↓</button></div>
         ${steeringBox(t,c,name)}
-        <div class="chatLinks group small">${chatLinks(c)}</div>
+        <div class="chatLinks group small">${chatLinks(c,details,saved?.expanded)}</div>
       </details>`;
     bindSteering(t,c);
     reflectGraphState(panel);
@@ -1055,7 +1073,8 @@ function renderConversations(t,previous=[],positions=chatPositions(t)){
     if(next.open){
       log.scrollTop=saved?.scroll??(saved?log.scrollHeight:readingOffsets.get(c.id)??log.scrollHeight);
     }
-    syncChatScroll(next,log,c,saved);
+    if(saved?.runScroll&&details.length)next.querySelector('.runLog').scrollTop=saved.runScroll;
+    syncChatScroll(next,log,rows,saved);
     if(!stable&&saved?.focus>=0&&!modal.open){
       const field=next.querySelectorAll(chatFocusable)[saved.focus];
       field?.focus({preventScroll:true});
@@ -1300,14 +1319,15 @@ async function controlTask(action,t){
   if(restore){$('search').value='';filter='all'}
   await sync(restore?t.id:undefined);
   if(action==='delete')toast('已移至「项目待办 → 回收站」');
-  if(restore)toast('已恢复任务');
+  if(restore)toast('已移回任务列表，未启动执行');
+  if(action==='reopen')toast('已恢复任务记录，未启动执行');
   if(action==='reclaim')toast('已收回任务，请核对当前进度。');
 }
 function confirmControl(action,t){
   const origin=instance,key=rootKey,remove=action==='delete';
   if(remove?!deletable(t):!canStop(t))return;
   const hint=remove?'将任务和会话记录移至回收站，可在项目待办中恢复。项目文件和 Codex 历史不会被删除。':
-    '终止后无法恢复执行，已产生的会话和交接记录会保留。';
+    '停止本次执行，保留对话和可用断点。之后可恢复任务或移至回收站。';
   popup(remove?'移至回收站？':'终止任务？',`<h3>#${t.id}　${esc(t.title)}</h3><p>${hint}</p>`,
     remove?'移至回收站':'确认终止',()=>{
       if(origin!==instance||key!==rootKey)throw Error('当前项目已变化，请重新打开任务。');
@@ -1458,9 +1478,7 @@ function draw(t){
   footer.hidden=false;
   const flag=open&&t.state!=='stopping'&&(!t.high||t.state==='active')?iconBtn('flag',t.high?'暂停执行并重新核验':'升级风险','flag'):'';
   let advanced='';
-  if(stopped){
-    footer.innerHTML='<div class="between"><span class="mainHint">已终止 · 记录只读</span></div>';
-  }else if(canReclaim(t)){
+  if(canReclaim(t)){
     footer.innerHTML=`<div class="between"><span class="runScope">当前服务未接管此任务。若其他进程仍在执行，请等待结束。</span>
       <div class="group">${flag}${button('refresh','刷新状态','link','refresh')}${button('reclaim','收回任务')}</div></div>`;
   }else if(t.control||canRun(t)||canTransfer(t)||(!t.high&&runBusy(t)&&['ready','review','active'].includes(t.state))){
@@ -1515,7 +1533,7 @@ function draw(t){
     <span class="tag" title="${esc(t.route_reason||levelHints[t.level])}">${levelBadge(t.level)}</span>${badge(t)}
     ${t.running?esc(authReceipt(t)):''}
     ${t.high?'<span class="tag blocked">高影响</span>':''}${t.returns?'<span class="tag warning">退回 '+t.returns+' 次</span>':''}</div>
-    ${deletable(t)?iconBtn('delete','删除任务','trash'):''}
+    ${!stopped&&deletable(t)?iconBtn('delete','删除任务','trash'):''}
    </div>
    ${issue&&!oldLoginIssue?`<p class="warning body" role="status">${esc(issue)}</p>`:''}
    ${interrupted(t)}
@@ -1942,7 +1960,7 @@ function help(){
     </ol>
     <details><summary>常见问题</summary>
       <p><strong>只想保存？</strong> 在开头写「仅登记」，不调用模型。</p>
-      <p><strong>怎样继续？</strong> 暂停后点「恢复任务」。若提示缺少信息，直接在任务底部回复。</p>
+      <p><strong>怎样继续？</strong> 暂停或手动终止后点「恢复任务」。若提示缺少信息，直接在任务底部回复。</p>
       <p><strong>为什么只能分析？</strong> 普通目录只分析筛选后的源码和说明。如需补丁，请用 Codex 打开干净且有提交记录的 Git 仓库根目录。</p>
       <p><strong>记录在哪？</strong> 对话和结果保存在项目的 <code>.agent-ensemble/</code> 目录下。</p>
       <p>需要自定义验收条件？${button('manual','高级登记','link')}</p>
@@ -2047,7 +2065,8 @@ const sameRun=(a,b)=>['resumable','resume_planning','resume_mode','resume_tokens
 const runBusy=t=>!!(t.running||pendingRuns.get(t.id)?.busy);
 const singleTask=t=>!t.high&&!t.waiting_for?.length&&!Object.keys(t.children||{}).length&&!tasks.some(x=>x.parent===t.id);
 function canRun(t){
-  return (!t?.control||t.control==='paused')&&(t?.state==='ready'||(t?.state==='review'&&(t.resumable===true||t.control==='paused')))&&singleTask(t)&&!runBusy(t);
+  return (!t?.control||t.control==='paused'||t.control==='terminated'&&!t.parent)&&
+    (t?.state==='ready'||t?.state==='review'&&(t.resumable===true||t.control==='paused'))&&singleTask(t)&&!runBusy(t);
 }
 function canTransfer(t){
   return t?.state==='active'&&!t.control&&t.next.includes('release')&&t.owner?.[0]==='local'&&t.owner[1]===signer.toLowerCase()&&
@@ -2071,13 +2090,21 @@ function clearRunError(){
 const reuseButton=t=>t.prompt&&!t.parent&&!t.depends_on?.length&&singleTask(t)?
   button('reusePrompt','用原需求新建','primary','plus',`data-id="${t.id}" data-rev="${t.rev}"`):'';
 function runBar(t){
-  const footer=$('actions'),busy=runBusy(t),paused=t.control==='paused';
+  const footer=$('actions'),busy=runBusy(t),paused=t.control==='paused',stopped=t.control==='terminated';
   const count=Number.isInteger(t.calls_used)&&Number.isInteger(t.calls_limit)?
     `已用 ${t.calls_used} 次，剩余 ${Math.max(0,t.calls_limit-t.calls_used)} 次。`:'';
-  const stop=canStop(t)?button('terminate','终止','btn danger','stop'):'';
+  const stop=stopped&&deletable(t)?button('delete','删除任务','btn danger','trash'):
+    canStop(t)?button('terminate','终止','btn danger','stop'):'';
   const restore=needsRestore(t),locked=resumeLocked(t);
-  const restart=!busy&&(t.budget_blocked||restore||locked)?reuseButton(t):'';
-  const status=t.control&&!paused?stageName(t):busy?(t.running?activity(t):t.resumable?'正在检查断点…':'正在发起…'):t.run_blocked||
+  const failedReview=t.resume_issue==='confirm_review'&&runErrors.get(t.id)?.rev===t.rev;
+  const restart=!busy&&(t.budget_blocked||restore||locked||failedReview)?reuseButton(t):'';
+  if(stopped&&!busy&&(!canRun(t)||locked||t.run_blocked||t.budget_blocked||customVerify(t))){
+    const reason=resumeReasons[resumeIssue(t)]||t.run_blocked||'无法自动继续，可恢复原任务记录。';
+    footer.innerHTML=`<div class="between"><span class="runScope">${esc(reason)}</span>
+      <div class="group">${stop}${button('reopen','恢复记录','btn')}${restart}</div></div>`;
+    return;
+  }
+  const status=t.control&&!paused&&!stopped?stageName(t):busy?(t.running?activity(t):t.resumable?'正在检查断点…':'正在发起…'):t.run_blocked||
     (customVerify(t)?'请在高级操作中核对原验证命令。':locked?'当前断点不可用。'+(restart?'新建会保留原任务并单独计量。':'请核对原任务和项目。'):'');
   if(status){
     const pause=canPause(t)?button('pause','暂停','btn','pause'):'';
@@ -2088,12 +2115,13 @@ function runBar(t){
   const transfer=canTransfer(t),agent=allowsAgent(t,tabAgent)?tabAgent:'';
   const mode=t.run_modes?.[agent]||(agent==='dsh'?'read':t.resume_mode==='write'?'patch':'');
   const scope=!agent?(!allowsAgent(t,'dsh')?'此任务需选择 Codex。':'请选择执行任务的 Agent。'):
+    stopped&&t.state==='review'?(t.resume_issue==='confirm_review'?resumeReasons.confirm_review:'已保留上次交付，将从复核继续。'):
     t.weather_lookup?weatherHint:
     mode==='patch'?(plainDirectory?'生成补丁需有提交且干净的 Git 仓库。':'在隔离副本中生成补丁，不会自动合入。'):
     plainDirectory?'只读分析筛选后的源码和说明。':mode==='read'?'只读分析隔离副本。':'在隔离副本中分析或生成补丁。';
-  const budget=(paused&&!t.resumable?'没有可用断点，未完成的步骤会重新执行。':'')+(t.resumable?count||'沿用原预算。':preferences.calls?'最多调用 '+Number(preferences.calls)+' 次。':'');
+  const budget=((paused||stopped)&&!t.resumable?'没有可用断点，未完成的步骤会重新执行。':'')+(t.resumable?count||'沿用原预算。':preferences.calls?'最多调用 '+Number(preferences.calls)+' 次。':'');
   const label=restore?(t.question?'恢复原内容后发送':'恢复原内容后重试'):t.question?'发送并继续':t.resume_refreshable?'按当前内容继续':
-    t.resume_planning?'继续规划':paused?'恢复任务':transfer?'交给 Agent':t.state==='review'?'继续复核':t.resumable?'继续执行':'开始执行';
+    paused||stopped?'恢复任务':t.resume_planning?'继续规划':transfer?'交给 Agent':t.state==='review'?'继续复核':t.resumable?'继续执行':'开始执行';
   const failure=runErrors.get(t.id);
   const matching=failure?.rev===t.rev&&failure.agent===agent;
   const editLimit=matching&&failure.minimumCalls&&!t.resumable;
@@ -2110,11 +2138,11 @@ function runBar(t){
       placeholder="${t.weather_city_needed?'输入城市，如杭州':'直接回复'} · 回车发送，Shift + 回车换行"></textarea>
     <small id="answerHint">${restore?'请先确认已恢复原项目内容。':''}${t.weather_city_needed?weatherHint:'回答将记入本任务。'}请勿输入密钥。</small></div>`:''}<div class="between">
     <span class="runScope" id="runScope" aria-live="polite">${scope}${editLimit?'':budget}${agent==='codex'?`<span class="authNote">${esc(authHint())}</span>`:'调用模型可能产生费用。'}</span>
-    <div class="group"><select id="taskAgent" aria-label="执行 Agent" autocomplete="off">
+    <div class="group">${stopped?stop:''}<select id="taskAgent" aria-label="执行 Agent" autocomplete="off">
       <option value="" disabled${agent?'':' selected'}>请选择 Agent</option>${options}</select>
       ${agent==='codex'?authControls():''}
       ${button(t.question?'answer':transfer?'transfer':restore?'retryRestored':'run',label,restore?'link':'primary',restore?'':'play',`data-id="${t.id}" data-rev="${t.rev}" aria-describedby="runScope" ${!agent||t.question?'disabled':''}`)}
-      ${restart}${stop}
+      ${restart}${stopped?'':stop}
     </div></div>`;
   if(editLimit)$('onceCalls').oninput=e=>{failure.calls=e.target.value};
   if(reply)bindAnswer(t,agent,refocus);
@@ -2163,11 +2191,23 @@ async function answerTask(id,rev){
   if(!answer)return;
   await startRun(id,rev,false,answer,needsRestore(t));
 }
-async function startRun(id,rev,transfer=false,answer='',restored=false){
+async function startRun(id,rev,transfer=false,answer='',restored=false,confirmReview=false){
   const t=current,session=instance,key=rootKey,agent=tabAgent;
   if(t?.id!==id||selected!==id||t.rev!==rev||needsRestore(t)!==restored)return toast('任务状态已更新，请核对后再试。');
   if(!!t.question!==!!answer||!(transfer?canTransfer(t):canRun(t))||!allowsAgent(t,agent))return;
   if(!loaded||!/^[0-9a-f]{24}$/.test(key))return toast('目录或连接已变化，请核对项目后重新打开。');
+  if(t.control==='terminated'){
+    if(resumeLocked(t)||t.run_blocked||t.budget_blocked||customVerify(t))return;
+    if(t.resume_issue==='confirm_review'&&!confirmReview){
+      return popup('在原目录继续复核？',`<p class="body">${esc(project)}</p>
+        <p>目录标识有变化，请确认这是原项目。源码和报告一致后才继续复核。如需返工，将沿用原只读范围和剩余预算。</p>`,
+        '确认并复核',()=>{
+          if(instance!==session||rootKey!==key||current?.id!==id||current.rev!==rev||current.control!=='terminated'||
+            current.resume_issue!=='confirm_review'||tabAgent!==agent)throw Error('项目或任务已变化，请重新打开。');
+          return startRun(id,rev,false,'',false,true);
+        });
+    }
+  }
   const previous=pendingRuns.get(id),attempt={busy:true},auth=authFor(agent),failure=runErrors.get(id);
   const editLimit=!t.resumable&&failure?.rev===rev&&failure.agent===agent&&failure.minimumCalls;
   const calls=editLimit?failure.calls:preferences.calls;
@@ -2186,6 +2226,8 @@ async function startRun(id,rev,transfer=false,answer='',restored=false){
       rev=released.rev;
     }
     const data={id,rev,rootKey:key,agent,ref:signer,...auth};
+    if(t.control==='terminated')data.reopen=true;
+    if(confirmReview)data.confirmReview=true;
     if(answer)data.answer=answer;
     if(!t.resumable&&calls)data.calls=Number(calls);
     attempt.body=JSON.stringify(data);
@@ -2200,7 +2242,7 @@ async function startRun(id,rev,transfer=false,answer='',restored=false){
       if(!current.running){
         current.running=true;
         current.jobId=result.jobId;
-        if(current.control==='paused')delete current.control;
+        if(current.control==='paused'||current.control==='terminated')delete current.control;
       }
       if(result.codexAuth)toast('已发起任务'+authReceipt(result));
     }
@@ -2701,7 +2743,7 @@ document.addEventListener('keydown',e=>{
 });
 document.addEventListener('dblclick',e=>{
   if(modal.open||!current||!chatSelection.has(current.id))return;
-  if(e.target.closest('.conversation summary, [data-do="selectChat"]')||
+  if(e.target.closest('.conversation>summary, [data-do="selectChat"]')||
     (e.target.closest('#conversations')&&!e.target.closest('button,input,select,textarea,a,.chatLog,.chatGoal,.steerBox,.chatLinks'))){
     e.preventDefault();
     showOverview();
@@ -2716,7 +2758,7 @@ document.addEventListener('click',async e=>{
     e.preventDefault();showOverview();return;
   }
   const b=e.target.closest('button');
-  if(!b&&e.detail>0&&!modal.open&&current&&chatSelection.has(current.id)&&e.target.closest('.conversation summary'))
+  if(!b&&e.detail>0&&!modal.open&&current&&chatSelection.has(current.id)&&e.target.closest('.conversation>summary'))
     lastRoleClick={task:current.id,id:chatSelection.get(current.id),at:e.timeStamp,x:e.clientX,y:e.clientY};
   if(!b||b.disabled)return;
   const d=b.dataset;
@@ -2744,6 +2786,9 @@ document.addEventListener('click',async e=>{
         }
         break;
       case 'delete':case 'terminate':confirmControl(d.do,current);break;
+      case 'reopen':
+        if(current?.control==='terminated'&&!runBusy(current))await controlTask('reopen',current);
+        break;
       case 'reclaim':confirmReclaim(current);break;
       case 'archive':confirmArchive(current);break;
       case 'restore':

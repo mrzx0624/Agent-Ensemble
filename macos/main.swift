@@ -155,7 +155,7 @@ struct ProjectCatalog: Decodable {
         let title, state: String
         var stateName: String {
             ["hold":"待监督", "ready":"待执行", "active":"进行中", "stopping":"停写中",
-             "paused":"已暂停", "terminated":"已终止", "interrupted":"已中断", "needs_input":"待补充",
+             "paused":"已暂停", "terminated":"手动终止", "interrupted":"已中断", "needs_input":"待补充",
              "review":"待复核", "audit":"待核验", "accept":"待验收", "done":"已完成"][state] ?? state
         }
     }
@@ -198,7 +198,7 @@ struct ProjectCatalog: Decodable {
             let done = roots.reduce(0) { $0 + ($1.counts?["done"] ?? 0) }
             let terminated = roots.reduce(0) { $0 + ($1.counts?["terminated"] ?? 0) }
             var label = "\(roots.count) 个目录　未完成 \(total - done - terminated)　已完成 \(done)"
-            if terminated > 0 { label += "　已终止 \(terminated)" }
+            if terminated > 0 { label += "　手动终止 \(terminated)" }
             let tokens = usage?["known_tokens"] ?? 0
             let partial = (usage?["unknown"] ?? 0) > 0
             if tokens > 0 { label += "　" + (partial ? "已知 " : "") + tokens.formatted() + " Token" }
@@ -1031,20 +1031,26 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
     @objc private func selectProject() {
         chooseProject(showSetup: false)
     }
-    private func chooseProject(showSetup: Bool, agent: AgentChoice? = nil) {
+    private func chooseProject(showSetup: Bool, agent: AgentChoice? = nil, confirming recovery: HomeRecovery? = nil) {
         guard !busy, window.attachedSheet == nil else { return }
         if !window.isVisible { showWindow() }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.resolvesAliases = false
-        panel.prompt = "打开项目"
-        panel.message = agent.map { "新任务默认使用 \($0.rawValue)，开始前可切换。" }
+        panel.prompt = recovery == nil ? "打开项目" : "确认并打开"
+        panel.message = recovery?.selectionMessage ?? agent.map { "新任务默认使用 \($0.rawValue)，开始前可切换。" }
             ?? "关闭窗口后任务继续运行。退出应用会停止本次启动的所有项目服务。"
-        panel.directoryURL = project
+        panel.directoryURL = recovery == nil ? project : recovery?.selectionURL
         panel.beginSheetModal(for: window) { [weak self] answer in
-            guard answer == .OK, let path = panel.url else { return }
-            self?.connect(path, key: nil, agent: agent, showSetup: showSetup)
+            guard let self, !self.quitting, answer == .OK, let path = panel.url else { return }
+            // An explicitly confirmed original path keeps its Agent. A different directory never inherits it.
+            if recovery?.path == path.path, let key = self.historyKeys[path.path], !key.isEmpty {
+                let expected = recovery?.kind == .choose(.access) ? key : nil
+                self.connect(path, key: expected, agent: AgentChoice.workspace(self.historyAgents[key]))
+            } else {
+                self.connect(path, key: nil, agent: agent, showSetup: showSetup)
+            }
         }
     }
 
@@ -1196,7 +1202,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         guard !busy, history.contains(path) else { return }
         recentPopover.close()
         guard let key = historyKeys[path], !key.isEmpty else {
-            selectProject()
+            chooseProject(showSetup: false, confirming: HomeRecovery(path: path, kind: .choose(.unverified)))
             return
         }
         openExisting(path, key: key)
@@ -1207,6 +1213,8 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         let agent = source?.0 ?? AgentChoice.workspace(historyAgents[key])
         if project != url || console?.root_key != key || projectAgent != agent {
             connect(url, key: key, agent: agent, item: source?.1, reason: source == nil ? .recent : .selected)
+        } else if health.projectUnavailable {
+            chooseProject(showSetup: false, confirming: HomeRecovery(path: path, kind: .choose(.changed)))
         } else if needsReconnect {
             retryAction()
         } else if source != nil {
@@ -1501,7 +1509,7 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
         case .retry:
             guard let recovery = homeRecovery else { return }
             switch recovery.kind {
-            case .choose: selectProject()
+            case .choose: chooseProject(showSetup: false, confirming: recovery)
             case .recent: openRecentPath(recovery.path)
             case .reconnect: retryAction()
             }
@@ -1600,15 +1608,17 @@ final class App: NSObject, NSApplicationDelegate, NSToolbarDelegate, WKNavigatio
                 case .success(nil):
                     self.idle("「\(path.lastPathComponent)」的服务已停止。", "已停止")
                 case .failure(let error):
+                    let recovery = reason == .recent ? HomeRecovery.recentFailure(path.path, detail: error.localizedDescription) : nil
                     if reason == .created, let key {
                         self.recoverCreatedProject(path, key: key, agent: agent, error: error)
+                    } else if let recovery, let message = recovery.selectionMessage {
+                        if self.web == nil { self.idle(message, "等待确认", recovery: recovery) }
+                        self.chooseProject(showSetup: false, confirming: recovery)
                     } else if let web = self.web {
                         self.window.makeFirstResponder(web)
                         self.notice("未能打开「\(path.lastPathComponent)」，已保留当前项目", error.localizedDescription)
-                    } else if reason == .recent {
-                        let recovery = HomeRecovery.recentFailure(path.path, detail: error.localizedDescription)
-                        let detail = recovery.kind == .choose ? "请检查项目位置并重新选择文件夹。" : error.localizedDescription
-                        self.idle("未能打开「\(path.lastPathComponent)」。\(detail)", "连接失败", recovery: recovery)
+                    } else if let recovery {
+                        self.idle("未能打开「\(path.lastPathComponent)」。\(error.localizedDescription)", "连接失败", recovery: recovery)
                     } else if self.project != nil && !reconnecting {
                         // Keep the previous project's reconnect action attached to its own message.
                         self.notice("未能打开「\(path.lastPathComponent)」", error.localizedDescription)
@@ -1806,8 +1816,8 @@ if CommandLine.arguments.contains("--self-test") {
             return Data(group.replacingOccurrences(of: #""key":"a""#,
                 with: #""key":"a","tasks":[\#(tasks.joined(separator: ","))],"counts":{"paused":1,"terminated":1,"interrupted":1,"needs_input":1}"#).utf8)
         }
-        precondition(recovery.summary.contains("未完成 3　已完成 0　已终止 1"))
-        precondition(recovery.roots[0].tasks?.map(\.stateName) == ["已暂停", "已终止", "已中断", "待补充"])
+        precondition(recovery.summary.contains("未完成 3　已完成 0　手动终止 1"))
+        precondition(recovery.roots[0].tasks?.map(\.stateName) == ["已暂停", "手动终止", "已中断", "待补充"])
         let unknown = try Backend.overview(pick, from: catalog.agent) { _, _ in
             Data(group.replacingOccurrences(of: #""roots":"#, with: #""usage":{"unknown":1},"roots":"#).utf8)
         }
@@ -1847,10 +1857,20 @@ if CommandLine.arguments.contains("--self-test") {
         let secondRow = RecentProject(path: "/two/client", key: "b", sources: ["b": "DSH"])
         precondition(firstRow.name == secondRow.name && firstRow.parent != secondRow.parent && firstRow.id != secondRow.id)
         precondition(firstRow.source == .codex && secondRow.source == .dsh && !secondRow.needsSelection)
-        precondition(HomeRecovery.recentFailure(secondRow.id, detail: "本机服务未响应。")
-                     == HomeRecovery(path: secondRow.id, kind: .recent))
-        for detail in ["项目目录身份已变化，请刷新并重新选择", "项目目录已被替换", "[Errno 2] No such file or directory: '/one/client'"] {
-            precondition(HomeRecovery.recentFailure(firstRow.id, detail: detail).kind == .choose)
+        for detail in ["本机服务未响应。", "目录已变化或后台版本过旧，请先停止旧服务并重新选择目录",
+                       "[Errno 1] Operation not permitted", "[Errno 13] Permission denied: '/two/client-x'"] {
+            let retry = HomeRecovery.recentFailure(secondRow.id, detail: detail)
+            precondition(retry == HomeRecovery(path: secondRow.id, kind: .recent) && retry.selectionURL == nil)
+        }
+        for detail in ["项目目录身份已变化，请刷新并重新选择", "项目目录已被替换"] {
+            let changed = HomeRecovery.recentFailure(project.path, detail: detail)
+            precondition(changed.kind == .choose(.changed) && changed.selectionURL?.path == project.path)
+            precondition(changed.selectionMessage?.contains(project.lastPathComponent) == true)
+        }
+        let missing = HomeRecovery.recentFailure(firstRow.id, detail: "[Errno 2] No such file or directory: '/one/client'")
+        precondition(missing.kind == .choose(.missing) && missing.selectionURL == nil)
+        for detail in ["[Errno 1] Operation not permitted: '/one/client'", "[Errno 13] Permission denied: '/one/client/.agent-ensemble'"] {
+            precondition(HomeRecovery.recentFailure(firstRow.id, detail: detail).kind == .choose(.access))
         }
         precondition(RecentProject(path: "/old", key: "", sources: [:]).needsSelection)
         precondition(droppedFolder(FileManager.default.temporaryDirectory.resolvingSymlinksInPath()) != nil)

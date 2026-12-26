@@ -244,10 +244,35 @@ class WorkflowTest(unittest.TestCase):
         self.board.control(1, 6, "terminate")
         t = self.detail()
         self.assertEqual((t["state"],t["control"],t["next"]), ("review","terminated",[]))
-        self.assertNotIn("resumable", t)
+        self.assertTrue(t["resumable"])
         for action in ("resume", "pause", "terminate"):
             with self.assertRaises(ValueError):
                 self.board.control(1, 7, action)
+        with self.assertRaises(ValueError):
+            self.board.control(1, 6, "reopen")
+        self.board.control(1, 7, "reopen")
+        t = self.detail()
+        self.assertEqual((t["state"],t["delivery"],t["resumable"]), ("review",3,True))
+        self.assertNotIn("control", t)
+        with self.assertRaises(ValueError):
+            self.board.control(1, 8, "reopen")
+
+    def test_reopen_does_not_reset_unreadable_checkpoint_budget(self):
+        from service import _run_options
+        self.create()
+        ref = "run-0000000000000000"
+        self.step("claim",ref,scope="run/1")
+        self.step("release",ref)
+        self.board.control(1,3,"terminate")
+        with sqlite3.connect(self.board.path) as db:
+            db.execute("CREATE TABLE run_progress (task,rev,mode,phase,token_cap,runner,data,meter)")
+            db.execute("INSERT INTO run_progress VALUES(1,2,'read','work',NULL,?,?,?)",
+                       (ref, "{", json.dumps(dict(calls=9))))
+        with self.assertRaisesRegex(ValueError, "断点已损坏"):
+            _run_options(self.detail(),reopen=True)
+        self.board.control(1,4,"reopen")
+        with self.assertRaisesRegex(ValueError, "断点已损坏"):
+            _run_options(self.detail())
 
     def test_purge_snapshot_is_atomic_and_never_reuses_ids(self):
         first, second, later = [self.create() for _ in range(3)]

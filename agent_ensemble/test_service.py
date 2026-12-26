@@ -1071,7 +1071,10 @@ else:
         control(second,"terminate")
         ended = wait_for(lambda t: not t.get("running"))
         self.assertEqual(ended.get("control"),"terminated")
-        self.assertNotIn("run_modes",ended)
+        self.assertEqual(ended["run_modes"]["codex"],"read")
+        self.assertTrue(ended["resumable"])
+        self.assertEqual(ended["calls_used"],2)
+        self.assertFalse(json.load(self.request("/api/run",again))["started"])
         self.assertNotIn("deliveryResult",ended)
         self.request("/api/run",dict(again,rev=ended["rev"],requestId="c"*32),status=400)
         control(ended,"delete")
@@ -1086,7 +1089,89 @@ else:
         self.assertEqual((replay["id"], replay["state"], replay["started"]), (ident,restored["state"],False))
         self.assertNotIn("jobId", replay)
         self.assertEqual(len(restored["conversations"]),2)
+        restart = dict(again,rev=restored["rev"],reopen=True,requestId="d"*32)
+        self.request("/api/run",dict(restart,reopen=1),status=400)
+        self.request("/api/run",dict(restart,rev=ended["rev"]),status=409)
+        self.request("/api/run",dict(restart,confirmReview=True),status=400)
+        started = json.load(self.request("/api/run",restart))
+        self.assertTrue(started["resumed"])
+        self.assertEqual(json.load(self.request("/api/run",restart)), started)
+        running = wait_for(lambda t: len(t["conversations"])==3 and t["conversations"][-1]["ref"])
+        self.assertNotIn("control",running)
+        control(running,"terminate")
+        stopped = wait_for(lambda t:not t.get("running"))
+        self.assertEqual((stopped["control"],stopped["calls_used"]),("terminated",3))
+        control(stopped,"reopen")
+        idle = wait_for(lambda t:not t.get("control"))
+        self.assertFalse(idle.get("running"))
+        self.assertEqual(idle["calls_used"],3)
         self.assertEqual(git("status","--porcelain"),b"")
+
+    @unittest.skipUnless(os.name == "posix", "进程隔离依赖 POSIX")
+    def test_manual_stop_during_review_rechecks_only_original_report(self):
+        project, value, _ = self.prompt_project(plain=True)
+        client = self.root/"codex"
+        original = client.read_text()
+        client.write_text(original.replace("if review:\n    assert", "if review:\n    import time\n    time.sleep(20)\n    assert"))
+        initial = dict(agent="codex", ref="lead", mode="auto", rootKey=value["root_key"], calls=4,
+                       prompt="如何继续优化当前使用的客户端？", requestId=os.urandom(16).hex())
+        ident = json.load(self.request("/api/prompt",initial))["id"]
+        url = "/api/tasks/"+str(ident)
+        deadline = time.monotonic()+10
+        while time.monotonic()<deadline:
+            t = json.load(self.request(url))
+            if t["state"]=="review" and len(t["conversations"])==2:
+                break
+            time.sleep(.04)
+        else:
+            self.fail("未能进入复核")
+        def control(t,action):
+            data = dict(id=ident,rev=t["rev"],action=action,rootKey=value["root_key"])
+            if t.get("jobId"):
+                data["jobId"] = t["jobId"]
+            self.request("/api/control",data)
+        control(t,"pause")
+        control(self.await_stopped(ident),"terminate")
+        stopped = self.await_stopped(ident)
+        self.assertEqual((stopped["control"],stopped["state"],stopped["calls_used"]),("terminated","review",2))
+        self.assertIn("old",stopped["deliveryResult"]["text"])
+        client.write_text(original)
+        # 模拟原路径重新挂载。旧连接不能继续，重新选择同一路径后仍须核对原内容。
+        self.cli("stop","--instance",value["instance"],project=project)
+        old = project.with_name("old-root")
+        project.rename(old)
+        moved = self.start(old)
+        self.url = urlsplit(moved["url"])
+        self.token = parse_qs(self.url.fragment)["token"][0]
+        self.assertEqual(json.load(self.request(url))["resume_issue"],"identity")
+        self.request("/api/run",dict(id=ident,rev=stopped["rev"],rootKey=moved["root_key"],agent="codex",
+                     ref="lead",requestId=os.urandom(16).hex(),reopen=True,confirmReview=True),status=400)
+        self.cli("stop","--instance",moved["instance"],project=old)
+        project.mkdir()
+        for item in list(old.iterdir()):
+            item.rename(project/item.name)
+        new = self.start(project)
+        self.assertNotEqual(new["root_key"],value["root_key"])
+        self.url = urlsplit(new["url"])
+        self.token = parse_qs(self.url.fragment)["token"][0]
+        self.assertEqual(json.load(self.request(url))["resume_issue"],"confirm_review")
+        data = dict(id=ident,rev=stopped["rev"],rootKey=new["root_key"],agent="codex",ref="lead",
+                    requestId=os.urandom(16).hex(),reopen=True)
+        self.request("/api/run",data,status=400)
+        data["confirmReview"] = True
+        self.request("/api/run",dict(data,ref="other"),status=400)
+        (project/"app.py").write_text("changed\n")
+        self.request("/api/run",data,status=400)
+        self.assertEqual(json.load(self.request(url))["control"],"terminated")
+        (project/"app.py").write_text("old\n")
+        self.assertTrue(json.load(self.request("/api/run",data))["resumed"])
+        result = self.await_stopped(ident)
+        self.assertEqual((result["state"],result["artifact"]),("done",stopped["artifact"]),
+                         [e["note"] for e in result["events"][-3:]])
+        self.assertNotIn("control",result)
+        self.assertEqual([c["role"] for c in result["conversations"]],["分析","评审","评审"])
+        self.assertIn("3 次调用",result["events"][-1]["note"])
+        self.request("/api/run",dict(data,rev=result["rev"],requestId=os.urandom(16).hex()),status=400)
 
     @unittest.skipUnless(os.name == "posix", "进程隔离依赖 POSIX")
     def test_live_steering_scoped_to_one_turn(self):

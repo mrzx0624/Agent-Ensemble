@@ -1318,6 +1318,27 @@ assert.match(run("chatEvent({kind:'user',text:'改为<点击>'})"),/你.*改为&
 assert.match(run("chatEvent({kind:'handoff',text:'用户补充 · 杭州'})"),/class="chatEvent user".*你.*杭州/);
 assert.doesNotMatch(run("chatEvent({kind:'reasoning',text:'私有内容'})"),/私有内容/);
 assert.match(run("chatEvent({kind:'message',text:'我会核对',commentary:true},{role_label:'知微 · 分析'})"),/知微 · 进展.*我会核对/);
+// 启动、重连、静默、恢复和工具进度统一放在对话外，保留用户方向、进展与最终回复。
+const focusedChat=run(`(()=>{
+  const c={agent:'codex',events:[
+    {kind:'handoff',text:'接续用户方向 · 使用上海时区'},
+    {kind:'status',text:'已开始处理'},
+    {kind:'error',text:'连接中断，Codex 正在重连（4/5）'},
+    {kind:'status',text:'会话已静默 90 秒，仍在等待客户端返回。'},
+    {kind:'error',text:'连接中断，Codex 正在重连（5/5）'},
+    {kind:'status',text:'连接已恢复'},
+    {kind:'message',text:'正在查日历',commentary:true},
+    {kind:'tool',text:'运行命令 · 进行中'},
+    {kind:'tool',text:'运行命令 · 退出码 0'},
+    {kind:'message',text:'今天是星期五'}]};
+  const {rows,details}=chatRows(c);
+  return [userRequest({events:[],prompt:'今天周几'})+rows.map(e=>chatEvent(e,c)).join(''),chatDetails(c,details)];
+})()`);
+assert.match(focusedChat[0],/今天周几.*你.*使用上海时区.*进展.*正在查日历.*今天是星期五/s);
+assert.doesNotMatch(focusedChat[0],/已开始处理|重连|静默|连接已恢复|运行命令/);
+assert.match(focusedChat[1],/class="chatRun"><summary>运行详情.*静默.*连接已恢复.*退出码 0/s);
+assert.equal(run("chatGoal({prompt:'今天周几'},{goal:'今天周几'})"),'');
+assert.equal(run("chatRows({events:[{kind:'tool',text:'运行命令 · 退出码 1'},{kind:'error',text:'认证失败'},{kind:'status',text:'连续 4 次重复操作，请核对进展'}]}).rows.length"),3);
 assert.equal(run("publicReply(JSON.stringify({status:'needs_input',question:'哪个城市？'}),'分析')"),'哪个城市？');
 
 // 同名分工分开计量。只将有同分工调整前序的会话列为重做，连续调整也不重复计入。
@@ -1442,7 +1463,7 @@ async function conversationsAndControl(){
   chart.scrollLeft=24;chart.scrollTop=65;
   await click('selectChat',{id:'one',taskId:'41'});
   chart.scrollLeft=chart.scrollTop=0;
-  await clickAt({closest:s=>s==='.conversation summary'},2000);
+  await clickAt({closest:s=>s==='.conversation>summary'},2000);
   await clickAt({closest:()=>null},2170);
   expectOverview();
   assert.equal(chart.scrollLeft,24);
@@ -1467,10 +1488,11 @@ async function conversationsAndControl(){
   await click('selectChat',{id:'one',taskId:'41'});
   const doubleClick=s=>listeners.dblclick({target:{closest:q=>q.includes(s)},preventDefault:noop});
   modal.open=true;
-  doubleClick('.conversation summary');
+  doubleClick('.conversation>summary');
   modal.close();
+  doubleClick('.chatRun summary');
   assert.equal(run('chatSelection.get(current.id)'),'one');
-  doubleClick('.conversation summary');
+  doubleClick('.conversation>summary');
   expectOverview();
   await click('selectChat',{id:'one',taskId:'41'});
   doubleClick('[data-do="selectChat"]');
@@ -1507,13 +1529,16 @@ async function conversationsAndControl(){
   const latest={hidden:true};
   const log={innerHTML:'',clientHeight:80,scrollHeight:240,scrollTop:25,focus:noop,
     insertAdjacentHTML(pos,html){this.innerHTML+=html;this.scrollHeight+=50}};
-  const card={dataset:{call:'one'},open:true,querySelector:name=>name==='.chatLog'?log:name==='.chatLatest'?latest:{},querySelectorAll:()=>[]};
+  const links={},runLog={scrollTop:0},runPanel={open:false};
+  const parts={'.chatLog':log,'.chatLatest':latest,'.chatLinks':links,'.chatRun':runPanel,'.runLog':runLog};
+  const card={dataset:{call:'one'},open:true,querySelector:name=>parts[name]||{},querySelectorAll:()=>[]};
   Object.assign(panel,{dataset:{taskId:'41'},firstElementChild:{},querySelectorAll:()=>[card]});
   let events=[{at,kind:'tool',text:'准备材料'}];
   task.conversations=[{...chat,events}];
   await syncState();
   assert.equal(log.scrollTop,25);
-  assert.match(log.innerHTML,/准备材料/);
+  assert.doesNotMatch(log.innerHTML,/准备材料/);
+  assert.match(links.innerHTML,/<details class="chatRun"><summary>运行详情.*准备材料/s);
   assert.equal(latest.hidden,false);
   task.conversations=[{...chat,events:events.concat({at,kind:'message',text:'更新',partial:true})}];
   await syncState();
@@ -1526,7 +1551,7 @@ async function conversationsAndControl(){
   task.conversations=[{...chat,events}];
   await syncState();
   assert.equal(log.scrollTop,log.scrollHeight);
-  assert.equal((log.innerHTML.match(/准备材料/g)||[]).length,1);
+  assert.doesNotMatch(log.innerHTML,/准备材料/);
   assert.equal(latest.hidden,true);
   log.scrollTop=0;log.onscroll();
   assert.match(latest.textContent,/回到最新/);
@@ -1548,24 +1573,31 @@ async function conversationsAndControl(){
     {at,kind:'message',text:'预报结果',partial:true,interrupted:true},
     {at,kind:'error',text:'连接中断，Codex 正在重连（2/5）'}]}];
   await syncState();
-  assert.match(log.innerHTML,/未完成.*正在重连（2\/5）/s);
+  assert.match(log.innerHTML,/未完成/);
+  assert.doesNotMatch(log.innerHTML,/正在重连/);
+  assert.match(links.innerHTML,/运行详情.*正在重连（2\/5）/s);
   assert.match(run('activity(current)'),/正在重连/);
   assert.doesNotMatch(run('chatLinks(current.conversations[0])'),/codex:\/\/|在 Codex/);
   // 增量到达的重连进度覆盖上一条，阅读位置与原始错误记录保持不变。
   const retryEvents=[...task.conversations[0].events,{at,kind:'error',text:'连接中断，Codex 正在重连（3/5）'}];
   log.scrollTop=25;log.onscroll();
+  runPanel.open=true;runLog.scrollTop=12;
   task.conversations=[{...chat,native:true,reconnecting:true,events:retryEvents}];
   await syncState();
   assert.equal(log.scrollTop,25);
-  assert.match(latest.textContent,/有新消息/);
-  assert.doesNotMatch(log.innerHTML,/重连（2\/5）|chatEvent error/);
-  assert.match(log.innerHTML,/未完成.*chatEvent status.*正在重连（3\/5）/s);
+  assert.match(latest.textContent,/回到最新/);
+  assert.equal(runLog.scrollTop,12);
+  assert.doesNotMatch(log.innerHTML,/重连|chatEvent error/);
+  assert.doesNotMatch(runLog.innerHTML,/重连（2\/5）/);
+  assert.match(runLog.innerHTML,/chatEvent status.*正在重连（3\/5）/s);
   assert.equal(retryEvents[2].kind,'error');
   const recovered=[...retryEvents,{at,kind:'status',text:'连接已恢复'}];
   task.conversations=[{...chat,native:true,events:[...recovered,retryEvents[1],{at,kind:'error',text:'连接中断，重连未完成'}]}];
   await syncState();
-  assert.match(log.innerHTML,/重连（3\/5）.*连接已恢复.*重连（2\/5）.*chatEvent error.*重连未完成/s);
-  assert.equal((log.innerHTML.match(/正在重连/g)||[]).length,2);
+  assert.match(runLog.innerHTML,/重连（3\/5）.*连接已恢复.*重连（2\/5）/s);
+  assert.doesNotMatch(log.innerHTML,/正在重连|连接已恢复/);
+  assert.match(log.innerHTML,/chatEvent error.*重连未完成/s);
+  assert.match(latest.textContent,/有新消息/);
   latest.onclick();
   panel.querySelectorAll=()=>[];
   const finished={...chat,status:'completed',native:true,actual_model:'main',tokens:1200,
@@ -1600,7 +1632,7 @@ async function conversationsAndControl(){
   listeners.change({target:{matches:s=>s==='select[data-round]',value:'one',dataset:{taskId:'41'}}});
   assert.match(panel.innerHTML,/data-call="one" open/);
   panel.querySelector=queryPanel;
-  assert.match(panel.innerHTML,/运行测试.*说明&lt;unsafe&gt;/s);
+  assert.match(panel.innerHTML,/说明&lt;unsafe&gt;.*运行详情.*运行测试/s);
   assert.match(panel.innerHTML,/跟随进度/);
   assert.match(panel.innerHTML,/data-id="one" aria-pressed="true"/);
   assert.match(panel.innerHTML,/main/);
@@ -1835,9 +1867,34 @@ async function conversationsAndControl(){
   assert.deepEqual(requests.pop(),{name:'control',id:41,rev:1,rootKey:'e'.repeat(24),action:'terminate'});
   task={...task,control:'terminated'};
   await syncState();
-  assert.match(node('taskList').innerHTML,/已终止/);
-  assert.match(content.innerHTML,/删除任务/);
-  assert.doesNotMatch(actions.innerHTML+content.innerHTML,/data-do="(?:handoff|reply|run|step|terminal|pause|terminate)"/);
+  assert.match(node('taskList').innerHTML,/手动终止/);
+  assert.match(actions.innerHTML,/删除任务.*恢复任务/s);
+  assert.doesNotMatch(actions.innerHTML+content.innerHTML,/data-do="(?:handoff|reply|step|terminal|pause|terminate)"/);
+  await click('run',{id:41,rev:1});
+  const resumedStop=requests.pop();
+  assert.equal(resumedStop.name,'run');
+  assert.equal(resumedStop.reopen,true);
+  task={...task,state:'review',rev:2,resume_mode:'read',resumable:true,resume_issue:'confirm_review',
+    artifact:'v',delivery:1,deliveryResult:{kind:'report',text:'报告待检查'}};
+  await syncState();
+  assert.match(content.innerHTML,/待复核 · 报告预览/);
+  assert.match(actions.innerHTML,/确认原目录.*删除任务.*恢复任务/s);
+  await click('run',{id:41,rev:2});
+  assert.match(modal.innerHTML,/确认并复核/);
+  assert.equal(requests.length,0);
+  await form.onsubmit({preventDefault:noop});
+  const recheck=requests.pop();
+  assert.equal(recheck.name,'run');
+  assert.equal(recheck.reopen,true);
+  assert.equal(recheck.confirmReview,true);
+  task={...task,resume_issue:'identity'};
+  await syncState();
+  assert.match(actions.innerHTML,/删除任务.*恢复记录/s);
+  assert.doesNotMatch(actions.innerHTML,/data-do="run"/);
+  await click('reopen');
+  assert.equal(requests.pop().action,'reopen');
+  task={...beforeLoss,running:false,jobId:undefined,rev:1,control:'terminated',next:[]};
+  await syncState();
   await click('delete');
   assert.match(modal.innerHTML,/回收站.*项目.*Codex/s);
   await form.onsubmit({preventDefault:noop});
@@ -1997,6 +2054,8 @@ async function conversationsAndControl(){
   run(`openTask({state:'done',next:[],delivery:2,artifact:'f1',deliveryResult:{kind:'report',text:'## 最终报告'},
       events:[...weather.events,{...weather.events[0],action:'finish',automatic:true,delivery:2,artifact:'f1',seq:2}]})`);
   assert.match(content.innerHTML,/resultPreview[^>]* open><summary>最终结果 · 独立复核通过.*<h4>最终报告/s);
+  assert.match(content.innerHTML,/已完成/);
+  assert.doesNotMatch(actions.innerHTML+content.innerHTML,/手动终止|恢复任务|恢复记录/);
   assert.match(content.innerHTML,/class="reviewWorkspace">\s*<details class="resultPreview".*?<\/details>\s*<section id="conversations"[^>]*><\/section>\s*<\/div>/s);
   assert.doesNotMatch(actions.innerHTML,/完成验收|退回|补充记录/);
   run(`openTask({state:'accept',next:['finish','reject'],deliveryResult:{kind:'report',text:'结论<unsafe>',truncated:false}})`);

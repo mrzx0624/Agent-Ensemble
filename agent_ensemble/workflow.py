@@ -698,7 +698,7 @@ class Board:
         return check_store(self._path)
 
     def prompt_receipt(self, key, known=None):
-        """在同一快照中核对任务位置，以及原请求之后是否从回收站恢复过。"""
+        """任务暂停、终止或移出回收站后，旧回执不能再表示正在执行。"""
         if not self.path.is_file():
             return (None, None, None, False) if known else None
         with closing(task_db(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db:
@@ -724,14 +724,15 @@ class Board:
                 state = "archive"
             # 取消归档不留索引行，但任务仍为已完成。恢复后新发起的执行不受旧事件影响。
             reusable = rev is not None and state not in ("trash", "archive", "done")
-            if reusable and has_table(db, "task_trash"):
+            if reusable:
                 data, = db.execute("SELECT data FROM tasks WHERE id=?", (ident,)).fetchone()
-                reusable = not any(e.get("control") == "restore" for e in json.loads(data)["events"][rev:])
+                reusable = not any(e.get("control") in ("pause","terminate","restore")
+                                   for e in json.loads(data)["events"][rev:])
             return signature, ident, state, reusable
 
     def control(self, ident, rev, action):
         """已停写的单任务控制。保留工作状态与断点，用调度记录推进版本。"""
-        labels = {"pause":"暂停任务", "resume":"恢复任务", "terminate":"终止任务",
+        labels = {"pause":"暂停任务", "resume":"恢复任务", "terminate":"手动终止任务", "reopen":"恢复已终止的任务",
                   "delete":"移入回收站", "restore":"从回收站恢复"}
         require(type(ident) is int and 0 < ident < 2**63 and self.path.is_file(), "任务编号无效")
         require(type(rev) is int and rev > 0, "任务版本无效")
@@ -746,15 +747,17 @@ class Board:
                     "请先确认执行会话已停写并释放占用")
             require(not db.execute("SELECT 1 FROM tasks WHERE parent=?", (ident,)).fetchone(),
                     "已拆分的父任务不能单独操作")
-            if action in ("delete", "restore", "terminate"):
+            if action in ("delete", "restore", "terminate", "reopen"):
                 require(not t["parent"], "子任务仅支持暂停和恢复")
             if action in ("pause", "terminate"):
                 require(t["state"] in ("ready", "review"), "仅待执行或待复核的任务可以暂停或终止")
                 require(not t.get("control") or action == "terminate" and t["control"] == "paused",
                         "任务已暂停或终止")
                 t["control"] = "paused" if action == "pause" else "terminated"
-            elif action == "resume":
-                require(t.get("control") == "paused", "仅暂停的任务可以恢复")
+            elif action in ("resume", "reopen"):
+                expected = "paused" if action == "resume" else "terminated"
+                require(t["state"] in ("ready","review") and t.get("control") == expected,
+                        "任务状态已变化，请刷新后重试")
                 del t["control"]
             event(t, dict(agent="Local", ref="control", role="调度", note=labels[action]), "note", control=action)
             if action == "delete":
@@ -902,7 +905,7 @@ class Board:
                 t = read(db, a["id"])
                 start = a.get("after", max(0, len(t["events"])-8))
                 children = db.execute("SELECT id,state FROM tasks WHERE parent=?", (t["id"],))
-                progress = {} if t.get("control") == "terminated" else resume_info(db, t)
+                progress = resume_info(db, t)
                 return dict(summary(t, db, detail=True), **progress, check=t["check"], lead=t["lead"],
                             children=dict(children), events=list(display_events(t, start, 8)))
             if action == "create":
