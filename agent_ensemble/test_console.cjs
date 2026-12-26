@@ -996,7 +996,7 @@ async function existingRuns(){
   await start();
   assert.equal(requests.length,2);
   assert.equal(requests[1].codexAuth,'login');
-  assert.match(actions.innerHTML,/正在核对断点.*暂停.*终止/s);
+  assert.match(actions.innerHTML,/正在核对断点.*暂停.*取消任务/s);
   assert.deepEqual(Object.keys(requests[1]).sort(),['agent','codexAuth','id','name','ref','requestId','rev','rootKey']);
   assert.equal(requests[1].ref,'local');
   run(`openTask({state:'review',resumable:true,next:['approve','reject']})`);
@@ -1418,7 +1418,7 @@ async function conversationsAndControl(){
   modal.querySelector=()=>form;
   run("loaded=true;api=liveApi;sync=refresh;tabAgent='codex';authChoice='auto';rootKey='e'.repeat(24);openTask()");
   await syncState();
-  assert.match(actions.innerHTML,/暂停.*终止/s);
+  assert.match(actions.innerHTML,/暂停.*取消任务/s);
   assert.equal(node('showUsage').hidden,true);
   assert.match(panel.innerHTML,/等待.*客户端/s);
   assert.doesNotMatch(panel.innerHTML,/预测一下明天的天气|chatLog/);
@@ -1506,7 +1506,8 @@ async function conversationsAndControl(){
   await click('selectChat',{id:'one',taskId:'41'});
   assert.match(panel.innerHTML,/details[^>]+open.*知微 · 分析.*mini.*对比方法&lt;unsafe&gt;/s);
   assert.match(panel.innerHTML,/等待回复.*你.*预测一下明天的天气/s);
-  assert.match(panel.innerHTML,/隔离会话/);
+  assert.match(panel.innerHTML,/不同步到 Agent 客户端历史.*项目内会话/);
+  assert.match(run("chatLinks({...current.conversations[0],agent:'dsh'})"),/项目内会话/);
   const reading=run('current');
   otherTasks.push({...task,id:42,conversations:[],title:'其他独立任务'});
   await syncState();
@@ -1821,7 +1822,7 @@ async function conversationsAndControl(){
   assert.equal(requests.length,0);
   assert.match(node('error').textContent,/状态已变化/);
   modal.close();
-  // 新进度不等于换了一个任务。同一运行的终止请求应使用确认时的记录版本。
+  // 新进度不等于换了一个任务。同一运行的取消请求应使用确认时的记录版本。
   await click('terminate');
   task={...task,rev:2};
   await syncState();
@@ -1853,21 +1854,23 @@ async function conversationsAndControl(){
   for(const control of ['pausing','terminating']){
     task={...task,control};
     await syncState();
-    assert.match(actions.innerHTML,control==='pausing'?/暂停中/:/终止中/);
+    assert.match(actions.innerHTML,control==='pausing'?/暂停中/:/取消中/);
     assert.doesNotMatch(actions.innerHTML,/data-do="(?:run|pause|terminate|delete)"/);
   }
   task={...task,running:false,jobId:undefined,control:'paused',next:[]};
   await syncState();
-  assert.match(actions.innerHTML,/重新执行.*恢复任务.*终止/s);
+  assert.match(actions.innerHTML,/重新执行.*恢复任务.*取消任务/s);
   assert.match(node('taskList').innerHTML,/已暂停/);
   assert.doesNotMatch(content.innerHTML,/data-do="reply"/);
   await click('terminate');
-  assert.match(modal.innerHTML,/确认终止/);
+  assert.match(modal.innerHTML,/取消此任务.*返回.*取消任务/s);
   await form.onsubmit({preventDefault:noop});
   assert.deepEqual(requests.pop(),{name:'control',id:41,rev:1,rootKey:'e'.repeat(24),action:'terminate'});
   task={...task,control:'terminated'};
   await syncState();
-  assert.match(node('taskList').innerHTML,/手动终止/);
+  assert.match(node('taskList').innerHTML,/state stopped.*已取消/s);
+  assert.match(content.innerHTML,/state stopped.*已取消/s);
+  assert.doesNotMatch(content.innerHTML,/state done|执行中断/);
   assert.match(actions.innerHTML,/删除任务.*恢复任务/s);
   assert.doesNotMatch(actions.innerHTML+content.innerHTML,/data-do="(?:handoff|reply|step|terminal|pause|terminate)"/);
   await click('run',{id:41,rev:1});
@@ -1939,10 +1942,10 @@ async function conversationsAndControl(){
   assert.doesNotMatch(content.innerHTML,/删除任务/);
   run("openTask({parent:2,running:true,jobId:'child'})");
   assert.match(actions.innerHTML,/暂停/);
-  assert.doesNotMatch(actions.innerHTML,/终止/);
+  assert.doesNotMatch(actions.innerHTML,/取消任务/);
   run("openTask({parent:2,control:'paused',next:[],resumable:true})");
   assert.match(actions.innerHTML,/恢复任务/);
-  assert.doesNotMatch(actions.innerHTML,/终止|重新执行/);
+  assert.doesNotMatch(actions.innerHTML,/取消任务|重新执行/);
   run(`const stoppedTask={rev:2,events:[weather.events[0],{...weather.events[0],action:'release',seq:2,
        ref:'run-1234567890abcdef',note:'运行停止 · 2 次调用，已知 0 tokens，90 秒 · 步骤受阻，未放行下游。1 会话执行超时'}]};
        openTask(stoppedTask)`);
@@ -1990,7 +1993,7 @@ async function conversationsAndControl(){
   assert.equal(run("sameRun(current,{...current,resume_issue:'identity'})"),false);
   for(const issue of ['verify','identity','invalid','repair']){
     run(`openTask({...outdated,question:null,control:'paused',next:[],resume_issue:'${issue}'})`);
-    assert.match(actions.innerHTML,/刷新状态.*用原需求新建.*终止/s);
+    assert.match(actions.innerHTML,/刷新状态.*用原需求新建.*取消任务/s);
     assert.doesNotMatch(actions.innerHTML,/data-do="run"|重试|恢复任务/);
     await click('run',{id:41,rev:2});
     assert.equal(requests.length,0);
@@ -2055,7 +2058,7 @@ async function conversationsAndControl(){
       events:[...weather.events,{...weather.events[0],action:'finish',automatic:true,delivery:2,artifact:'f1',seq:2}]})`);
   assert.match(content.innerHTML,/resultPreview[^>]* open><summary>最终结果 · 独立复核通过.*<h4>最终报告/s);
   assert.match(content.innerHTML,/已完成/);
-  assert.doesNotMatch(actions.innerHTML+content.innerHTML,/手动终止|恢复任务|恢复记录/);
+  assert.doesNotMatch(actions.innerHTML+content.innerHTML,/已取消|恢复任务|恢复记录/);
   assert.match(content.innerHTML,/class="reviewWorkspace">\s*<details class="resultPreview".*?<\/details>\s*<section id="conversations"[^>]*><\/section>\s*<\/div>/s);
   assert.doesNotMatch(actions.innerHTML,/完成验收|退回|补充记录/);
   run(`openTask({state:'accept',next:['finish','reject'],deliveryResult:{kind:'report',text:'结论<unsafe>',truncated:false}})`);

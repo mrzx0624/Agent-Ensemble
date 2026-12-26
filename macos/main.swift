@@ -155,7 +155,7 @@ struct ProjectCatalog: Decodable {
         let title, state: String
         var stateName: String {
             ["hold":"待监督", "ready":"待执行", "active":"进行中", "stopping":"停写中",
-             "paused":"已暂停", "terminated":"手动终止", "interrupted":"已中断", "needs_input":"待补充",
+             "paused":"已暂停", "terminated":"已取消", "interrupted":"已中断", "needs_input":"待补充",
              "review":"待复核", "audit":"待核验", "accept":"待验收", "done":"已完成"][state] ?? state
         }
     }
@@ -198,7 +198,7 @@ struct ProjectCatalog: Decodable {
             let done = roots.reduce(0) { $0 + ($1.counts?["done"] ?? 0) }
             let terminated = roots.reduce(0) { $0 + ($1.counts?["terminated"] ?? 0) }
             var label = "\(roots.count) 个目录　未完成 \(total - done - terminated)　已完成 \(done)"
-            if terminated > 0 { label += "　手动终止 \(terminated)" }
+            if terminated > 0 { label += "　已取消 \(terminated)" }
             let tokens = usage?["known_tokens"] ?? 0
             let partial = (usage?["unknown"] ?? 0) > 0
             if tokens > 0 { label += "　" + (partial ? "已知 " : "") + tokens.formatted() + " Token" }
@@ -1816,8 +1816,8 @@ if CommandLine.arguments.contains("--self-test") {
             return Data(group.replacingOccurrences(of: #""key":"a""#,
                 with: #""key":"a","tasks":[\#(tasks.joined(separator: ","))],"counts":{"paused":1,"terminated":1,"interrupted":1,"needs_input":1}"#).utf8)
         }
-        precondition(recovery.summary.contains("未完成 3　已完成 0　手动终止 1"))
-        precondition(recovery.roots[0].tasks?.map(\.stateName) == ["已暂停", "手动终止", "已中断", "待补充"])
+        precondition(recovery.summary.contains("未完成 3　已完成 0　已取消 1"))
+        precondition(recovery.roots[0].tasks?.map(\.stateName) == ["已暂停", "已取消", "已中断", "待补充"])
         let unknown = try Backend.overview(pick, from: catalog.agent) { _, _ in
             Data(group.replacingOccurrences(of: #""roots":"#, with: #""usage":{"unknown":1},"roots":"#).utf8)
         }

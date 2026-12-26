@@ -92,7 +92,7 @@ class CallLimitError(ValueError):
 def _run_options(task, calls=None, *, reopen=False):
     """仅根据已保存的任务决定执行范围。网页不能传入目标、写权限、程序路径或验证命令。"""
     resume = task.get("resumable", False)
-    require(reopen == (task.get("control") == "terminated"), "请在手动终止的任务中选择恢复任务")
+    require(reopen == (task.get("control") == "terminated"), "任务状态已变化。若任务已取消，请点「恢复任务」")
     require(not task["high"], "高影响任务需要独立监督，不能直接启动")
     require(task["state"] == "ready" or resume and task["state"] == "review", "当前任务不能启动，请刷新查看进度")
     require(not task["waiting_for"], "请先完成前置任务的验收")
@@ -305,7 +305,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
             return [dict(t, **running[t["id"]].view()) if t["id"] in running else t for t in rows] if running else rows
 
     def task(self, ident, *, confirm_review=False):
-        # 读取期间可能刚好结束。旧快照仍显示“终止中”，避免提前开放删除和重启。
+        # 读取期间可能刚好结束。旧快照仍显示“取消中”，避免提前开放删除和重启。
         before = self.jobs.get(ident)
         task = _snapshot(self.board, ident)
         _resume_feedback(task, self.project, self.root_key, confirm_review=confirm_review)
@@ -397,7 +397,7 @@ class ConsoleHTTP(ThreadingHTTPServer):
             if not job:
                 require("jobId" not in data and action in ("delete", "restore", "terminate", "reopen"), "任务运行状态已改变，请刷新")
                 if action == "terminate":
-                    require(self.task(ident).get("control") == "paused", "只能终止运行中或暂停的任务")
+                    require(self.task(ident).get("control") == "paused", "只能取消执行中或已暂停的任务")
                 return self.board.control(ident, rev, action)
             require(action in ("pause", "terminate") and data.get("jobId") == job.key, "任务运行状态已改变，请刷新")
             live = self.task(ident)

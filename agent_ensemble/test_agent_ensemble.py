@@ -257,6 +257,13 @@ class WorkflowTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.board.control(1, 8, "reopen")
 
+    def test_control_history_uses_current_labels_without_rewriting_notes(self):
+        event = dict(agent="Local", role="调度", ref="control", action="note", note="旧版记录")
+        events = [dict(event, control="terminate"), dict(event, control="reopen"), dict(event, ref="user")]
+        shown = list(display_events(dict(events=events)))
+        self.assertEqual([e["note"] for e in shown], ["取消任务", "恢复已取消的任务", "旧版记录"])
+        self.assertEqual([e["note"] for e in events], ["旧版记录"] * 3)
+
     def test_reopen_does_not_reset_unreadable_checkpoint_budget(self):
         from service import _run_options
         self.create()

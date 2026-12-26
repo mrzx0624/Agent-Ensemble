@@ -159,14 +159,14 @@ const time=(iso,short=false)=>{
   const day=pad(dt.getMonth()+1)+'/'+pad(dt.getDate()),clock=pad(dt.getHours())+':'+pad(dt.getMinutes());
   return `<time title="${esc(dt.toLocaleString())}" datetime="${esc(iso)}">${today?clock:short?day:day+' '+clock}</time>`;
 };
-const controlLabels={__proto__:null,paused:'已暂停',pausing:'暂停中',terminating:'终止中',terminated:'手动终止'};
+const controlLabels={__proto__:null,paused:'已暂停',pausing:'暂停中',terminating:'取消中',terminated:'已取消'};
 const stoppedLabel=t=>!t.running&&!t.control&&(t.budget_blocked||t.attention==='budget'?'预算不足':
   t.interruption==='needs_input'?'待补充':t.interruption==='interrupted'?'已中断':'');
 const stageName=t=>controlLabels[t.control]||stoppedLabel(t)||(t.running&&t.state==='ready'?'已调度':t.running&&t.state==='review'?'复核中':
   t.state==='ready'&&t.waiting_for?.length?'等待前置':stages[t.state]);
 function badge(t){
   const s=t.state;
-  const color=t.control==='terminated'?'blocked':t.control||stoppedLabel(t)?'warning':s==='done'?'done':s==='active'?'activeState':['hold','stopping'].includes(s)?'blocked':checks.includes(s)?'warning':'';
+  const color=t.control==='terminated'?'stopped':t.control||stoppedLabel(t)?'warning':s==='done'?'done':s==='active'?'activeState':['hold','stopping'].includes(s)?'blocked':checks.includes(s)?'warning':'';
   return `<span class="state ${color}"><i class="dot"></i>${stageName(t)}</span>`;
 }
 function headers(){return {Authorization:'Bearer '+token}}
@@ -495,7 +495,7 @@ function chatHeading(c,name,asking=false,profile){
 function chatLinks(c,details=chatRows(c).details,expanded=false){
   const ref=c.ref?iconBtn('copySession','复制会话 ID','copy',`data-id="${esc(c.id)}"`):'';
   const open=!inProgress(c)?button('readChat','回看对话','link','',`data-id="${esc(c.id)}"`):
-    c.agent==='codex'?'<span class="sessionHint" title="只在万籁有声中查看这次对话">隔离会话</span>':'';
+    ['codex','dsh'].includes(c.agent)?'<span class="sessionHint" title="角色对话保存在本项目，不同步到 Agent 客户端历史">项目内会话</span>':'';
   return chatDetails(c,details,expanded)+open+ref;
 }
 function chatDetails(c,details,expanded=false){
@@ -1327,13 +1327,13 @@ function confirmControl(action,t){
   const origin=instance,key=rootKey,remove=action==='delete';
   if(remove?!deletable(t):!canStop(t))return;
   const hint=remove?'将任务和会话记录移至回收站，可在项目待办中恢复。项目文件和 Codex 历史不会被删除。':
-    '停止本次执行，保留对话和可用断点。之后可恢复任务或移至回收站。';
-  popup(remove?'移至回收站？':'终止任务？',`<h3>#${t.id}　${esc(t.title)}</h3><p>${hint}</p>`,
-    remove?'移至回收站':'确认终止',()=>{
+    '取消后保留对话和可用断点，可随时恢复任务或移至回收站。';
+  popup(remove?'移至回收站？':'取消此任务？',`<h3>#${t.id}　${esc(t.title)}</h3><p>${hint}</p>`,
+    remove?'移至回收站':'取消任务',()=>{
       if(origin!==instance||key!==rootKey)throw Error('当前项目已变化，请重新打开任务。');
       const sameJob=!remove&&t.running&&t.jobId&&current?.id===t.id&&current.running&&current.jobId===t.jobId&&canStop(current);
       return controlTask(action,sameJob?current:t);
-    });
+    },true,'返回');
 }
 // 每个节点都对应真实事件，显式引用、交付绑定与相邻记录分别标注。
 function sourcesOf(e){
@@ -1801,9 +1801,9 @@ async function connect(){
   await sync();
   if(stream===controller)retry=setTimeout(connect,2500);
 }
-function popup(title,fields,ok,submit,destructive=false){
+function popup(title,fields,ok,submit,destructive=false,back='取消'){
   modal.innerHTML=`<form><div class="between"><h2 id="modalTitle">${title}</h2>${iconBtn('cancel','关闭','close')}</div>
-    ${fields}<div id="error" role="alert"></div>${ok?`<div class="foot">${button('cancel','取消')}<button class="primary${destructive?' destructive':''}" type="submit">${ok}</button></div>`:''}</form>`;
+    ${fields}<div id="error" role="alert"></div>${ok?`<div class="foot">${button('cancel',back)}<button class="primary${destructive?' destructive':''}" type="submit">${ok}</button></div>`:''}</form>`;
   const form=modal.querySelector('form');
   form.onsubmit=async ev=>{
     ev.preventDefault();
@@ -1960,7 +1960,7 @@ function help(){
     </ol>
     <details><summary>常见问题</summary>
       <p><strong>只想保存？</strong> 在开头写「仅登记」，不调用模型。</p>
-      <p><strong>怎样继续？</strong> 暂停或手动终止后点「恢复任务」。若提示缺少信息，直接在任务底部回复。</p>
+      <p><strong>怎样继续？</strong> 任务暂停或取消后，点「恢复任务」。若提示缺少信息，直接在任务底部回复。</p>
       <p><strong>为什么只能分析？</strong> 普通目录只分析筛选后的源码和说明。如需补丁，请用 Codex 打开干净且有提交记录的 Git 仓库根目录。</p>
       <p><strong>记录在哪？</strong> 对话和结果保存在项目的 <code>.agent-ensemble/</code> 目录下。</p>
       <p>需要自定义验收条件？${button('manual','高级登记','link')}</p>
@@ -2094,7 +2094,7 @@ function runBar(t){
   const count=Number.isInteger(t.calls_used)&&Number.isInteger(t.calls_limit)?
     `已用 ${t.calls_used} 次，剩余 ${Math.max(0,t.calls_limit-t.calls_used)} 次。`:'';
   const stop=stopped&&deletable(t)?button('delete','删除任务','btn danger','trash'):
-    canStop(t)?button('terminate','终止','btn danger','stop'):'';
+    canStop(t)?button('terminate','取消任务','btn danger','stop'):'';
   const restore=needsRestore(t),locked=resumeLocked(t);
   const failedReview=t.resume_issue==='confirm_review'&&runErrors.get(t.id)?.rev===t.rev;
   const restart=!busy&&(t.budget_blocked||restore||locked||failedReview)?reuseButton(t):'';

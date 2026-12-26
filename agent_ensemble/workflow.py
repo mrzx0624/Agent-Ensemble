@@ -213,6 +213,10 @@ class RoleNames:
             self.member(item)
 
 
+_CONTROL_NOTES = {"pause":"暂停任务", "resume":"恢复任务", "terminate":"取消任务", "reopen":"恢复已取消的任务",
+                  "delete":"移入回收站", "restore":"从回收站恢复"}
+
+
 def display_events(task, start=0, count=None, *, names=None):
     """回放翻页之前的分工，避免并行结果按完成顺序重新署名。"""
     names = names or RoleNames()
@@ -241,7 +245,11 @@ def display_events(task, start=0, count=None, *, names=None):
         else:
             label = role_label(role)
         if i >= start:
-            yield dict(e, role=label)
+            # 按操作类型展示历史控制记录，保留原始记录及用户备注。
+            item = dict(e, role=label)
+            if e.get("control") in ("terminate", "reopen"):
+                item["note"] = _CONTROL_NOTES[e["control"]]
+            yield item
 
 
 def string(n, desc=""):
@@ -448,7 +456,7 @@ def delivery_fields(t, a):
 
 def change(t, a, db, recover=False, *, contributor=False, independent=False):
     state, action = t["state"], a["action"]
-    require(not t.get("control"), "任务已暂停或终止，不能操作")
+    require(not t.get("control"), "任务已暂停或取消，不能操作")
     actor = [a["agent"].casefold(), a["ref"].casefold()]
     require(a["rev"] == len(t["events"]), f"版本已变，请先刷新 {TOOL_PREFIX}list")
     require(state != "done" and action in NEXT[state]+["note", "flag"], "当前状态不能执行此操作")
@@ -732,11 +740,9 @@ class Board:
 
     def control(self, ident, rev, action):
         """已停写的单任务控制。保留工作状态与断点，用调度记录推进版本。"""
-        labels = {"pause":"暂停任务", "resume":"恢复任务", "terminate":"手动终止任务", "reopen":"恢复已终止的任务",
-                  "delete":"移入回收站", "restore":"从回收站恢复"}
         require(type(ident) is int and 0 < ident < 2**63 and self.path.is_file(), "任务编号无效")
         require(type(rev) is int and rev > 0, "任务版本无效")
-        require(isinstance(action, str) and action in labels, "任务控制操作无效")
+        require(isinstance(action, str) and action in _CONTROL_NOTES, "任务控制操作无效")
         with closing(task_db(self.path.absolute().as_uri()+"?mode=rw", uri=True)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             require(has_table(db, "tasks"), "任务不存在")
@@ -750,16 +756,16 @@ class Board:
             if action in ("delete", "restore", "terminate", "reopen"):
                 require(not t["parent"], "子任务仅支持暂停和恢复")
             if action in ("pause", "terminate"):
-                require(t["state"] in ("ready", "review"), "仅待执行或待复核的任务可以暂停或终止")
+                require(t["state"] in ("ready", "review"), "仅待执行或待复核的任务可以暂停或取消")
                 require(not t.get("control") or action == "terminate" and t["control"] == "paused",
-                        "任务已暂停或终止")
+                        "任务已暂停或取消")
                 t["control"] = "paused" if action == "pause" else "terminated"
             elif action in ("resume", "reopen"):
                 expected = "paused" if action == "resume" else "terminated"
                 require(t["state"] in ("ready","review") and t.get("control") == expected,
                         "任务状态已变化，请刷新后重试")
                 del t["control"]
-            event(t, dict(agent="Local", ref="control", role="调度", note=labels[action]), "note", control=action)
+            event(t, dict(agent="Local", ref="control", role="调度", note=_CONTROL_NOTES[action]), "note", control=action)
             if action == "delete":
                 db.execute("CREATE TABLE IF NOT EXISTS task_trash(task INTEGER PRIMARY KEY,rev INTEGER,title TEXT,at TEXT)")
                 db.execute("INSERT INTO task_trash VALUES(?,?,?,?)", (ident,rev+1,t["title"],t["events"][-1]["at"]))
@@ -923,7 +929,7 @@ class Board:
                     for ident in ids:
                         source = read(db, ident)
                         require(source["parent"] == parent["id"], "前置任务必须同属一个父任务")
-                        require(not source.get("control"), "不能引用暂停或终止的前置任务")
+                        require(not source.get("control"), "不能引用已暂停或已取消的前置任务")
                         if source["state"] in ("review", "audit", "accept", "done"):
                             require(source_delivery(source), f"前置任务 #{ident} 缺少一致的交付版本，请选用有版本的任务")
                         else:

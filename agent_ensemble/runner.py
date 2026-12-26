@@ -862,7 +862,7 @@ class Run:
         if a.id is not None:
             self.task = self.request("list", id=a.id)
             t = self.task
-            require(not t.get("control"), "任务已暂停或终止，请在控制台查看")
+            require(not t.get("control"), "任务已暂停或取消，请在控制台查看")
             if getattr(a, "quick", False):
                 require(t["rev"] == a.expected_rev, "任务已有其他操作，已取消自动启动")
                 require(bool(t.get("resumable")) == a.resume, "断点状态已变化，请刷新后重试")
